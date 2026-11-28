@@ -152,8 +152,18 @@ def test_lyrics_video_ends_blank_after_the_fade(tmp_path: Path):
             assert abs(got - want) <= 10, (pixel, want)
 
     # Mid-audio the lyric is still on screen, so the fade is an ending, not a blank video.
-    mid_png = _grab_frame(video_path, tmp_path / "mid.png", seconds=2.0)
+    mid_png = _grab_frame(video_path, tmp_path / "mid.png", seconds=5.5)
     assert any(
         any(abs(got - want) > 10 for got, want in zip(pixel, BACKGROUND))
         for pixel in _sampled_pixels(mid_png)
+    )
+
+    # Just after the audio ends the frame is still the held last screen, so the
+    # tail is appended footage rather than a cut to background.
+    fade_start_png = _grab_frame(
+        video_path, tmp_path / "fade-start.png", seconds=audio_seconds + 0.4
+    )
+    assert any(
+        any(abs(got - want) > 10 for got, want in zip(pixel, BACKGROUND))
+        for pixel in _sampled_pixels(fade_start_png)
     )

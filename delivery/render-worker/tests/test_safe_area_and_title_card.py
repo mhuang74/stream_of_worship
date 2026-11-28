@@ -177,16 +177,35 @@ class TestTitleCardSafeArea:
         assert spaced_gap - plain_gap >= body_height
 
     def test_title_card_overflow_never_draws_in_the_lower_third(self):
-        """The API allows 20 entries of 200 characters; the rest must be dropped, not spilled."""
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
-        bg = VIDEO_TEMPLATES["midnight"].background_color
+        """The API allows 20 entries of 200 characters: cut rows inside the band, visibly."""
         lines = tuple("字" * 200 for _ in range(20))
 
-        img = renderer.render_title_card(_card(lines))
+        for resolution in ((1920, 1080), (1280, 720)):
+            renderer = FrameRenderer(
+                template=VIDEO_TEMPLATES["midnight"], resolution=resolution
+            )
+            bg = VIDEO_TEMPLATES["midnight"].background_color
+            draw = ImageDraw.Draw(Image.new("RGB", resolution, bg))
+            side = int(resolution[0] * 0.06)
+            vertical = int(resolution[1] * 0.06)
+            available_height = renderer._lyric_band_bottom(resolution[1]) - 2 * vertical
 
-        rows = _glyph_rows(img, bg)
-        assert rows, "no pixels drawn"
-        assert max(rows) < SAFE_BOTTOM_1080
+            ops, total = renderer._title_card_layout(
+                lines, renderer.base_font_size * 2, renderer.base_font_size * 2 - 20,
+                resolution[0] - 2 * side, draw,
+            )
+            assert total > available_height, "this input must overflow to prove the cut"
+
+            kept, used = renderer._trim_title_card_ops(
+                ops, total, available_height, resolution[0] - 2 * side, draw
+            )
+            assert used <= available_height
+            assert kept[-1][1].endswith("…"), kept[-1]
+
+            img = renderer.render_title_card(_card(lines))
+            rows = _glyph_rows(img, bg)
+            assert rows, "no pixels drawn"
+            assert max(rows) < renderer._lyric_band_bottom(resolution[1])
 
 
 def _band_gap(rows: list[int]) -> int:

@@ -1228,6 +1228,61 @@ class FrameRenderer:
                 total_height += heading_gap
         return ops, total_height
 
+    def _trim_title_card_ops(
+        self,
+        ops: list[tuple[bool, str, int, int]],
+        total_height: int,
+        available_height: int,
+        available_width: int,
+        draw: ImageDraw.ImageDraw,
+    ) -> tuple[list[tuple[bool, str, int, int]], int]:
+        """Keep the title card inside the band, marking any cut with an ellipsis.
+
+        The API allows 20 entries of 200 characters, which overruns the band even
+        at the floor font size. Rows past the band are dropped so nothing is drawn
+        in the reserved lower third, and the last kept text row is re-wrapped with
+        a trailing ellipsis so the truncation is visible instead of silent.
+        """
+        if total_height <= available_height:
+            return ops, total_height
+
+        kept: list[tuple[bool, str, int, int]] = []
+        used = 0
+        for op in ops:
+            if used + op[3] > available_height:
+                break
+            kept.append(op)
+            used += op[3]
+
+        last_text = next(
+            (index for index in range(len(kept) - 1, -1, -1) if kept[index][0]), None
+        )
+        if last_text is not None:
+            _, text, size, advance = kept[last_text]
+            ellipsized = self._ellipsize_row(text, size, available_width)
+            if ellipsized != text:
+                bbox = draw.textbbox((0, 0), ellipsized, font=self._get_font(size))
+                new_advance = (bbox[3] - bbox[1]) + int(size * _TITLE_CARD_LINE_SPACING)
+                if used - advance + new_advance <= available_height:
+                    kept[last_text] = (True, ellipsized, size, new_advance)
+                    used += new_advance - advance
+
+        logger.warning(
+            "Title card overflows the safe band at the minimum size:"
+            " drawing %d of %d text rows",
+            sum(1 for op in kept if op[0]),
+            sum(1 for op in ops if op[0]),
+        )
+        return kept, used
+
+    def _ellipsize_row(self, text: str, size: int, available_width: int) -> str:
+        """Shorten one already-wrapped row so it ends in an ellipsis within the width."""
+        font = self._get_font(size)
+        candidate = text
+        while candidate and font.getlength(candidate + "…") > available_width:
+            candidate = candidate[:-1]
+        return candidate + "…" if candidate else "…"
+
     def render_title_card(self, config: TitleCardConfig) -> Image.Image:
         width, height = self.resolution
         img = Image.new("RGB", (width, height), self.template.background_color)
@@ -1259,25 +1314,9 @@ class FrameRenderer:
                 _TITLE_CARD_MIN_BODY_FONT_SIZE, heading_size - _TITLE_CARD_HEADING_BODY_GAP
             )
 
-        # The API allows 20 entries of 200 characters, which can overrun the band
-        # even at the floor size. Drawing the rest would put text in the reserved
-        # lower third, so drop the rows that cannot fit instead.
-        if total_height > available_height:
-            kept: list[tuple[bool, str, int, int]] = []
-            used = 0
-            for op in ops:
-                if used + op[3] > available_height:
-                    break
-                kept.append(op)
-                used += op[3]
-            logger.warning(
-                "Title card overflows the safe band at the minimum size:"
-                " drawing %d of %d text rows",
-                sum(1 for op in kept if op[0]),
-                sum(1 for op in ops if op[0]),
-            )
-            ops = kept
-            total_height = used
+        ops, total_height = self._trim_title_card_ops(
+            ops, total_height, available_height, available_width, draw
+        )
 
         # Centre in the safe band.
         y = band_top + max(0, (available_height - total_height) // 2)
