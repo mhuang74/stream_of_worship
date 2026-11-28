@@ -1485,16 +1485,16 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
             remaining -= len(chunk)
 
 
-def serve_directory(directory: Path, port: int) -> None:
+def serve_directory(directory: Path, port: int, host: str) -> None:
     handler = partial(_RangeRequestHandler, directory=str(directory))
     try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+        server = http.server.ThreadingHTTPServer((host, port), handler)
     except OSError as exc:
         die(2, f"port {port} is unavailable ({exc}); pass --port <n>")
     with server:
         server.daemon_threads = True
         print(
-            f"serving {directory} with byte-range support on http://localhost:{port}/review.html"
+            f"serving {directory} with byte-range support on http://{host}:{port}/review.html"
             " (Ctrl-C to stop)"
         )
         try:
@@ -1542,6 +1542,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--port", type=int, default=8099)
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="bind address for --serve-only; use 0.0.0.0 to reach it from another device",
+    )
     return parser.parse_args(argv)
 
 
@@ -1553,7 +1558,7 @@ def main(argv: list[str]) -> int:
             die(2, "--serve-only needs --out-dir")
         if not (args.out_dir / "review.html").exists():
             die(2, f"{args.out_dir}/review.html does not exist; render first")
-        serve_directory(args.out_dir, args.port)
+        serve_directory(args.out_dir, args.port, args.host)
         return 0
 
     if not args.songset_id:
