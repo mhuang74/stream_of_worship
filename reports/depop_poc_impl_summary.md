@@ -76,13 +76,17 @@ by an ordinary gap.
 | `baseline` | production graph verbatim, asserted byte-identical | none (reference) | unchanged |
 | `ramp` | gated 10 ms `afade` in/out at true splices; contiguous joins untouched | item edges, non-contiguous arrangement joins, Glue edges | unchanged |
 | `crossfade` | 15 ms half-overlap equal-power pair; extends the outgoing clip past the seam and pulls the incoming clip back, shifting `start_ms` | item↔item junctions with material on both sides only | unchanged |
-| `zero-snap` | moves each hard cut onto the nearest waveform zero crossing via `atrim` + `adelay` + `apad` + `atrim=end`, keeping the nominal clip length | every hard clip edge (arrangement joins, Glue edges, item starts) | unchanged |
+| `zero-snap` | moves each hard cut onto the nearest waveform zero crossing via `atrim` + `adelay` + `apad` + `atrim=end`, keeping the nominal clip length; the trimmed sliver becomes digital silence, so a snapped edge starts 0.2–2.3 ms late inside its slot (the residual at 237.048) | every hard clip edge (arrangement joins, Glue edges, item starts) | unchanged |
 
 Two graph-level fixes are common to all non-baseline variants and belong in the port:
 
-- `apad=whole_dur=<clip_len>` on every clip chain, so fades and pads land on real samples
-  (this is what makes `duration_ms` truthful when a stored duration exceeds the decoded stream
-  — the Glue WAVs here are ~2 ms shorter than their stored `seconds`).
+- `apad=whole_dur=<clip_len>` on every clip chain, so every clip delivers exactly its nominal
+  length and a fade anchored at `item_len` lands on real samples. Measured on these assets: the
+  four staged Glue WAVs match their stored `glue_takes.seconds` to the sample (4.829002 /
+   7.059002 / 7.240000 / 14.480000 s), and the three recordings decode 5e-6–4.9e-5 s *shorter*
+  than `recordings.duration_seconds` (268.678095 vs 268.6781, 454.542229 vs 454.54227,
+  261.305771 vs 261.30582) — sub-sample, so this songset does not exhibit the stored-duration
+  defect the plan describes; `apad` is insurance against it plus the fade anchor.
 - the outgoing fade-out is clamped to the item's own length
   (`fade_out_dur = min(next_crossfade_ms/1000, item_len)`), so a crossfade longer than the
   outgoing item no longer truncates the ramp into a non-zero cut.
