@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -1485,18 +1486,45 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
             remaining -= len(chunk)
 
 
+def _reachable_hosts(host: str) -> list[str]:
+    """Addresses to print for a bind address; ``0.0.0.0`` is not navigable."""
+    if host not in ("0.0.0.0", "::"):
+        return [host]
+    addresses = {"127.0.0.1"}
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addresses.add(info[4][0])
+    except OSError:
+        pass
+    # The primary-interface address, which getaddrinfo may not list (tailscale).
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("1.1.1.1", 53))
+        addresses.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    return sorted(address for address in addresses if not address.startswith("0."))
+
+
 def serve_directory(directory: Path, port: int, host: str) -> None:
     handler = partial(_RangeRequestHandler, directory=str(directory))
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
+    class _Server(http.server.ThreadingHTTPServer):
+        address_family = family
+
     try:
-        server = http.server.ThreadingHTTPServer((host, port), handler)
+        server = _Server((host, port), handler)
     except OSError as exc:
-        die(2, f"port {port} is unavailable ({exc}); pass --port <n>")
+        die(2, f"cannot bind {host}:{port} ({exc}); pass --port <n> or --host <addr>")
     with server:
         server.daemon_threads = True
-        print(
-            f"serving {directory} with byte-range support on http://{host}:{port}/review.html"
-            " (Ctrl-C to stop)"
-        )
+        print(f"serving {directory} with byte-range support:")
+        for reachable in _reachable_hosts(host):
+            print(f"  http://{reachable}:{port}/review.html")
+        print("  (Ctrl-C to stop)")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
