@@ -6678,9 +6678,9 @@
     "semantic_hash": ""
   },
   "lab/poc-scripts/depop_render.py": {
-    "mtime": 1795882957.3507476,
-    "seen": 1795883043.350307,
-    "ast_hash": "580ef0b4cf4c148e8b2cfc1122c2067c",
+    "mtime": 1795883129.8822792,
+    "seen": 1795883441.6485353,
+    "ast_hash": "96e7625a2fd0be3f1d1c8d8bcadb72f0",
     "semantic_hash": ""
   }
 }
