@@ -15,7 +15,7 @@ import { useOfflineRedirect } from "@/hooks/useOfflineRedirect";
 const DEFAULT_SETTINGS: UserSettingsData = {
   offlineAutoCache: true,
   defaultGapBeats: 2.0,
-  defaultVideoTemplate: "dark",
+  defaultVideoTemplate: "midnight",
   defaultResolution: "720p",
   lyricsLoopWindowSeconds: 3.0,
   defaultFontSizePreset: "M",

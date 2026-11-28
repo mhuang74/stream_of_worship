@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from PIL import Image
+
 from sow_render_worker.audio_engine import AudioSegmentInfo, GlueWindow, get_audio_info
 from sow_render_worker.chapters import (
     Chapter,
@@ -51,6 +53,24 @@ TITLE_CARD_DURATION_MAX_SECONDS = 30.0
 TITLE_CARD_END_BUFFER_SECONDS = 1.0
 
 _MEMORY_WARNING_FRACTION = 0.90
+
+#: Seconds of held final screen, fading to the template background, appended
+#: after the audio so playback always finishes blank.
+END_FADE_SECONDS = 5.0
+
+
+def end_fade_filter(
+    fade_start_seconds: float,
+    fade_seconds: float,
+    background: tuple[int, int, int],
+) -> str:
+    """FFmpeg -vf expression: fade the whole frame to the template background."""
+    r, g, b = background
+    return (
+        f"fade=t=out:st={fade_start_seconds:.3f}:d={fade_seconds:.3f}"
+        f":color=0x{r:02x}{g:02x}{b:02x}"
+    )
+
 
 # Retain only the tail of FFmpeg's stderr: the error messages keep the last 2000
 # chars, and a chatty or never-EOF pipe must not grow the worker's RSS.
@@ -145,7 +165,7 @@ class VideoEngine:
     def __init__(
         self,
         asset_fetcher: AssetFetcherProtocol,
-        template: VideoTemplateName = "dark",
+        template: VideoTemplateName = "midnight",
         font_size_preset: FontSizePreset = "M",
         resolution: str = "1080p",
         fps: int = DEFAULT_VIDEO_FPS,
@@ -158,7 +178,7 @@ class VideoEngine:
         ffprobe_path: str | None = None,
     ):
         self.asset_fetcher = asset_fetcher
-        self.template = VIDEO_TEMPLATES.get(template, VIDEO_TEMPLATES["dark"])
+        self.template = VIDEO_TEMPLATES.get(template, VIDEO_TEMPLATES["midnight"])
         self.font_size_preset = font_size_preset
         self.resolution = RESOLUTION_MAP.get(resolution, (1920, 1080))
         self.fps = fps
@@ -307,7 +327,7 @@ class VideoEngine:
                 total_duration_seconds=total_duration_seconds,
             )
 
-        self.encode_video_with_ffmpeg(
+        rendered_frames = self.encode_video_with_ffmpeg(
             audio_path,
             output_path,
             total_frames,
@@ -325,16 +345,20 @@ class VideoEngine:
             } if first_lyrics_hold_start is not None or outro_start is not None else {}),
         )
 
+        tail_seconds = max(0.0, rendered_frames / self.fps - total_duration_seconds)
         logger.info(
-            "[%s] generate_video: complete, %d frames encoded",
+            "[%s] generate_video: complete, %d frames encoded "
+            "(audio %.1fs, end-fade tail %.1fs)",
             job_id or "unknown",
-            total_frames,
+            rendered_frames,
+            total_duration_seconds,
+            tail_seconds,
         )
 
         return VideoExportResult(
             output_path=output_path,
-            total_frames=total_frames,
-            duration_seconds=total_duration_seconds,
+            total_frames=rendered_frames,
+            duration_seconds=rendered_frames / self.fps,
             width=self.resolution[0],
             height=self.resolution[1],
             fps=self.fps,
@@ -355,7 +379,7 @@ class VideoEngine:
         glue_windows: Sequence[GlueWindowInfo] = (),
         first_lyrics_hold_start: float | None = None,
         outro_start: float | None = None,
-    ) -> None:
+    ) -> int:
         width, height = self.resolution
 
         if self.frame_renderer:
@@ -369,6 +393,91 @@ class VideoEngine:
             total_duration_seconds,
             self.fps,
         )
+
+        title_card_frame_count = (
+            math.ceil(self.title_card_duration_seconds * self.fps)
+            if title_card_config and title_card_config.enabled
+            else 0
+        )
+
+        title_card_bytes: bytes | None = None
+        if title_card_config and title_card_frame_count > 0:
+            title_card_img = self.frame_renderer.render_title_card(title_card_config)
+            title_card_bytes = title_card_img.tobytes()
+            title_card_img.close()
+
+        blank_frame = None
+        first_hold_end = 0.0
+        first_hold_frame = None
+        outro_frame = None
+        outro_hold_start = outro_start
+        if first_lyrics_hold_start is not None and segments:
+            blank_frame = self.frame_renderer.render_frame_bytes([], [], 0)
+            first = segments[0]
+            opening = next(
+                (
+                    line
+                    for line in lyrics
+                    if line.item_id == first.id and has_lyric_content(line.text)
+                ),
+                None,
+            )
+            first_hold_end = (
+                opening.global_time_seconds
+                if opening
+                else first.start_time_seconds + first.duration_seconds
+            )
+            first_hold_frame = self.frame_renderer.render_held_lyric(first, opening)
+        if outro_start is not None and segments:
+            last = segments[-1]
+            closing = next(
+                (
+                    line
+                    for line in reversed(lyrics)
+                    if line.item_id == last.id and has_lyric_content(line.text)
+                ),
+                None,
+            )
+            if closing:
+                outro_hold_start = closing.global_time_seconds
+            outro_frame = self.frame_renderer.render_held_lyric(last, closing)
+
+        render_total_ns = 0
+
+        def select_frame(frame_index: int) -> bytes:
+            nonlocal render_total_ns
+            current_time = frame_index / self.fps
+            if title_card_config and frame_index < title_card_frame_count and title_card_bytes:
+                return title_card_bytes
+            if (
+                outro_hold_start is not None
+                and current_time >= outro_hold_start
+                and outro_frame
+            ):
+                return outro_frame
+            if (
+                first_lyrics_hold_start is not None
+                and current_time < first_lyrics_hold_start
+                and blank_frame
+            ):
+                return blank_frame
+            if current_time < first_hold_end and first_hold_frame:
+                return first_hold_frame
+            t0 = time.monotonic_ns()
+            frame_bytes = self.frame_renderer.render_frame_bytes(
+                lyrics, segments, current_time, glue_windows=glue_windows
+            )
+            render_total_ns += time.monotonic_ns() - t0
+            return frame_bytes
+
+        # The background-only frame is what an empty render produces, so the
+        # probe tells whether the last audio frame carries any ink worth fading.
+        blank_bytes = Image.new("RGB", self.resolution, self.template.background_color).tobytes()
+        last_audio_frame = select_frame(max(0, total_frames - 1))
+        tail_frames = 0
+        if total_frames > title_card_frame_count and last_audio_frame != blank_bytes:
+            tail_frames = math.ceil(END_FADE_SECONDS * self.fps)
+        render_frames = total_frames + tail_frames
 
         args = [
             self.ffmpeg_path,
@@ -388,6 +497,20 @@ class VideoEngine:
             "-i",
             audio_path,
             *self.get_video_codec_args(),
+            *(
+                [
+                    "-vf",
+                    end_fade_filter(
+                        total_frames / self.fps,
+                        tail_frames / self.fps,
+                        self.template.background_color,
+                    ),
+                    "-af",
+                    f"apad=whole_dur={render_frames / self.fps:.3f}",
+                ]
+                if tail_frames
+                else []
+            ),
             "-c:a",
             "aac",
             "-b:a",
@@ -424,71 +547,21 @@ class VideoEngine:
             )
             stderr_thread.start()
 
-        title_card_frame_count = (
-            math.ceil(self.title_card_duration_seconds * self.fps)
-            if title_card_config and title_card_config.enabled
-            else 0
-        )
-
-        title_card_bytes: bytes | None = None
-        if title_card_config and title_card_frame_count > 0:
-            title_card_img = self.frame_renderer.render_title_card(title_card_config)
-            title_card_bytes = title_card_img.tobytes()
-            title_card_img.close()
-
-        blank_frame = None
-        first_hold_end = 0.0
-        first_hold_frame = None
-        outro_frame = None
-        outro_hold_start = outro_start
-        if first_lyrics_hold_start is not None and segments:
-            blank_frame = self.frame_renderer.render_frame_bytes([], [], 0)
-            first = segments[0]
-            opening = next((
-                line for line in lyrics
-                if line.item_id == first.id and has_lyric_content(line.text)
-            ), None)
-            first_hold_end = (
-                opening.global_time_seconds if opening
-                else first.start_time_seconds + first.duration_seconds
-            )
-            first_hold_frame = self.frame_renderer.render_held_lyric(first, opening)
-        if outro_start is not None and segments:
-            last = segments[-1]
-            closing = next((
-                line for line in reversed(lyrics)
-                if line.item_id == last.id and has_lyric_content(line.text)
-            ), None)
-            if closing:
-                outro_hold_start = closing.global_time_seconds
-            outro_frame = self.frame_renderer.render_held_lyric(last, closing)
-
         frame_count = 0
-        render_total_ns = 0
         write_total_ns = 0
 
         try:
-            while frame_count < total_frames:
+            while frame_count < render_frames:
                 if timeout_check_callback:
                     timeout_check_callback()
 
                 _check_memory_pressure()
 
-                current_time = frame_count / self.fps
-                if title_card_config and frame_count < title_card_frame_count:
-                    frame_bytes = title_card_bytes
-                elif outro_hold_start is not None and current_time >= outro_hold_start and outro_frame is not None:
-                    frame_bytes = outro_frame
-                elif first_lyrics_hold_start is not None and current_time < first_lyrics_hold_start:
-                    frame_bytes = blank_frame
-                elif current_time < first_hold_end and first_hold_frame is not None:
-                    frame_bytes = first_hold_frame
-                else:
-                    t0 = time.monotonic_ns()
-                    frame_bytes = self.frame_renderer.render_frame_bytes(
-                        lyrics, segments, current_time, glue_windows=glue_windows
-                    )
-                    render_total_ns += time.monotonic_ns() - t0
+                frame_bytes = (
+                    last_audio_frame
+                    if frame_count >= total_frames
+                    else select_frame(frame_count)
+                )
 
                 try:
                     t0 = time.monotonic_ns()
@@ -513,13 +586,13 @@ class VideoEngine:
                             ffmpeg_elapsed,
                         )
                         if progress_callback:
-                            progress_callback(total_frames, total_frames)
-                        return
+                            progress_callback(render_frames, render_frames)
+                        return frame_count
                     logger.error(
                         "[%s] FFmpeg pipe broken at frame %d/%d",
                         job_id or "unknown",
                         frame_count,
-                        total_frames,
+                        render_frames,
                     )
                     stderr_output = bytes(stderr_tail).decode("utf-8", errors="replace")
                     stderr_info = (
@@ -534,7 +607,7 @@ class VideoEngine:
                 frame_count += 1
 
                 if progress_callback and frame_count % self.fps == 0:
-                    progress_callback(frame_count, total_frames)
+                    progress_callback(frame_count, render_frames)
 
                 if frame_count > 0 and frame_count % (self.fps * 5) == 0:
                     elapsed_so_far = time.monotonic_ns() - ffmpeg_start_ns
@@ -551,7 +624,7 @@ class VideoEngine:
                         "render=%.1fs (%.1f%%), pipe_write=%.1fs (%.1f%%)%s",
                         job_id or "unknown",
                         frame_count,
-                        total_frames,
+                        render_frames,
                         render_total_ns / 1e9,
                         render_total_ns / elapsed_so_far * 100,
                         write_total_ns / 1e9,
@@ -624,7 +697,9 @@ class VideoEngine:
             raise RuntimeError(f"FFmpeg exited with code {return_code}.{stderr_info}")
 
         if progress_callback:
-            progress_callback(total_frames, total_frames)
+            progress_callback(render_frames, render_frames)
+
+        return render_frames
 
     def generate_blank_video(
         self,

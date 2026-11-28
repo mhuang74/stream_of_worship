@@ -63,7 +63,7 @@ class SettingsRepositoryTest {
             "userId": 42,
             "offlineAutoCache": true,
             "defaultGapBeats": $defaultGapBeats,
-            "defaultVideoTemplate": "dark",
+            "defaultVideoTemplate": "midnight",
             "defaultResolution": "720p",
             "lyricsLoopWindowSeconds": 3.0,
             "defaultFontSizePreset": "M",

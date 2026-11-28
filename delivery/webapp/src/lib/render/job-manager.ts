@@ -173,7 +173,7 @@ export async function createRenderJob(
         estimatedTotalSeconds: null,
         totalDurationSeconds: null,
         startedAt: null,
-        template: input.template ?? "dark",
+        template: input.template ?? "midnight",
         resolution: input.resolution ?? "720p",
         audioEnabled: input.audioEnabled ?? true,
         videoEnabled: input.videoEnabled ?? true,

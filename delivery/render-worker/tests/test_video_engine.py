@@ -185,7 +185,7 @@ class TestVideoEngineInit:
     def test_default_options(self):
         fetcher = MockAssetFetcher()
         engine = VideoEngine(fetcher)
-        assert engine.template == VIDEO_TEMPLATES["dark"]
+        assert engine.template == VIDEO_TEMPLATES["midnight"]
         assert engine.font_size_preset == "M"
         assert engine.resolution == (1920, 1080)
         assert engine.fps == 24
@@ -195,8 +195,8 @@ class TestVideoEngineInit:
 
     def test_custom_template(self):
         fetcher = MockAssetFetcher()
-        engine = VideoEngine(fetcher, template="gradient_warm")
-        assert engine.template == VIDEO_TEMPLATES["gradient_warm"]
+        engine = VideoEngine(fetcher, template="sanctuary")
+        assert engine.template == VIDEO_TEMPLATES["sanctuary"]
 
     def test_custom_font_size_preset(self):
         fetcher = MockAssetFetcher()
@@ -364,7 +364,7 @@ class TestGenerateBlankVideo:
                 break
         assert color_input_idx > 0
         color_input = cmd[color_input_idx]
-        assert "color=c=#14141e" in color_input
+        assert "color=c=#101827" in color_input
         assert "s=1920x1080" in color_input
         assert "d=180.0" in color_input
 
@@ -512,7 +512,9 @@ class TestEncodeVideoWithFFmpeg:
                 segments=segments,
             )
 
-        assert mock_process.stdin.write.call_count == 3
+        # 3 audio frames plus the 120-frame end-fade tail (the last frame
+        # carries lyric ink, so the fade is appended).
+        assert mock_process.stdin.write.call_count == 3 + 120
         mock_process.stdin.close.assert_called_once()
 
     def test_encode_handles_broken_pipe(self, tmp_path):
@@ -819,6 +821,8 @@ class TestGenerateVideo:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
+            mock_encode.return_value = math.ceil(180.0 * 24)
             result = engine.generate_video(
                 "/tmp/audio.mp3", [segment], output_path, job_id="test-job"
             )
@@ -847,6 +851,7 @@ class TestGenerateVideo:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
             engine.generate_video("/tmp/audio.mp3", segments, output_path, job_id="test-job")
 
         title_card_config = mock_encode.call_args[0][7]
@@ -894,6 +899,7 @@ class TestGenerateVideo:
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
             patch.object(engine, "generate_blank_video") as mock_blank,
         ):
+            mock_encode.return_value = math.ceil(30.0 * 24)
             engine.generate_video(
                 "/tmp/audio.mp3", [segment], output_path, job_id="test-job"
             )
@@ -936,6 +942,7 @@ class TestGenerateVideo:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
             engine.generate_video(
                 "/tmp/audio.mp3", [segment], output_path, job_id="test-job"
             )
@@ -967,6 +974,7 @@ class TestGenerateVideo:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
             engine.generate_video(
                 "/tmp/audio.mp3", [segment], output_path, job_id="test-job"
             )
@@ -994,6 +1002,7 @@ class TestGenerateVideo:
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
             patch.object(engine, "generate_blank_video") as mock_blank,
         ):
+            mock_encode.return_value = math.ceil(180.0 * 24)
             engine.generate_video("/tmp/audio.mp3", [segment], output_path, job_id="test-job")
 
         mock_blank.assert_not_called()
@@ -1025,6 +1034,7 @@ class TestGenerateVideo:
             patch.object(engine, "generate_blank_video", return_value=blank_result) as mock_blank,
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
             result = engine.generate_video(
                 "/tmp/audio.mp3", [segment], output_path, job_id="test-job"
             )
@@ -1126,6 +1136,7 @@ class TestGenerateVideo:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
             engine.generate_video("/tmp/audio.mp3", [segment], output_path, job_id="test-job")
 
         call_kwargs = mock_encode.call_args
@@ -1658,6 +1669,7 @@ class TestGlueWindowVideoTimeline:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
             patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(audio_info["duration_seconds"] * 24)
             result = engine.generate_video(
                 "/tmp/audio.mp3",
                 segments,
@@ -1710,8 +1722,9 @@ class TestGlueWindowVideoTimeline:
 
         with (
             patch("sow_render_worker.video_engine.get_audio_info", return_value=audio_info),
-            patch.object(engine, "encode_video_with_ffmpeg"),
+            patch.object(engine, "encode_video_with_ffmpeg") as mock_encode,
         ):
+            mock_encode.return_value = math.ceil(timeline["totalSeconds"] * 24)
             result = engine.generate_video(
                 "/tmp/audio.mp3", segments, output_path, glue_windows=windows
             )
@@ -1745,7 +1758,8 @@ class TestGlueWindowVideoTimeline:
                 glue_windows=windows,
             )
 
-        assert engine.frame_renderer.render_frame_bytes.call_count == 2
+        # One probe render for the last audio frame, then the 2 written frames.
+        assert engine.frame_renderer.render_frame_bytes.call_count == 3
         for call in engine.frame_renderer.render_frame_bytes.call_args_list:
             assert call.kwargs["glue_windows"] == windows
 

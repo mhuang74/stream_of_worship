@@ -25,7 +25,7 @@ const storedSettings = {
   userId: 42,
   offlineAutoCache: false,
   defaultGapBeats: 3.0,
-  defaultVideoTemplate: "gradient_warm",
+  defaultVideoTemplate: "sanctuary",
   defaultResolution: "1080p",
   lyricsLoopWindowSeconds: 5.0,
   defaultFontSizePreset: "L",
@@ -77,7 +77,7 @@ describe("GET /api/settings", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.settings.defaultGapBeats).toBe(2.0);
-    expect(data.settings.defaultVideoTemplate).toBe("dark");
+    expect(data.settings.defaultVideoTemplate).toBe("midnight");
     expect(data.settings.defaultResolution).toBe("720p");
     expect(data.settings.lyricsLoopWindowSeconds).toBe(3.0);
     expect(data.settings.defaultFontSizePreset).toBe("M");
@@ -99,7 +99,7 @@ describe("GET /api/settings", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.settings.defaultGapBeats).toBe(3.0);
-    expect(data.settings.defaultVideoTemplate).toBe("gradient_warm");
+    expect(data.settings.defaultVideoTemplate).toBe("sanctuary");
     expect(data.settings.defaultResolution).toBe("1080p");
     expect(data.settings.defaultFontSizePreset).toBe("L");
     expect(data.settings.defaultFontFamily).toBe("lxgw_wenkai_tc");
@@ -166,7 +166,7 @@ describe("PUT /api/settings", () => {
       makeRequest("PUT", {
         offlineAutoCache: false,
         defaultGapBeats: 4.0,
-        defaultVideoTemplate: "dark",
+        defaultVideoTemplate: "midnight",
         defaultResolution: "1080p",
         lyricsLoopWindowSeconds: 5.0,
         defaultFontSizePreset: "XL",
@@ -187,6 +187,36 @@ describe("PUT /api/settings", () => {
     expect(res.status).toBe(400);
     const data = await res.json();
     expect(data.error).toMatch(/defaultVideoTemplate/);
+  });
+
+  it("accepts sanctuary and rejects the retired dark name", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue(sessionUser as any);
+    mockUpsert();
+
+    const accepted = await PUT(makeRequest("PUT", { defaultVideoTemplate: "sanctuary" }));
+    expect(accepted.status).toBe(200);
+
+    const rejected = await PUT(makeRequest("PUT", { defaultVideoTemplate: "dark" }));
+    expect(rejected.status).toBe(400);
+    const data = await rejected.json();
+    expect(data.error).toMatch(/defaultVideoTemplate/);
+  });
+
+  it("returns midnight for a row still holding a retired template", async () => {
+    // A row written by the previous deploy must not leave the settings form
+    // submitting a value the API now rejects.
+    vi.mocked(auth.api.getSession).mockResolvedValue(sessionUser as any);
+    const mockFrom = vi.fn().mockReturnThis();
+    const mockWhere = vi
+      .fn()
+      .mockResolvedValue([{ ...storedSettings, defaultVideoTemplate: "dark" }]);
+    mockSelect.mockReturnValue({ from: mockFrom });
+    mockFrom.mockReturnValue({ where: mockWhere });
+
+    const res = await GET(makeRequest("GET"));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.settings.defaultVideoTemplate).toBe("midnight");
   });
 
   it("returns 400 for invalid defaultResolution", async () => {
@@ -258,7 +288,7 @@ describe("PUT /api/settings", () => {
     const res = await PUT(makeRequest("PUT", { locale: "en" }));
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.settings.defaultVideoTemplate).toBe("gradient_warm");
+    expect(data.settings.defaultVideoTemplate).toBe("sanctuary");
     expect(data.settings.defaultResolution).toBe("1080p");
     expect(data.settings.defaultFontFamily).toBe("lxgw_wenkai_tc");
     expect(data.settings.defaultGapBeats).toBe(3.0);

@@ -50,7 +50,7 @@ def _job(**overrides) -> RenderJob:
         "songset_id": "ss_001",
         "user_id": 42,
         "status": "running",
-        "template": "dark",
+        "template": "midnight",
         "resolution": "720p",
         "audio_enabled": True,
         "video_enabled": False,

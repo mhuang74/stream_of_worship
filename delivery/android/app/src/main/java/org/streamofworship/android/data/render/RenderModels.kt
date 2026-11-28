@@ -7,9 +7,10 @@ enum class RenderTemplate(
     val value: String,
     val label: String,
 ) {
-    Dark("dark", "Dark"),
-    GradientWarm("gradient_warm", "Gradient Warm"),
-    GradientBlue("gradient_blue", "Gradient Blue"),
+    Midnight("midnight", "Midnight"),
+    Sanctuary("sanctuary", "Sanctuary"),
+    StillWaters("still_waters", "Still Waters"),
+    Daylight("daylight", "Daylight"),
 }
 
 enum class RenderResolution(
@@ -47,7 +48,7 @@ val RenderTitleCardDurations = listOf(5, 10, 15)
 data class RenderFormConfig(
     val audioEnabled: Boolean = true,
     val videoEnabled: Boolean = true,
-    val template: String = RenderTemplate.Dark.value,
+    val template: String = RenderTemplate.Midnight.value,
     val resolution: String = RenderResolution.Hd720.value,
     val fontSizePreset: String = RenderFontSize.Medium.value,
     val fontFamily: String = RenderFontFamily.Classic.value,
@@ -59,7 +60,7 @@ data class RenderFormConfig(
 @Serializable
 data class CreateRenderJobRequest(
     val songsetId: String,
-    val template: String = RenderTemplate.Dark.value,
+    val template: String = RenderTemplate.Midnight.value,
     val resolution: String = RenderResolution.Hd720.value,
     val audioEnabled: Boolean = true,
     val videoEnabled: Boolean = true,
@@ -84,7 +85,7 @@ data class RenderJob(
     val estimatedTotalSeconds: Double? = null,
     val totalDurationSeconds: Double? = null,
     val startedAt: String? = null,
-    val template: String = RenderTemplate.Dark.value,
+    val template: String = RenderTemplate.Midnight.value,
     val resolution: String = RenderResolution.Hd720.value,
     val audioEnabled: Boolean = true,
     val videoEnabled: Boolean = true,

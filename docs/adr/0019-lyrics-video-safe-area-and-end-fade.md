@@ -1,0 +1,3 @@
+# Lyrics videos stay in the top two-thirds and end blank
+
+Congregations watch a Lyrics Video on a projection screen whose lower third is often hidden by people, furniture, or sightlines, so every drawn element — Lyrics, next-line preview, Song title, per-Song intro information, and the Title Card — is constrained to the top two-thirds of the frame; and because an arranged Song is cut right after its last line, the render appends five seconds of the held final frame after the audio and fades it to the Video Template's background with FFmpeg, which makes the MP4 five seconds longer than the MP3 (fading during the audio's own tail was rejected because an arranged cut leaves no tail to fade into).

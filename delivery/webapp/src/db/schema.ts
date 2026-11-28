@@ -273,7 +273,7 @@ export const renderJobs = pgTable("render_jobs", {
   startedAt: timestamp("started_at", { withTimezone: true }),
 
   // Render options
-  template: text("template").notNull().default("dark"),
+  template: text("template").notNull().default("midnight"),
   resolution: text("resolution").notNull().default("720p"),
   audioEnabled: boolean("audio_enabled").notNull().default(true),
   videoEnabled: boolean("video_enabled").notNull().default(true),
@@ -551,7 +551,7 @@ export const userSettings = pgTable("user_settings", {
     .references(() => users.id, { onDelete: "cascade" }),
   offlineAutoCache: boolean("offline_auto_cache").notNull().default(true),
   defaultGapBeats: real("default_gap_beats").notNull().default(2.0),
-  defaultVideoTemplate: text("default_video_template").notNull().default("dark"),
+  defaultVideoTemplate: text("default_video_template").notNull().default("midnight"),
   defaultResolution: text("default_resolution").notNull().default("720p"),
   lyricsLoopWindowSeconds: real("lyrics_loop_window_seconds").notNull().default(3.0),
   defaultFontSizePreset: text("default_font_size_preset").notNull().default("M"),

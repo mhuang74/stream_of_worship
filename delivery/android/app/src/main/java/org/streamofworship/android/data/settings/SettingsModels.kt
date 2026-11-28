@@ -12,7 +12,7 @@ data class UserSettings(
     val userId: Long? = null,
     val offlineAutoCache: Boolean = true,
     val defaultGapBeats: Double = 2.0,
-    val defaultVideoTemplate: String = "dark",
+    val defaultVideoTemplate: String = "midnight",
     val defaultResolution: String = "720p",
     val lyricsLoopWindowSeconds: Double = 3.0,
     val defaultFontSizePreset: String = "M",

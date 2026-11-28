@@ -17,7 +17,7 @@ from sow_render_worker.audio_engine import (
     SongsetItem,
     generate_songset_audio,
 )
-from sow_render_worker.video_engine import VideoEngine
+from sow_render_worker.video_engine import END_FADE_SECONDS, VideoEngine
 
 FFMPEG_BIN = shutil.which("ffmpeg")
 FFPROBE_BIN = shutil.which("ffprobe")
@@ -158,11 +158,18 @@ def test_card_plays_over_lead_in_silence(tmp_path: Path):
     engine.frame_renderer.clear_cache()
 
     assert video_path.exists()
+    # The MP3 keeps the audio timeline; the MP4 carries the end-fade tail on top
+    # of it, so the card's lyric is never the last thing on screen.
+    assert _mp3_duration_seconds(mix_path) == pytest.approx(
+        result.total_duration_seconds, abs=0.15
+    )
     assert _mp3_duration_seconds(video_path) == pytest.approx(
-        result.total_duration_seconds, abs=0.3
+        result.total_duration_seconds + END_FADE_SECONDS, abs=0.3
     )
 
     # The first frame drawn after the 5 s card (frame 120) sits at 5.0 s on the
     # global timeline: 2 s into the song, one second before the first lyric.
+    # (The engine also probes the last audio frame to decide on the end fade,
+    # which is why the earliest drawn time, not the first call, is asserted.)
     assert math.ceil(engine.title_card_duration_seconds * engine.fps) == 120
-    assert drawn_at[0] == pytest.approx(5.0)
+    assert min(drawn_at) == pytest.approx(5.0)

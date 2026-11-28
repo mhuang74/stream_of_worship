@@ -115,7 +115,7 @@ describe("POST /api/render-jobs", () => {
       estimatedTotalSeconds: null,
       totalDurationSeconds: null,
       startedAt: null,
-      template: "dark",
+      template: "midnight",
       resolution: "720p",
       audioEnabled: true,
       videoEnabled: true,
@@ -170,7 +170,7 @@ describe("POST /api/render-jobs", () => {
       estimatedTotalSeconds: null,
       totalDurationSeconds: null,
       startedAt: null,
-      template: "gradient_warm",
+      template: "sanctuary",
       resolution: "1080p",
       audioEnabled: true,
       videoEnabled: true,
@@ -191,7 +191,7 @@ describe("POST /api/render-jobs", () => {
       method: "POST",
       body: JSON.stringify({
         songsetId: "songset-1",
-        template: "gradient_warm",
+        template: "sanctuary",
         resolution: "1080p",
         audioEnabled: true,
         videoEnabled: true,
@@ -204,7 +204,7 @@ describe("POST /api/render-jobs", () => {
 
     expect(response.status).toBe(201);
     const data = await response.json();
-    expect(data.template).toBe("gradient_warm");
+    expect(data.template).toBe("sanctuary");
     expect(data.resolution).toBe("1080p");
     expect(data.fontSizePreset).toBe("L");
     expect(data.includeTitleCard).toBe(true);
@@ -234,7 +234,7 @@ describe("POST /api/render-jobs", () => {
       estimatedTotalSeconds: null,
       totalDurationSeconds: null,
       startedAt: null,
-      template: "dark",
+      template: "midnight",
       resolution: "720p",
       audioEnabled: true,
       videoEnabled: true,
@@ -355,7 +355,7 @@ describe("POST /api/render-jobs", () => {
       estimatedTotalSeconds: null,
       totalDurationSeconds: null,
       startedAt: null,
-      template: "dark",
+      template: "midnight",
       resolution: "720p",
       audioEnabled: true,
       videoEnabled: true,
@@ -531,7 +531,7 @@ describe("POST /api/render-jobs", () => {
       estimatedTotalSeconds: null,
       totalDurationSeconds: null,
       startedAt: null,
-      template: "dark",
+      template: "midnight",
       resolution: "720p",
       audioEnabled: true,
       videoEnabled: true,
@@ -720,7 +720,7 @@ describe("POST /api/render-jobs", () => {
       estimatedTotalSeconds: null,
       totalDurationSeconds: null,
       startedAt: null,
-      template: "dark",
+      template: "midnight",
       resolution: "720p",
       audioEnabled: true,
       videoEnabled: true,
@@ -834,5 +834,118 @@ describe("POST /api/render-jobs", () => {
     const data = await response.json();
     expect(data.error).toContain("maximum duration");
     expect(createRenderJob).not.toHaveBeenCalled();
+  });
+});
+
+const MOCK_JOB = {
+  id: "job-1",
+  songsetId: "songset-1",
+  userId: 1,
+  status: "queued",
+  phase: "preparing",
+  phaseIndex: 0,
+  totalPhases: 5,
+  elapsedSeconds: 0,
+  errorMessage: null,
+  estimatedTotalSeconds: null,
+  totalDurationSeconds: null,
+  startedAt: null,
+  template: "midnight",
+  resolution: "720p",
+  audioEnabled: true,
+  videoEnabled: true,
+  fontSizePreset: "M",
+  fontFamily: "noto_serif_tc",
+  includeTitleCard: true,
+  titleCardDurationSeconds: 10,
+  titleCardLines: null,
+  songCount: 2,
+  songsetDurationSeconds: 200,
+  mp3R2Key: null,
+  mp4R2Key: null,
+  chaptersR2Key: null,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+  completedAt: null,
+} as unknown as Awaited<ReturnType<typeof createRenderJob>>;
+
+async function postRenderJob(body: Record<string, unknown>) {
+  vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as any);
+  vi.mocked(createRenderJob).mockResolvedValue(MOCK_JOB);
+  const request = createMockRequest("http://localhost:3000/api/render-jobs", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return POST(request);
+}
+
+describe("POST /api/render-jobs title card and template contract", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetMetrics.mockResolvedValue(defaultMetrics);
+  });
+
+  it("keeps interior blank title card lines", async () => {
+    const response = await postRenderJob({
+      songsetId: "songset-1",
+      titleCardLines: ["第一行", "", "第二行"],
+    });
+
+    expect(response.status).toBe(201);
+    expect(vi.mocked(createRenderJob).mock.calls[0][1].titleCardLines).toEqual([
+      "第一行",
+      "",
+      "第二行",
+    ]);
+  });
+
+  it("trims lines and drops trailing blanks before storing", async () => {
+    const response = await postRenderJob({
+      songsetId: "songset-1",
+      titleCardLines: [" 第一行 ", "", ""],
+    });
+
+    expect(response.status).toBe(201);
+    expect(vi.mocked(createRenderJob).mock.calls[0][1].titleCardLines).toEqual(["第一行"]);
+  });
+
+  it("omits titleCardLines when every line is blank", async () => {
+    const response = await postRenderJob({
+      songsetId: "songset-1",
+      titleCardLines: ["   "],
+    });
+
+    expect(response.status).toBe(201);
+    expect(vi.mocked(createRenderJob).mock.calls[0][1].titleCardLines).toBeUndefined();
+  });
+
+  it("rejects more than 20 lines, blank ones included", async () => {
+    const response = await postRenderJob({
+      songsetId: "songset-1",
+      titleCardLines: Array.from({ length: 21 }, () => ""),
+    });
+
+    expect(response.status).toBe(400);
+    expect(createRenderJob).not.toHaveBeenCalled();
+  });
+
+  it("rejects an entry longer than 200 characters", async () => {
+    const response = await postRenderJob({
+      songsetId: "songset-1",
+      titleCardLines: ["字".repeat(201)],
+    });
+
+    expect(response.status).toBe(400);
+    expect(createRenderJob).not.toHaveBeenCalled();
+  });
+
+  it("accepts midnight and rejects the retired dark name", async () => {
+    const accepted = await postRenderJob({ songsetId: "songset-1", template: "midnight" });
+    expect(accepted.status).toBe(201);
+
+    vi.clearAllMocks();
+    mockGetMetrics.mockResolvedValue(defaultMetrics);
+    const rejected = await postRenderJob({ songsetId: "songset-1", template: "dark" });
+    expect(rejected.status).toBe(400);
   });
 });

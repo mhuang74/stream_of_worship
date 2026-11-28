@@ -130,7 +130,7 @@ def _ink_bbox(img: Image.Image) -> tuple[int, int, int, int] | None:
 class TestVideoTemplate:
     def test_frozen_dataclass(self):
         t = VideoTemplate(
-            name="dark",
+            name="midnight",
             background_color=(20, 20, 30),
             text_color=(200, 200, 200),
             highlight_color=(255, 255, 255),
@@ -142,14 +142,14 @@ class TestVideoTemplate:
 
     def test_fields(self):
         t = VideoTemplate(
-            name="dark",
+            name="midnight",
             background_color=(20, 20, 30),
             text_color=(200, 200, 200),
             highlight_color=(255, 255, 255),
             font_size=48,
             resolution=(1920, 1080),
         )
-        assert t.name == "dark"
+        assert t.name == "midnight"
         assert t.background_color == (20, 20, 30)
         assert t.text_color == (200, 200, 200)
         assert t.highlight_color == (255, 255, 255)
@@ -170,30 +170,42 @@ class TestFontSizePresets:
 
 class TestVideoTemplates:
     def test_all_templates_defined(self):
-        assert set(VIDEO_TEMPLATES.keys()) == {"dark", "gradient_warm", "gradient_blue"}
+        assert set(VIDEO_TEMPLATES.keys()) == {
+            "midnight",
+            "sanctuary",
+            "still_waters",
+            "daylight",
+        }
 
-    def test_dark_template(self):
-        t = VIDEO_TEMPLATES["dark"]
-        assert t.name == "dark"
-        assert t.background_color == (20, 20, 30)
-        assert t.text_color == (200, 200, 200)
+    def test_midnight_template(self):
+        t = VIDEO_TEMPLATES["midnight"]
+        assert t.name == "midnight"
+        assert t.background_color == (16, 24, 39)
+        assert t.text_color == (195, 195, 193)
         assert t.highlight_color == (255, 255, 255)
         assert t.font_size == 48
         assert t.resolution == (1920, 1080)
 
-    def test_gradient_warm_template(self):
-        t = VIDEO_TEMPLATES["gradient_warm"]
-        assert t.name == "gradient_warm"
-        assert t.background_color == (60, 30, 20)
-        assert t.text_color == (255, 240, 220)
-        assert t.highlight_color == (255, 200, 150)
+    def test_sanctuary_template(self):
+        t = VIDEO_TEMPLATES["sanctuary"]
+        assert t.name == "sanctuary"
+        assert t.background_color == (33, 31, 28)
+        assert t.text_color == (206, 197, 181)
+        assert t.highlight_color == (255, 255, 255)
 
-    def test_gradient_blue_template(self):
-        t = VIDEO_TEMPLATES["gradient_blue"]
-        assert t.name == "gradient_blue"
-        assert t.background_color == (20, 30, 60)
-        assert t.text_color == (220, 240, 255)
-        assert t.highlight_color == (150, 200, 255)
+    def test_still_waters_template(self):
+        t = VIDEO_TEMPLATES["still_waters"]
+        assert t.name == "still_waters"
+        assert t.background_color == (18, 40, 32)
+        assert t.text_color == (193, 200, 189)
+        assert t.highlight_color == (255, 255, 255)
+
+    def test_daylight_template(self):
+        t = VIDEO_TEMPLATES["daylight"]
+        assert t.name == "daylight"
+        assert t.background_color == (245, 240, 230)
+        assert t.text_color == (79, 84, 90)
+        assert t.highlight_color == (20, 17, 12)
 
     def test_all_templates_have_1080p(self):
         for name, t in VIDEO_TEMPLATES.items():
@@ -255,71 +267,69 @@ class TestTitleCardConfig:
 
 class TestFrameRendererInit:
     def test_default_font_size_preset(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer.font_size_preset == "M"
         assert renderer.base_font_size == 48
 
     def test_custom_font_size_preset(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"], font_size_preset="L")
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_size_preset="L")
         assert renderer.base_font_size == 64
 
     def test_default_resolution_from_template(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer.resolution == (1920, 1080)
 
     def test_custom_resolution(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"], resolution=(1280, 720))
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], resolution=(1280, 720))
         assert renderer.resolution == (1280, 720)
 
     def test_get_base_font_size(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"], font_size_preset="XL")
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_size_preset="XL")
         assert renderer.get_base_font_size() == 80
 
 
 class TestCompositeOverBackground:
     def test_returns_foreground_at_full_alpha(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_warm"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["sanctuary"])
 
         assert renderer._composite_over_background((255, 240, 220), 255) == (255, 240, 220)
 
     def test_returns_background_at_zero_alpha(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_warm"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["sanctuary"])
 
         assert renderer._composite_over_background((255, 240, 220), 0) == (
-            VIDEO_TEMPLATES["gradient_warm"].background_color
+            VIDEO_TEMPLATES["sanctuary"].background_color
         )
 
     def test_clamps_alpha_below_zero_and_above_255(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_warm"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["sanctuary"])
 
         assert renderer._composite_over_background((255, 240, 220), -1) == (
-            VIDEO_TEMPLATES["gradient_warm"].background_color
+            VIDEO_TEMPLATES["sanctuary"].background_color
         )
         assert renderer._composite_over_background((255, 240, 220), 256) == (255, 240, 220)
 
     def test_mid_blend_uses_background_instead_of_black_scale(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_warm"])
-        foreground = VIDEO_TEMPLATES["gradient_warm"].highlight_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["sanctuary"])
+        foreground = VIDEO_TEMPLATES["sanctuary"].highlight_color
 
         result = renderer._composite_over_background(foreground, 128)
 
-        assert result == (157, 115, 85)
+        assert result == (144, 143, 141)
         assert result != tuple(int(channel * 128 / 255) for channel in foreground)
 
 
 class TestVideoTemplatesAndFontSizes:
     def test_available_templates(self):
-        assert "dark" in VIDEO_TEMPLATES
-        assert "gradient_warm" in VIDEO_TEMPLATES
-        assert "gradient_blue" in VIDEO_TEMPLATES
+        assert set(VIDEO_TEMPLATES) == {"midnight", "sanctuary", "still_waters", "daylight"}
 
     def test_template_existing(self):
-        t = VIDEO_TEMPLATES["dark"]
-        assert t.name == "dark"
+        t = VIDEO_TEMPLATES["midnight"]
+        assert t.name == "midnight"
 
-    def test_template_fallback_to_dark(self):
-        t = VIDEO_TEMPLATES.get("nonexistent", VIDEO_TEMPLATES["dark"])
-        assert t.name == "dark"
+    def test_template_fallback_to_midnight(self):
+        t = VIDEO_TEMPLATES.get("nonexistent", VIDEO_TEMPLATES["midnight"])
+        assert t.name == "midnight"
 
     def test_font_size_presets(self):
         assert FONT_SIZE_PRESETS["S"] == 32
@@ -330,14 +340,14 @@ class TestVideoTemplatesAndFontSizes:
 
 class TestFitText:
     def test_text_fits_within_width(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         result = renderer.fit_text(draw, "Hi", 48, 1920)
         assert result == 48
 
     def test_text_exceeds_width_scales_down(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         long_text = "A" * 200
@@ -345,7 +355,7 @@ class TestFitText:
         assert result < 80
 
     def test_returns_integer(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         result = renderer.fit_text(draw, "Test text", 48, 1000)
@@ -354,14 +364,14 @@ class TestFitText:
 
 class TestGetMargin:
     def test_returns_positive_value(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         margin = renderer.get_margin(draw, 48)
         assert margin > 0
 
     def test_larger_font_larger_margin(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         margin_small = renderer.get_margin(draw, 32)
@@ -395,24 +405,24 @@ class TestHasLyricContent:
 
 class TestWrapLyricText:
     def test_two_phrases_split_into_two_lines(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer._wrapped_lyric_lines("祢的話在我心  使我腳步不偏離") == (
             "祢的話在我心",
             "使我腳步不偏離",
         )
 
     def test_short_phrases_pack_onto_one_line(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer._wrapped_lyric_lines("喔耶穌 喔耶穌") == ("喔耶穌 喔耶穌",)
 
     def test_space_free_phrase_over_target_keeps_its_own_line(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer._wrapped_lyric_lines("和散那歸於至高神主耶穌") == (
             "和散那歸於至高神主耶穌",
         )
 
     def test_phrase_wider_than_frame_splits_into_balanced_chunks(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         target, _ = renderer._line_width_limits(renderer._lyric_font_size)
         assert _split_lyric_phrase(
             "和散那歸於至高神主耶穌",
@@ -425,7 +435,7 @@ class TestWrapLyricText:
         )
 
     def test_punctuation_is_preferred_break_point(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert _split_lyric_phrase(
             "因祢捨命，我回到父神面前",
             renderer._lyric_font_size,
@@ -437,14 +447,14 @@ class TestWrapLyricText:
         )
 
     def test_blank_text_returns_empty_tuple(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer._wrapped_lyric_lines("   ") == ()
 
     def test_lyric_font_size_is_fixed_per_renderer(self):
-        assert FrameRenderer(template=VIDEO_TEMPLATES["dark"])._lyric_font_size == 96
+        assert FrameRenderer(template=VIDEO_TEMPLATES["midnight"])._lyric_font_size == 96
         assert (
             FrameRenderer(
-                template=VIDEO_TEMPLATES["dark"],
+                template=VIDEO_TEMPLATES["midnight"],
                 font_size_preset="XL",
                 resolution=(1280, 720),
             )._lyric_font_size
@@ -454,68 +464,68 @@ class TestWrapLyricText:
 
 class TestRenderFrame:
     def test_returns_pil_image(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 7.0)
         assert isinstance(result, Image.Image)
 
     def test_image_dimensions(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 7.0)
         assert result.size == (1920, 1080)
 
     def test_custom_resolution(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"], resolution=(1280, 720))
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], resolution=(1280, 720))
         lyrics = _make_lyrics([(5.0, "Hello")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 7.0)
         assert result.size == (1280, 720)
 
     def test_background_color_applied(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         result = renderer.render_frame([], [], 0.0)
         pixel = result.getpixel((0, 0))
-        assert pixel == (20, 20, 30)
+        assert pixel == (16, 24, 39)
 
     def test_no_matching_segment(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         result = renderer.render_frame(lyrics, [], 7.0)
         assert isinstance(result, Image.Image)
 
     def test_before_first_lyric_shows_intro(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(10.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0, composer="Test Composer")
         result = renderer.render_frame(lyrics, [segment], 2.0)
         assert isinstance(result, Image.Image)
 
     def test_at_lyric_time(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 5.0)
         assert isinstance(result, Image.Image)
 
     def test_between_lyrics(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 7.0)
         assert isinstance(result, Image.Image)
 
     def test_after_all_lyrics(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 15.0)
         assert isinstance(result, Image.Image)
 
     def test_multiple_segments(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics_song1 = _make_lyrics([(5.0, "Hello")], item_id="seg1", offset=0.0)
         lyrics_song2 = _make_lyrics([(5.0, "World")], item_id="seg2", offset=60.0)
         lyrics = lyrics_song1 + lyrics_song2
@@ -525,7 +535,7 @@ class TestRenderFrame:
         assert isinstance(result, Image.Image)
 
     def test_chinese_lyrics(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "讚美之泉"), (10.0, "哈利路亞")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 7.0)
@@ -534,7 +544,7 @@ class TestRenderFrame:
 
 class TestRenderIntroInfo:
     def test_short_gap_skips_intro(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = _make_segment(start=0.0, duration=60.0, composer="Test")
@@ -542,7 +552,7 @@ class TestRenderIntroInfo:
         assert result == 0
 
     def test_normal_gap_returns_alpha(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = _make_segment(start=0.0, duration=60.0, composer="Test Composer")
@@ -550,7 +560,7 @@ class TestRenderIntroInfo:
         assert result == 255
 
     def test_fade_out_reduces_alpha(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = _make_segment(start=0.0, duration=60.0, composer="Test Composer")
@@ -559,7 +569,7 @@ class TestRenderIntroInfo:
         assert alpha_later < alpha_start
 
     def test_after_fade_returns_zero(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = _make_segment(start=0.0, duration=60.0, composer="Test Composer")
@@ -567,7 +577,7 @@ class TestRenderIntroInfo:
         assert result == 0
 
     def test_info_lines_with_chinese_labels(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = _make_segment(
@@ -581,7 +591,7 @@ class TestRenderIntroInfo:
         assert result == 255
 
     def test_only_mandatory_line_still_renders(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = SegmentInfo(
@@ -599,7 +609,7 @@ class TestRenderIntroInfo:
         assert result == 255
 
     def test_sqrt_based_fade(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(img)
         segment = _make_segment(start=0.0, duration=60.0, composer="Test")
@@ -615,8 +625,8 @@ class TestRenderIntroInfo:
 
 class TestRenderLyrics:
     def test_renders_current_line(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
@@ -625,8 +635,8 @@ class TestRenderLyrics:
         assert list(img.getdata()) != list(blank.getdata())
 
     def test_before_first_lyric_no_render(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(5.0, "Hello")])
@@ -635,8 +645,8 @@ class TestRenderLyrics:
         assert list(img.getdata()) == list(blank.getdata())
 
     def test_after_last_lyric_shows_last(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(5.0, "Hello")])
@@ -645,8 +655,8 @@ class TestRenderLyrics:
         assert list(img.getdata()) != list(blank.getdata())
 
     def test_last_lyric_fade_out(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img_before = Image.new("RGB", (1920, 1080), bg)
         draw_before = ImageDraw.Draw(img_before)
         lyrics = _make_lyrics([(5.0, "Hello")])
@@ -661,8 +671,8 @@ class TestRenderLyrics:
         assert list(img_after.getdata()) == list(blank.getdata())
 
     def test_next_line_rendered(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
@@ -671,8 +681,8 @@ class TestRenderLyrics:
         assert list(img.getdata()) != list(blank.getdata())
 
     def test_chinese_lyrics(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(5.0, "讚美之泉"), (10.0, "哈利路亞")])
@@ -681,8 +691,8 @@ class TestRenderLyrics:
         assert list(img.getdata()) != list(blank.getdata())
 
     def test_blank_current_line_no_preview_outside_four_beat_window(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (40.0, "World")])
@@ -695,8 +705,8 @@ class TestRenderLyrics:
         assert list(img.getdata()) == list(blank.getdata())
 
     def test_blank_current_line_preview_inside_four_beat_window(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        img = Image.new("RGB", (1920, 1080), VIDEO_TEMPLATES["dark"].background_color)
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        img = Image.new("RGB", (1920, 1080), VIDEO_TEMPLATES["midnight"].background_color)
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (13.0, "World")])
 
@@ -708,7 +718,7 @@ class TestRenderLyrics:
         assert mock_preview.call_args.args[1] == 64
 
     def test_blank_preview_fade_in_alpha(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (13.0, "World")])
 
         assert renderer._compute_blank_preview_alpha(lyrics, 11.0, 1, 120.0) == 0
@@ -716,20 +726,20 @@ class TestRenderLyrics:
         assert renderer._compute_blank_preview_alpha(lyrics, 11.5, 1, 120.0) == 128
 
     def test_blank_preview_skips_future_blank_lines(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (12.0, ""), (14.0, "World")])
 
         assert renderer._compute_blank_preview_alpha(lyrics, 12.25, 1, 120.0) == 64
 
     def test_blank_preview_uses_default_tempo_fallback(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (14.0, "World")])
 
         assert renderer._compute_blank_preview_alpha(lyrics, 10.55, 1, None) == 0
         assert renderer._compute_blank_preview_alpha(lyrics, 10.6, 1, 0.0) > 0
 
     def test_blank_previous_lyric_holds_then_fades(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, "")])
 
         assert renderer._compute_blank_previous_fade_alpha(lyrics, 11.0, 1) == 255
@@ -737,7 +747,7 @@ class TestRenderLyrics:
         assert renderer._compute_blank_previous_fade_alpha(lyrics, 16.0, 1) == 0
 
     def test_consecutive_blank_previous_fade_stays_anchored_to_first_blank(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (13.0, ""), (20.0, "World")])
 
         alpha_from_first_blank = renderer._compute_blank_previous_fade_alpha(lyrics, 14.0, 1)
@@ -747,7 +757,7 @@ class TestRenderLyrics:
         assert alpha_from_later_blank == alpha_from_first_blank
 
     def test_blank_previous_and_preview_can_overlap(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (13.0, "World")])
 
         previous_alpha = renderer._compute_blank_previous_fade_alpha(lyrics, 11.25, 1)
@@ -757,8 +767,8 @@ class TestRenderLyrics:
         assert preview_alpha == 64
 
     def test_trailing_blank_holds_then_fades_last_sung_line(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, "")])
 
         img_hold = Image.new("RGB", (1920, 1080), bg)
@@ -771,8 +781,8 @@ class TestRenderLyrics:
         assert list(img_faded.getdata()) == list(blank.getdata())
 
     def test_fading_lyric_pixels_never_dip_below_template_background(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_warm"])
-        bg = VIDEO_TEMPLATES["gradient_warm"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["sanctuary"])
+        bg = VIDEO_TEMPLATES["sanctuary"].background_color
         img = Image.new("RGB", (1920, 1080), bg)
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, "")])
 
@@ -797,8 +807,8 @@ class TestRenderLyrics:
         ],
     )
     def test_next_lyric_preview_guard_skips_non_renderable_text(self, text, alpha):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        img = Image.new("RGB", (1920, 1080), VIDEO_TEMPLATES["dark"].background_color)
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        img = Image.new("RGB", (1920, 1080), VIDEO_TEMPLATES["midnight"].background_color)
         draw = ImageDraw.Draw(img)
         draw_text = MagicMock()
         draw.text = draw_text
@@ -834,8 +844,8 @@ class TestRenderLyricsMultiLine:
         return [len(band) for band in bands]
 
     def test_long_line_renders_two_rows_at_lyric_size(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         lyrics = _make_lyrics([(0.0, "祢的話在我心  使我腳步不偏離")])
         img = Image.new("RGB", (1920, 1080), bg)
         renderer.render_lyrics(lyrics, 1.0, ImageDraw.Draw(img), 1920, 1080)
@@ -848,8 +858,8 @@ class TestRenderLyricsMultiLine:
         assert len(self._band_heights(rows)) == 2
 
     def test_short_and_long_lines_use_the_same_glyph_height(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
-        bg = VIDEO_TEMPLATES["dark"].background_color
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
         font = renderer._get_font(renderer._lyric_font_size)
         bbox = font.getbbox("中")
         expected_height = bbox[3] - bbox[1]
@@ -871,7 +881,7 @@ class TestRenderLyricsMultiLine:
 
 class TestRenderTitleCard:
     def test_returns_pil_image(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -882,7 +892,7 @@ class TestRenderTitleCard:
         assert isinstance(result, Image.Image)
 
     def test_image_dimensions(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -893,7 +903,7 @@ class TestRenderTitleCard:
         assert result.size == (1920, 1080)
 
     def test_background_color(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -902,10 +912,10 @@ class TestRenderTitleCard:
         )
         result = renderer.render_title_card(config)
         pixel = result.getpixel((0, 0))
-        assert pixel == (20, 20, 30)
+        assert pixel == (16, 24, 39)
 
     def test_duration_format(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -916,7 +926,7 @@ class TestRenderTitleCard:
         assert isinstance(result, Image.Image)
 
     def test_chinese_songset_name(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -926,8 +936,8 @@ class TestRenderTitleCard:
         result = renderer.render_title_card(config)
         assert isinstance(result, Image.Image)
 
-    def test_gradient_warm_template(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_warm"])
+    def test_sanctuary_template(self):
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["sanctuary"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -936,7 +946,7 @@ class TestRenderTitleCard:
         )
         result = renderer.render_title_card(config)
         pixel = result.getpixel((0, 0))
-        assert pixel == (60, 30, 20)
+        assert pixel == (33, 31, 28)
 
 
 class TestLoadFont:
@@ -955,7 +965,7 @@ class TestLoadFont:
 
 class TestFrameRendererIntegration:
     def test_full_render_pipeline(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics(
             [
                 (5.0, "First line"),
@@ -971,11 +981,11 @@ class TestFrameRendererIntegration:
             assert result.size == (1920, 1080)
 
     def test_title_card_and_frames(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["gradient_blue"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["daylight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
-            lines=("Blue Set", "Song 1", "Song 2", "Song 3", "Song 4"),
+            lines=("Daylight Set", "Song 1", "Song 2", "Song 3", "Song 4"),
             total_duration_seconds=240.0,
         )
         title_card = renderer.render_title_card(config)
@@ -1000,7 +1010,7 @@ class TestFrameRendererIntegration:
         segments = [_make_segment(start=0.0, duration=60.0)]
 
         for preset in ["S", "M", "L", "XL"]:
-            renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"], font_size_preset=preset)
+            renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_size_preset=preset)
             result = renderer.render_frame(lyrics, segments, 7.0)
             assert result.size == (1920, 1080)
 
@@ -1050,15 +1060,15 @@ class TestGetIntEnv:
 
 class TestQuantizeAlpha:
     def test_255_returns_255(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer._quantize_alpha(255) == 255
 
     def test_0_returns_0(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer._quantize_alpha(0) == 0
 
     def test_quantizes_to_step_boundary(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         step = renderer._alpha_step_size
         assert renderer._quantize_alpha(step - 1) == 0
         assert renderer._quantize_alpha(step) == step
@@ -1068,7 +1078,7 @@ class TestQuantizeAlpha:
 
     def test_custom_step_size(self):
         with patch.dict("os.environ", {"SOW_FADE_ALPHA_STEPS": "4"}):
-            renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+            renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
             assert renderer._alpha_step_size == 64
             assert renderer._quantize_alpha(63) == 0
             assert renderer._quantize_alpha(64) == 64
@@ -1079,7 +1089,7 @@ class TestQuantizeAlpha:
 
 class TestVisualState:
     def test_intro_phase(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(10.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0, composer="Test")
         state = renderer._resolve_visual_state(lyrics, [segment], 2.0)
@@ -1088,7 +1098,7 @@ class TestVisualState:
         assert state.segment_id == "seg1"
 
     def test_lyric_phase(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segment = _make_segment(start=0.0, duration=60.0)
         state = renderer._resolve_visual_state(lyrics, [segment], 7.0)
@@ -1097,7 +1107,7 @@ class TestVisualState:
         assert state.current_title == "Test Song"
 
     def test_no_segment(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         state = renderer._resolve_visual_state(lyrics, [], 7.0)
         assert state.segment_id == ""
@@ -1105,14 +1115,14 @@ class TestVisualState:
         assert state.current_lyric_index == -1
 
     def test_no_lyrics(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         segment = _make_segment(start=0.0, duration=60.0)
         state = renderer._resolve_visual_state([], [segment], 7.0)
         assert state.current_lyric_index == -1
         assert state.current_song_lyrics == []
 
     def test_last_lyric_fade(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         state = renderer._resolve_visual_state(lyrics, [segment], 50.0)
@@ -1120,7 +1130,7 @@ class TestVisualState:
         assert state.current_lyric_index == -1
 
     def test_segment_transition(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics_song1 = _make_lyrics([(5.0, "Hello")], item_id="seg1", offset=0.0)
         lyrics_song2 = _make_lyrics([(5.0, "World")], item_id="seg2", offset=60.0)
         lyrics = lyrics_song1 + lyrics_song2
@@ -1133,7 +1143,7 @@ class TestVisualState:
     def test_repeated_song_uses_its_own_occurrence_lyrics(self):
         # The same Song occupies two Items: each occurrence owns its own lyric
         # lines, so occurrence 2's lines never join occurrence 1's bucket.
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         occurrence_1 = _make_lyrics([(5.0, "First time"), (10.0, "Same words")], item_id="seg1")
         occurrence_2 = _make_lyrics(
             [(5.0, "Second time"), (10.0, "Same words")], item_id="seg2", offset=60.0
@@ -1158,7 +1168,7 @@ class TestVisualState:
 
 class TestComputeCacheKey:
     def test_same_state_same_key(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         state1 = renderer._resolve_visual_state(lyrics, [segment], 7.0)
@@ -1166,7 +1176,7 @@ class TestComputeCacheKey:
         assert renderer._compute_cache_key(state1) == renderer._compute_cache_key(state2)
 
     def test_different_segment_different_key(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics_song1 = _make_lyrics([(5.0, "Hello")], item_id="seg1", offset=0.0)
         lyrics_song2 = _make_lyrics([(5.0, "World")], item_id="seg2", offset=60.0)
         lyrics = lyrics_song1 + lyrics_song2
@@ -1177,7 +1187,7 @@ class TestComputeCacheKey:
         assert renderer._compute_cache_key(state1) != renderer._compute_cache_key(state2)
 
     def test_different_lyric_index_different_key(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segment = _make_segment(start=0.0, duration=60.0)
         state1 = renderer._resolve_visual_state(lyrics, [segment], 6.0)
@@ -1185,13 +1195,13 @@ class TestComputeCacheKey:
         assert renderer._compute_cache_key(state1) != renderer._compute_cache_key(state2)
 
     def test_no_lyrics_key(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         state = renderer._resolve_visual_state([], [], 0.0)
         key = renderer._compute_cache_key(state)
         assert key == ("noto_serif_tc", "", "", -1, 0, 255, 0, False)
 
     def test_blank_preview_alpha_changes_cache_key(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (13.0, "World")])
         segment = _make_segment(start=0.0, duration=60.0, tempo=120.0)
 
@@ -1212,7 +1222,7 @@ class TestComputeCacheKey:
 
 class TestFrameCache:
     def test_cache_hit_on_repeated_call(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         result1 = renderer.render_frame_bytes(lyrics, [segment], 7.0)
@@ -1223,7 +1233,7 @@ class TestFrameCache:
         assert stats["misses"] == 1
 
     def test_cache_miss_on_different_state(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segment = _make_segment(start=0.0, duration=60.0)
         renderer.render_frame_bytes(lyrics, [segment], 6.0)
@@ -1234,7 +1244,7 @@ class TestFrameCache:
 
     def test_lru_eviction(self):
         with patch.dict("os.environ", {"SOW_MAX_CACHE_ENTRIES": "2"}):
-            renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+            renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
             lyrics = _make_lyrics([(5.0, "A"), (10.0, "B"), (15.0, "C")])
             segment = _make_segment(start=0.0, duration=60.0)
             renderer.render_frame_bytes(lyrics, [segment], 6.0)
@@ -1244,7 +1254,7 @@ class TestFrameCache:
             assert stats["entries"] <= 2
 
     def test_render_frame_bytes_matches_render_frame_tobytes(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         img = renderer.render_frame(lyrics, [segment], 7.0)
@@ -1252,7 +1262,7 @@ class TestFrameCache:
         assert frame_bytes == img.tobytes()
 
     def test_clear_cache(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         renderer.render_frame_bytes(lyrics, [segment], 7.0)
@@ -1267,7 +1277,7 @@ class TestFrameCache:
 class TestCacheDisabled:
     def test_no_caching_when_disabled(self):
         with patch.dict("os.environ", {"SOW_FRAME_CACHE_ENABLED": "false"}):
-            renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+            renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
             assert renderer._cache_enabled is False
             lyrics = _make_lyrics([(5.0, "Hello")])
             segment = _make_segment(start=0.0, duration=60.0)
@@ -1280,7 +1290,7 @@ class TestCacheDisabled:
 
     def test_render_frame_bytes_returns_correct_bytes_when_disabled(self):
         with patch.dict("os.environ", {"SOW_FRAME_CACHE_ENABLED": "false"}):
-            renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+            renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
             lyrics = _make_lyrics([(5.0, "Hello")])
             segment = _make_segment(start=0.0, duration=60.0)
             result = renderer.render_frame_bytes(lyrics, [segment], 7.0)
@@ -1290,7 +1300,7 @@ class TestCacheDisabled:
 
 class TestFrameCachePerformance:
     def test_cache_speedup(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "讚美之泉"), (10.0, "哈利路亞")])
         segments = [_make_segment(start=0.0, duration=60.0)]
 
@@ -1303,7 +1313,7 @@ class TestFrameCachePerformance:
             renderer.render_frame_bytes(lyrics, segments, 7.0)
         cached_elapsed = time.monotonic() - start
 
-        renderer_uncached = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer_uncached = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         renderer_uncached._cache_enabled = False
         start = time.monotonic()
         for _ in range(100):
@@ -1315,21 +1325,21 @@ class TestFrameCachePerformance:
 
 class TestRenderFrameBytesBackwardCompat:
     def test_render_frame_returns_image(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         result = renderer.render_frame(lyrics, [segment], 7.0)
         assert isinstance(result, Image.Image)
 
     def test_render_frame_bytes_returns_bytes(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         result = renderer.render_frame_bytes(lyrics, [segment], 7.0)
         assert isinstance(result, bytes)
 
     def test_bytes_match_image_tobytes(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello"), (10.0, "World")])
         segment = _make_segment(start=0.0, duration=60.0)
         for t in [0.0, 3.0, 7.0, 12.0, 20.0]:
@@ -1360,7 +1370,7 @@ class TestFontFamily:
         assert font is not None
 
     def test_default_font_family_renders_cjk_at_one_em(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         font = _load_font(renderer._lyric_font_size, renderer.font_family)
         assert font.getlength("中") == pytest.approx(renderer._lyric_font_size), (
             "lyric wrap metrics assume 1em per CJK glyph; "
@@ -1374,18 +1384,18 @@ class TestFontFamily:
 
     def test_frame_renderer_accepts_font_family(self):
         renderer = FrameRenderer(
-            template=VIDEO_TEMPLATES["dark"],
+            template=VIDEO_TEMPLATES["midnight"],
             font_family="lxgw_wenkai_tc",
         )
         assert renderer.font_family == "lxgw_wenkai_tc"
 
     def test_frame_renderer_default_font_family(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         assert renderer.font_family == "noto_serif_tc"
 
     def test_frame_renderer_passes_family_to_load_font(self):
         renderer = FrameRenderer(
-            template=VIDEO_TEMPLATES["dark"],
+            template=VIDEO_TEMPLATES["midnight"],
             font_family="chiron_goround_tc",
         )
         font = renderer._get_font(48)
@@ -1396,7 +1406,7 @@ class TestFontFamily:
         segments = [_make_segment(start=0.0, duration=60.0)]
         for family in FONT_FAMILY_PATHS:
             renderer = FrameRenderer(
-                template=VIDEO_TEMPLATES["dark"],
+                template=VIDEO_TEMPLATES["midnight"],
                 font_family=family,
             )
             result = renderer.render_frame(lyrics, segments, 7.0)
@@ -1404,8 +1414,8 @@ class TestFontFamily:
             assert result.size == (1920, 1080)
 
     def test_cache_key_includes_font_family(self):
-        renderer_a = FrameRenderer(template=VIDEO_TEMPLATES["dark"], font_family="lxgw_wenkai_tc")
-        renderer_b = FrameRenderer(template=VIDEO_TEMPLATES["dark"], font_family="noto_serif_tc")
+        renderer_a = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_family="lxgw_wenkai_tc")
+        renderer_b = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_family="noto_serif_tc")
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         state_a = renderer_a._resolve_visual_state(lyrics, [segment], 7.0)
@@ -1417,14 +1427,14 @@ class TestFontFamily:
 
 class TestRGBMode:
     def test_render_frame_impl_creates_rgb_image(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segments = [_make_segment(start=0.0, duration=60.0)]
         result = renderer.render_frame(lyrics, segments, 7.0)
         assert result.mode == "RGB"
 
     def test_render_title_card_creates_rgb_image(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         config = TitleCardConfig(
             enabled=True,
             duration_seconds=5.0,
@@ -1435,7 +1445,7 @@ class TestRGBMode:
         assert result.mode == "RGB"
 
     def test_img_close_after_tobytes_cache_path(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyrics = _make_lyrics([(5.0, "Hello")])
         segment = _make_segment(start=0.0, duration=60.0)
         with patch.object(Image.Image, "close", autospec=True) as mock_close:
@@ -1444,7 +1454,7 @@ class TestRGBMode:
 
     def test_img_close_after_tobytes_no_cache_path(self):
         with patch.dict("os.environ", {"SOW_FRAME_CACHE_ENABLED": "false"}):
-            renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+            renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
             lyrics = _make_lyrics([(5.0, "Hello")])
             segment = _make_segment(start=0.0, duration=60.0)
             with patch.object(Image.Image, "close", autospec=True) as mock_close:
@@ -1465,7 +1475,7 @@ class TestGlueWindowVisualState:
         fixture, segments, lyrics, windows = _tc_frame_inputs()
         timeline = fixture["expectedTimeline"]
         midpoint = timeline["midpointFrame"]
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
 
         state = renderer._resolve_visual_state(
             lyrics, segments, midpoint["timeSeconds"], glue_windows=windows
@@ -1518,7 +1528,7 @@ class TestGlueWindowVisualState:
     def test_incoming_first_lyric_appears_at_shifted_global_time(self):
         fixture, segments, lyrics, _windows = _tc_frame_inputs()
         first_lyric = fixture["expectedTimeline"]["firstLyricGlobalSeconds"]["item-b"]
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         lyric_top = int(1080 * 0.33)
 
         before = renderer.render_frame(lyrics, segments, first_lyric - 0.001)
@@ -1534,7 +1544,7 @@ class TestGlueWindowVisualState:
     def test_title_uses_existing_cjk_font_loading_path(self):
         fixture, segments, lyrics, windows = _tc_frame_inputs()
         midpoint = fixture["expectedTimeline"]["midpointFrame"]
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
 
         with patch(
             "sow_render_worker.frame_renderer._load_font", wraps=_load_font
@@ -1552,7 +1562,7 @@ class TestGlueWindowVisualState:
     def test_no_extra_title_card_in_glue(self):
         fixture, segments, lyrics, windows = _tc_frame_inputs()
         midpoint = fixture["expectedTimeline"]["midpointFrame"]
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
 
         with patch.object(renderer, "render_title_card") as title_card:
             renderer.render_frame(
@@ -1563,7 +1573,7 @@ class TestGlueWindowVisualState:
 
     def test_window_boundaries_and_segment_precedence(self):
         _, segments, lyrics, windows = _tc_frame_inputs()
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         window = windows[0]
 
         at_start = renderer._resolve_visual_state(
@@ -1595,7 +1605,7 @@ class TestGlueWindowVisualState:
 
     def test_unknown_incoming_falls_back_to_start_time_then_ordinary(self):
         _, segments, lyrics, windows = _tc_frame_inputs()
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
 
         # No id match, but the window end matches B's start: still B's title.
         by_start = GlueWindowInfo(
@@ -1621,7 +1631,7 @@ class TestGlueWindowVisualState:
         ordinary_start = fixture["expectedTimeline"]["ordinaryGapComparison"][
             "wouldBeStartSecondsWithoutGlue"
         ]
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
 
         legacy = renderer.render_frame_bytes(lyrics, segments, ordinary_start)
         explicit_empty = renderer.render_frame_bytes(
@@ -1633,7 +1643,7 @@ class TestGlueWindowVisualState:
             ordinary_start,
             glue_windows=[GlueWindowInfo("item-b", 100.0, 103.0)],
         )
-        blank = FrameRenderer(template=VIDEO_TEMPLATES["dark"]).render_frame_bytes(
+        blank = FrameRenderer(template=VIDEO_TEMPLATES["midnight"]).render_frame_bytes(
             [], [], ordinary_start
         )
 
@@ -1657,7 +1667,7 @@ class TestGlueWindowVisualState:
             ) == renderer.render_frame_bytes(lyrics, segments, ordinary_time)
 
     def test_multi_glue_each_window_shows_its_own_incoming_title(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         segments = [
             SegmentInfo("a", "sa", 0, "第一首", start_time_seconds=0.0, duration_seconds=10.0),
             SegmentInfo("b", "sb", 1, "第二首", start_time_seconds=12.0, duration_seconds=10.0),
@@ -1687,7 +1697,7 @@ class TestGlueWindowVisualState:
         second.close()
 
     def test_glue_state_participates_in_cache_key(self):
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         segments = [
             SegmentInfo("a", "sa", 0, "第一首", start_time_seconds=0.0, duration_seconds=10.0),
             SegmentInfo("b", "sb", 1, "第二首", start_time_seconds=12.0, duration_seconds=10.0),

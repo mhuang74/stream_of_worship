@@ -55,7 +55,7 @@ export const renderBundle = bundle({
     "render.titleCard.duration.15": "15 seconds",
     "render.titleCard.customText": "Custom title card text",
     "render.titleCard.customTextHint":
-      "One line per entry. Leave empty to use songset name and song titles.",
+      "One line per entry. Blank lines add space. Leave empty to use the songset name and song titles.",
     "render.titleCard.defaultLines": "Default title card lines:",
     "render.titleCard.worshipSet": "Worship Set",
     "render.titleCard.placeholder": "Sunday Morning Worship",
@@ -243,7 +243,8 @@ export const renderBundle = bundle({
     "render.titleCard.duration.10": "10 秒",
     "render.titleCard.duration.15": "15 秒",
     "render.titleCard.customText": "自訂標題卡文字",
-    "render.titleCard.customTextHint": "每行一個項目，留空就用敬拜歌單名稱和詩歌標題。",
+    "render.titleCard.customTextHint":
+      "每行一個項目，空行會留出間距。留空就用敬拜歌單名稱和詩歌標題。",
     "render.titleCard.defaultLines": "預設的標題卡內容：",
     "render.titleCard.worshipSet": "敬拜歌單",
     "render.titleCard.placeholder": "主日敬拜",

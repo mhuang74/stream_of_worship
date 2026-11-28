@@ -155,7 +155,7 @@ const mockRenderRow = {
   estimatedTotalSeconds: null,
   totalDurationSeconds: null,
   startedAt: null,
-  template: "dark",
+  template: "midnight",
   resolution: "720p",
   audioEnabled: true,
   videoEnabled: true,

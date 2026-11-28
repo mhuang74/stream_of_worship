@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { createRenderJob, failRenderJob } from "@/lib/render/job-manager";
 import { dispatchToRenderWorker } from "@/lib/render/dispatcher";
-import { SONGSET_MAX_SONGS, SONGSET_MAX_DURATION_SECONDS, VALID_FONT_FAMILIES } from "@/lib/constants";
+import {
+  SONGSET_MAX_SONGS,
+  SONGSET_MAX_DURATION_SECONDS,
+  VALID_FONT_FAMILIES,
+  VALID_TEMPLATES,
+} from "@/lib/constants";
+import { normalizeTitleCardLines } from "@/lib/render/title-card-text";
 import { ARRANGEMENT_UNAVAILABLE_OR_STALE_MESSAGE } from "@/lib/arrangements";
 import {
   getSongsetRenderMetrics,
@@ -17,7 +23,7 @@ import { arrangedVideoLeadIn } from "@/lib/render/opening-timing";
 
 const createRenderJobSchema = z.object({
   songsetId: z.string().min(1),
-  template: z.enum(["dark", "gradient_warm", "gradient_blue"]).optional(),
+  template: z.enum(VALID_TEMPLATES as [string, ...string[]]).optional(),
   resolution: z.enum(["720p", "1080p"]).optional(),
   audioEnabled: z.boolean().optional(),
   videoEnabled: z.boolean().optional(),
@@ -25,7 +31,7 @@ const createRenderJobSchema = z.object({
   fontFamily: z.enum(VALID_FONT_FAMILIES as [string, ...string[]]).optional(),
   includeTitleCard: z.boolean().optional(),
   titleCardDurationSeconds: z.number().min(5).max(30).optional(),
-  titleCardLines: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
+  titleCardLines: z.array(z.string().max(200)).min(1).max(20).optional(),
 });
 
 /**
@@ -156,7 +162,11 @@ export async function POST(request: NextRequest) {
 
     let job;
     try {
-      job = await createRenderJob(Number(session.user.id), parsed.data);
+      const titleCardLines = normalizeTitleCardLines(parsed.data.titleCardLines ?? []);
+      job = await createRenderJob(Number(session.user.id), {
+        ...parsed.data,
+        titleCardLines: titleCardLines.length > 0 ? titleCardLines : undefined,
+      });
     } catch (err) {
       // The arrangement can change between the admission read above and this
       // write; a second-pass analysis failure is the same client-visible 409.
