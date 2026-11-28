@@ -445,8 +445,9 @@ export function SongsetPlayerBar() {
                 t("songsets.listen.untitled");
               const toTitle =
                 items[index]?.song?.title ?? t("songsets.listen.untitled");
-              const tempoBpm = items[glue.target === "outro" ? index : index - 1]?.recording?.tempoBpm ?? null;
-              const leadIn = glue.target === "outro" ? 240 / (tempoBpm || 70) : contextSecondsForTempo(tempoBpm);
+              const outgoingIndex = glue.target === "outro" ? index : index - 1;
+              const tempoBpm = items[outgoingIndex]?.recording?.tempoBpm ?? null;
+              const leadIn = contextSecondsForTempo(tempoBpm);
               const width = glue.endSeconds - glue.startSeconds;
               return (
                 <button
@@ -469,7 +470,7 @@ export function SongsetPlayerBar() {
                   onClick={(event) => {
                     event.stopPropagation();
                     const target = Math.min(
-                      Math.max(glue.startSeconds - leadIn, 0),
+                      Math.max(glue.startSeconds - leadIn, timeline.items[outgoingIndex]?.startSeconds ?? 0),
                       totalSeconds,
                     );
                     void audio

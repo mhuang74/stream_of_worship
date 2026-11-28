@@ -575,7 +575,7 @@ describe("SongsetPlayerBar", () => {
     });
   });
 
-  describe("AI transition audio", () => {
+  describe("Generated Transition audio", () => {
     const gluedItems = [
       itemPayload("item-1", "Amazing Grace", "content-1"),
       itemPayload("item-2", "Second Song", "content-2"),
@@ -620,13 +620,13 @@ describe("SongsetPlayerBar", () => {
       const preview = screen.getByTestId("songset-glue-preview");
       expect(preview.getAttribute("data-take-id")).toBe("take-1");
       expect(preview.getAttribute("aria-label")).toBe(
-        "Play the AI transition from Amazing Grace to Second Song"
+        "Play the Generated Transition from Amazing Grace to Second Song"
       );
       fireEvent.click(preview);
-      // One bar of context at the outgoing 120 BPM is 6 s before the window.
+      // One bar of context at the outgoing 120 BPM is 2 s before the window.
       await waitFor(() => expect(mocks.prepareAt).toHaveBeenCalled());
-      expect(mocks.prepareAt).toHaveBeenCalledWith(4);
-      await waitFor(() => expect(mocks.startAtSeconds).toHaveBeenCalledWith(4));
+      expect(mocks.prepareAt).toHaveBeenCalledWith(8);
+      await waitFor(() => expect(mocks.startAtSeconds).toHaveBeenCalledWith(8));
 
       // The visual band inside the slider still seeks through the slider: the
       // overlay button sits above it but carries no gesture of its own.
@@ -648,7 +648,7 @@ describe("SongsetPlayerBar", () => {
 
       const warning = screen.getByTestId("songset-glue-warning");
       expect(warning).toHaveTextContent(
-        "The AI transition from Amazing Grace to Second Song could not play. " +
+        "The Generated Transition from Amazing Grace to Second Song could not play. " +
           "Using the normal transition.",
       );
       // Persistent, non-blocking: it is a status, not a toast or alert.

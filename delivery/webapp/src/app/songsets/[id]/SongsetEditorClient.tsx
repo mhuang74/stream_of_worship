@@ -9,7 +9,6 @@ import { SongListItem } from "@/components/songset/SongList";
 import type { SongArrangement, RecordingSection, ArrangementItemInput } from "@/lib/arrangements";
 import type { ResolvedGlueJunction, ResolvedSongsetBoundary } from "@/lib/glue/resolve";
 import type { BoundarySettings, SongsetBoundary } from "@/lib/glue/boundary-types";
-import { SongsetBoundaryPanel } from "@/components/songset/SongsetBoundaryPanel";
 import { glueForAdjacency } from "@/lib/glue/draft";
 import {
   buildSnappedSteps,
@@ -677,7 +676,7 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
   }, [highlightSongParam, songsetId, searchParams, router]);
 
   // Render-preflight "Open editor" lands here with the outgoing item id: open
-  // that item's arrangement sheet (where paid AI-transition actions live), then
+  // that item's arrangement sheet (where paid Generated Transition actions live), then
   // strip the ephemeral param. The open is a one-shot reaction to the URL, not
   // render-derived state: the strip below clears the param on the next
   // navigation, and deriving it during render would reopen a sheet the user
@@ -944,7 +943,7 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
           itemId,
           gapBeats: settings.gapBeats,
           crossfadeEnabled: settings.crossfadeEnabled ? 1 : 0,
-          crossfadeDurationSeconds: settings.crossfadeDurationSeconds,
+          crossfadeDurationSeconds: settings.crossfadeDurationSeconds ?? undefined,
           keyShiftSemitones: settings.keyShiftSemitones,
           tempoRatio: settings.tempoRatio,
         }),
@@ -955,7 +954,7 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
       }
 
       // The PATCH bumps updated_at and re-resolves the item's Junction; adopt
-      // both so the next "Create AI transition" carries a matching snapshot.
+      // both so the next "Create Generated Transition" carries a matching snapshot.
       const detail = (await response.json().catch(() => null)) as
         | ApiSongsetItem
         | null;
@@ -983,7 +982,7 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
     [commitItemLayout, runItemMutation, songsetId, markStale, t]
   );
 
-  // AI-transition switch/beat changes: free PATCH, no job and no quota. The
+  // Generated Transition switch/beat changes: free PATCH, no job and no quota. The
   // sheet rolls its optimistic state back when this rejects.
   const handleUpdateGlue = useCallback(
     async (
@@ -1107,6 +1106,9 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
         });
         commitItemLayout(applyItemWriteDetail(nextItems, savedItemId, detail));
         markStale();
+        if (enableSongsetBoundaries && arrangementChanged) {
+          setBoundaries((previous) => previous.filter((boundary) => boundary.fromItemId !== savedItemId));
+        }
         if (needsGlueRefresh || (enableSongsetBoundaries && arrangementChanged)) await refreshItemLayout();
       });
       toast.success(
@@ -1369,24 +1371,13 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
         highlightSongId={highlightSongId}
         onHighlightConsumed={() => setHighlightSongId(null)}
         isOfflineAvailable={isOfflineAvailable}
-        aiTransitionsSlot={enableSongsetBoundaries ? (
-          <SongsetBoundaryPanel
-            songsetId={songsetId}
-            boundaries={boundaries}
-            sources={items.map((item) => ({
-              itemId: item.id,
-              recordingHashPrefix: item.recording?.hashPrefix || null,
-              arrangementSteps: item.arrangementSteps,
-              recordingDurationSeconds: item.recording?.durationSeconds,
-              recordingSections: item.recording?.sections,
-              recordingBeats: item.recording?.beats,
-              tempoBpm: item.recording?.tempoBpm,
-            }))}
-            disabled={isItemMutationPending || connectivity !== "online"}
-            onSave={updateBoundary}
-            onRefresh={refreshBoundaries}
-          />
-        ) : null}
+        boundaryRows={enableSongsetBoundaries ? {
+          songsetId,
+          boundaries,
+          disabled: isItemMutationPending || connectivity !== "online",
+          onSave: updateBoundary,
+          onRefresh: refreshBoundaries,
+        } : undefined}
         offlineStatusSlot={
           songset && renderJobR2Keys ? (
             <div className="px-4 pt-3">

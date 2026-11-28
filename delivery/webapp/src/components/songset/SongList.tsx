@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef, useId } from "react";
+import { useState, useCallback, useEffect, useId, type ReactNode } from "react";
 import {
   DndContext,
   closestCenter,
@@ -28,6 +28,7 @@ import { useLocale } from "@/hooks/useLocale";
 import type { RecordingSection } from "@/lib/arrangements";
 import type { ResolvedGlueJunction } from "@/lib/glue/resolve";
 import { FavoriteButton } from "./FavoriteButton";
+import { SongsetBoundaryRows, type SongsetBoundaryRowsProps } from "./SongsetBoundaryRows";
 import { ThemeLabel, toSongTheme } from "./ThemeLabel";
 
 function escapeCssSelectorValue(value: string): string {
@@ -84,7 +85,7 @@ export interface SongListItem {
   arrangementAnalysisAvailable: boolean;
   /** Row timestamp reported by the API; absent on older payloads/tests. */
   updatedAt?: string;
-  /** Outgoing AI transition switch and resolved state. */
+  /** Outgoing Generated Transition switch and resolved state. */
   glueEnabled?: boolean;
   glueBeats?: 2 | 4 | 8 | 16;
   glue?: ResolvedGlueJunction;
@@ -107,6 +108,7 @@ interface SongListProps {
   onHighlightConsumed?: () => void;
   favoriteIds?: Set<string>;
   onToggleFavorite?: (songId: string) => void | Promise<void>;
+  boundaryRows?: SongsetBoundaryRowsProps;
 }
 
 interface SortableSongItemProps {
@@ -195,6 +197,7 @@ function SortableSongItem({
   return (
     <div
       ref={setNodeRef}
+      role="listitem"
       style={style}
       data-song-id={item.songId}
       className={cn(
@@ -424,10 +427,15 @@ export function SongList({
   onHighlightConsumed,
   favoriteIds,
   onToggleFavorite,
+  boundaryRows,
 }: SongListProps) {
   const { t } = useLocale();
   const [localItems, setLocalItems] = useState(items);
-  const prevItemIdsRef = useRef<string | null>(null);
+  const [previousItems, setPreviousItems] = useState(items);
+  if (items !== previousItems) {
+    setPreviousItems(items);
+    setLocalItems(items);
+  }
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
   const dndContextId = useId();
   const [highlightedSongId, setHighlightedSongId] = useState<string | null>(null);
@@ -464,14 +472,6 @@ export function SongList({
     noAudioMessage: t("browse.noAudioAvailable"),
     failedToLoadMessage: t("browse.failedToLoadPreview"),
   });
-
-  useEffect(() => {
-    const currentItemIds = items.map((i) => i.id).join(",");
-    if (prevItemIdsRef.current !== currentItemIds) {
-      prevItemIdsRef.current = currentItemIds;
-      setLocalItems(items);
-    }
-  }, [items]);
 
   // Scroll to and highlight the target song when highlightSongId is provided.
   // Uses requestAnimationFrame with a short retry loop to handle drag-and-drop
@@ -561,18 +561,19 @@ export function SongList({
     );
   }
 
-  return (
-    <DndContext
-      id={dndContextId}
-      sensors={sensors}
-      collisionDetection={closestCenter}
-      onDragEnd={handleDragEnd}
-    >
-      <SortableContext
-        items={localItems.map((item) => item.id)}
-        strategy={verticalListSortingStrategy}
+  const renderList = ({ intro, outro }: { intro?: ReactNode; outro?: ReactNode }) => (
+    <div className={cn("space-y-2", className)} role="list" aria-label={t("browse.songs")}>
+      {intro}
+      <DndContext
+        id={dndContextId}
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragEnd={handleDragEnd}
       >
-        <div className={cn("space-y-2", className)} role="list" aria-label={t("browse.songs")}>
+        <SortableContext
+          items={localItems.map((item) => item.id)}
+          strategy={verticalListSortingStrategy}
+        >
           {localItems.map((item, index) => (
             <SortableSongItem
               key={item.id}
@@ -597,8 +598,13 @@ export function SongList({
               onToggleFavorite={onToggleFavorite}
             />
           ))}
-        </div>
-      </SortableContext>
-    </DndContext>
+        </SortableContext>
+      </DndContext>
+      {outro}
+    </div>
   );
+
+  return boundaryRows
+    ? <SongsetBoundaryRows {...boundaryRows} items={localItems}>{renderList}</SongsetBoundaryRows>
+    : renderList({});
 }

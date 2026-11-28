@@ -325,12 +325,12 @@ export interface SongsetItemDetail {
   crossfadeDurationSeconds: number | null;
   keyShiftSemitones: number | null;
   tempoRatio: number | null;
-  /** Row timestamp; AI-transition preconditions compare against it. */
+  /** Row timestamp; Generated Transition preconditions compare against it. */
   updatedAt: string;
-  /** Outgoing AI transition switch. */
+  /** Outgoing Generated Transition switch. */
   glueEnabled: boolean;
   glueBeats: 2 | 4 | 8 | 16;
-  /** The outgoing AI transition (spec §5.1), always present. */
+  /** The outgoing Generated Transition (spec §5.1), always present. */
   glue: ResolvedGlueJunction;
   /** Effective outgoing take id, or null when the junction is not ready. */
   glueTakeId: string | null;
@@ -425,7 +425,7 @@ export interface RenderPageData {
   } | null;
   latestJob: RenderJobSummary | null;
   previousCompletedJob: RenderJobSummary | null;
-  /** Blocking AI-transition preflight; non-null disables the render form. */
+  /** Blocking Generated Transition preflight; non-null disables the render form. */
   gluePreflight?: GlueRenderPreflight | null;
 }
 
@@ -1701,7 +1701,7 @@ async function loadNewestReadyGlueTake(
 }
 
 /**
- * Validate a PATCH's AI-transition selection against the saved Junction before
+ * Validate a PATCH's Generated Transition selection against the saved Junction before
  * the write. Selection is free: no job, quota, or provider involvement. The
  * caller's expected item timestamp is returned so the transaction can reject a
  * concurrent item change (`GLUE_INPUTS_CHANGED`).
@@ -1751,8 +1751,8 @@ async function validateGlueSelectionForPatch(args: {
       throw new GlueSelectionError(
         code,
         code === "GLUE_STALE_SNAPSHOT"
-          ? "This AI transition belongs to a different version of the Song sequence."
-          : "This AI transition is not available for selection."
+          ? "This Generated Transition belongs to a different version of the Song sequence."
+          : "This Generated Transition is not available for selection."
       );
     }
     return { selectedTakeId: explicitTakeId, expectedUpdatedAt: item.updatedAt };
@@ -2016,7 +2016,7 @@ export async function updateSongsetItem(
     ) {
       throw new GlueSelectionError(
         "GLUE_INPUTS_CHANGED",
-        "The Song sequence changed while this AI transition was being selected."
+        "The Song sequence changed while this Generated Transition was being selected."
       );
     }
 
@@ -2270,7 +2270,7 @@ export interface GlueRenderJobFact {
 }
 
 export const GLUE_NOT_READY_MESSAGE =
-  "Finish or turn off the AI transitions before rendering.";
+  "Finish or turn off the Generated Transitions before rendering.";
 
 /**
  * Typed admission/write failure shared by `updateSongArrangement` and the

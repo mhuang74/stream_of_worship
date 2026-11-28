@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { renderWithLocale as render } from "@/test/render";
 import { TransitionPanel, TransitionSettings } from "@/components/songset/TransitionPanel";
 
 describe("TransitionPanel", () => {
@@ -59,9 +60,9 @@ describe("TransitionPanel", () => {
       });
     });
 
-    it("displays estimated time", () => {
+    it("omits the seconds estimate", () => {
       renderPanel();
-      expect(screen.getAllByText(/~1 seconds/).length).toBeGreaterThan(0);
+      expect(screen.queryByText(/seconds/i)).toBeNull();
     });
   });
 
@@ -156,6 +157,25 @@ describe("TransitionPanel", () => {
         />
       );
       expect(screen.getByText(/Edit Transition/i)).toBeInTheDocument();
+    });
+
+    it("saves an unrelated gap edit with the exact stored crossfade duration", async () => {
+      const onChange = vi.fn();
+      renderPanel({
+        isOpen: true,
+        onOpenChange: vi.fn(),
+        toSong: { title: "Incoming", tempoBpm: 95 },
+        settings: { ...defaultSettings, crossfadeEnabled: true, crossfadeDurationSeconds: 1.234567 },
+        onChange,
+      });
+      expect(screen.getByRole("slider", { name: "Crossfade duration" })).toHaveAttribute("aria-valuetext", "1.95 beats");
+      fireEvent.click(screen.getByRole("button", { name: "Increase gap" }));
+      expect(onChange).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+        gapBeats: 2.5,
+        crossfadeDurationSeconds: 1.234567,
+      })));
     });
   });
 });

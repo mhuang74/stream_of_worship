@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useEffect } from "react";
 import { SongList, SongListItem } from "./SongList";
+import type { SongsetBoundaryRowsProps } from "./SongsetBoundaryRows";
 import { useFavoriteToggle } from "@/hooks/useFavoriteToggle";
 import { TransitionPanel, TransitionSettings } from "./TransitionPanel";
 import type { RenderState } from "./RenderStatusBadge";
@@ -115,7 +116,7 @@ export interface SongsetEditorProps {
   /** Slot for the offline download control (OfflineStatus), rendered by the
    * client host that owns the render-job state. */
   offlineStatusSlot?: React.ReactNode;
-  aiTransitionsSlot?: React.ReactNode;
+  boundaryRows?: SongsetBoundaryRowsProps;
   /** True when the offline copy exists, so the header metadata line shows the
    * "Offline" badge. */
   isOfflineAvailable?: boolean;
@@ -148,7 +149,7 @@ export function SongsetEditor({
   highlightSongId,
   onHighlightConsumed,
   offlineStatusSlot,
-  aiTransitionsSlot,
+  boundaryRows,
   isOfflineAvailable = false,
 }: SongsetEditorProps) {
   const backToList = useSongsetListBack();
@@ -328,7 +329,7 @@ export function SongsetEditor({
   const getTransitionSettings = (item: SongListItem): TransitionSettings => ({
     gapBeats: item.gapBeats,
     crossfadeEnabled: item.crossfadeEnabled === 1,
-    crossfadeDurationSeconds: item.crossfadeEnabled === 1 ? 2 : 0,
+    crossfadeDurationSeconds: item.crossfadeDurationSeconds ?? null,
     keyShiftSemitones: item.keyShiftSemitones,
     tempoRatio: item.tempoRatio,
   });
@@ -563,7 +564,6 @@ export function SongsetEditor({
       {/* Offline download control (moved from the deleted Play screen,
           issue #211 follow-up Q16): download/refresh the offline copy. */}
       {offlineStatusSlot}
-      {aiTransitionsSlot}
 
       {/* Render failure alert */}
       {songset.renderState === "failed" && (
@@ -645,6 +645,7 @@ export function SongsetEditor({
         {/* Song list */}
         <SongList
           items={items}
+          boundaryRows={boundaryRows}
           onReorder={handleReorder}
           onRemove={handleRemove}
           onEditTransition={handleEditTransition}
@@ -680,8 +681,12 @@ export function SongsetEditor({
       {/* Transition Sheet */}
       {selectedTransitionItem && (
         <TransitionPanel
+          key={selectedTransitionItem.id}
           isOpen={isTransitionSheetOpen}
-          onOpenChange={setIsTransitionSheetOpen}
+          onOpenChange={(open) => {
+            setIsTransitionSheetOpen(open);
+            if (!open) setSelectedTransitionItem(null);
+          }}
           fromSong={getPreviousSong(selectedTransitionItem)}
           toSong={{
             title: selectedTransitionItem.song?.title || t("songsets.unknown"),

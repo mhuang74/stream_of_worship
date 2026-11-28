@@ -52,7 +52,7 @@ export function TransitionSheet({
         body: JSON.stringify({
           fromHash: fromRecordingHash,
           toHash: toRecordingHash,
-          settings,
+          settings: { ...settings, crossfadeDurationSeconds: settings.crossfadeDurationSeconds ?? 0 },
         }),
       });
 

@@ -72,7 +72,7 @@ describe("GET /api/glue-jobs/[id]", () => {
 
   it("maps a missing or foreign job to 404", async () => {
     vi.mocked(getGlueJobStatus).mockRejectedValue(
-      new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", { jobId: "job-1" })
+      new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", { jobId: "job-1" })
     );
     const response = await GET(request(), params);
     expect(response.status).toBe(404);

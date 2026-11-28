@@ -1,4 +1,4 @@
-// Browser-facing AI-transition client (spec §2.4, §6.3). Every credit, phase,
+// Browser-facing Generated Transition client (spec §2.4, §6.3). Every credit, phase,
 // and quota value comes from the server; this module only fetches, subscribes,
 // and classifies failures. It never computes or fabricates a percentage.
 
@@ -88,7 +88,7 @@ function normalizeApiError(body: unknown, httpStatus: number): GlueApiError {
         ? record.message
         : typeof record.error === "string"
           ? record.error
-          : "The AI transition request failed.";
+          : "The Generated Transition request failed.";
     return {
       httpStatus,
       code,
@@ -103,7 +103,7 @@ function normalizeApiError(body: unknown, httpStatus: number): GlueApiError {
   return {
     httpStatus,
     code: "GLUE_ERROR",
-    message: "The AI transition request failed.",
+    message: "The Generated Transition request failed.",
   };
 }
 

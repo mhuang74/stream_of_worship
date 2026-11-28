@@ -106,7 +106,7 @@ describe("GET /api/songsets/[id]/glue-quote", () => {
   it("returns the stable code and status from a validation failure", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
     mockGetGlueQuote.mockRejectedValue(
-      new GlueQuoteError("GLUE_NOT_ENABLED", 409, "AI transition is not enabled.")
+      new GlueQuoteError("GLUE_NOT_ENABLED", 409, "Generated Transition is not enabled.")
     );
     const response = await GET(
       createMockRequest(
@@ -117,7 +117,7 @@ describe("GET /api/songsets/[id]/glue-quote", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
       code: "GLUE_NOT_ENABLED",
-      message: "AI transition is not enabled.",
+      message: "Generated Transition is not enabled.",
     });
   });
 

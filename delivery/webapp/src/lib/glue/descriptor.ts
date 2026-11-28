@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 import { canonicalJson, canonicalSixDp, type CanonicalObject } from "@/lib/glue/canonical";
 import type { SongsetBoundary } from "./boundary-types";
+import { GLUE_BEAT_CHOICES } from "./timing";
 
 // Canonical Glue descriptor identity (spec:
 // specs/inpaint-transition-elevenlabs-v2.md §2.2). The Python mirror at
@@ -15,9 +16,7 @@ const DESCRIPTOR_VERSION = 2 as const;
 const DESCRIPTOR_MODEL = "music_v2_5" as const;
 const DESCRIPTOR_PROMPT_VERSION = 2 as const;
 const DESCRIPTOR_EXCERPT_SECONDS = 12 as const;
-const BEATS_CHOICES = [2, 4, 8, 16] as const;
-
-export type GlueBeats = (typeof BEATS_CHOICES)[number];
+export type GlueBeats = (typeof GLUE_BEAT_CHOICES)[number];
 
 export interface GlueDescriptorSideInput {
   contentHash: string;
@@ -106,7 +105,7 @@ export function buildBoundaryDescriptor(
 }
 
 function resolveBeats(beats: GlueBeats): GlueBeats {
-  if (!BEATS_CHOICES.includes(beats)) {
+  if (!GLUE_BEAT_CHOICES.includes(beats)) {
     throw new RangeError(
       `Glue descriptor beats must be one of 2, 4, 8, 16; received ${String(beats)}`
     );

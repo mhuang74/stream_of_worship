@@ -2,7 +2,6 @@
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -10,9 +9,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Volume2, Play, Loader2, ArrowRightLeft, Piano, Gauge } from "lucide-react";
-import { TransitionSettings } from "@/components/songset/TransitionPanel";
+import { Play, Loader2, ArrowRightLeft, Piano, Gauge } from "lucide-react";
+import type { TransitionSettings } from "@/components/songset/TransitionPanel";
 import { useLocale } from "@/hooks/useLocale";
+import { CrossfadeControl } from "./CrossfadeControl";
 
 // Deterministic waveform bars using sine waves (avoids hydration mismatch)
 const WAVEFORM_BARS = Array.from({ length: 40 }, (_, i) => {
@@ -36,11 +36,6 @@ const KEY_SHIFT_OPTIONS = [
   { value: 6, labelKey: "control.keyShift.tritoneUp" },
 ];
 
-function gapToSeconds(beats: number, tempoBpm?: number | null): number {
-  const bpm = tempoBpm || 120;
-  return (beats / bpm) * 60;
-}
-
 export interface TransitionControlsProps {
   settings: TransitionSettings;
   fromSong?: { title: string; key?: string | null; tempoBpm?: number | null };
@@ -62,7 +57,6 @@ export function TransitionControls({
   const update = (patch: Partial<TransitionSettings>) => onChange({ ...settings, ...patch });
 
   const refBpm = fromSong?.tempoBpm || toSong?.tempoBpm;
-  const gapSeconds = gapToSeconds(settings.gapBeats, refBpm);
   const currentBpm = refBpm ? Math.round(refBpm * settings.tempoRatio) : null;
   const bpmDelta = refBpm ? Math.round(refBpm * settings.tempoRatio) - refBpm : 0;
 
@@ -82,7 +76,7 @@ export function TransitionControls({
             {t("control.gap")}
           </Label>
           <span className="text-sm font-medium tabular-nums" aria-label={t("control.gapValue")}>
-            {settings.gapBeats} {t("control.beats")} ({gapSeconds.toFixed(1)}s)
+            {settings.gapBeats} {t("control.beats")}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -117,18 +111,7 @@ export function TransitionControls({
         </div>
       </div>
 
-      {/* Crossfade toggle */}
-      <div className="flex items-center justify-between">
-        <Label htmlFor="crossfade-ctrl" className="flex items-center gap-2 text-sm">
-          <Volume2 className="size-4" />
-          {t("control.crossfade")}
-        </Label>
-        <Switch
-          id="crossfade-ctrl"
-          checked={settings.crossfadeEnabled}
-          onCheckedChange={(checked) => update({ crossfadeEnabled: checked })}
-        />
-      </div>
+      <CrossfadeControl settings={settings} incomingBpm={toSong?.tempoBpm} onChange={update} />
 
       {/* Audio preview button */}
       {onPreview && (

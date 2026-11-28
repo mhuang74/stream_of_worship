@@ -1018,13 +1018,13 @@ function requireGlueTargetForCreate(
     );
   }
   if (!from.glueEnabled) {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "AI transition is not enabled.");
+    throw new GlueJobRequestError("GLUE_NOT_READY", "Generated Transition is not enabled.");
   }
   const derivation = deriveGlueTarget(target, from, to);
   if (!derivation.ok) {
     throw new GlueJobRequestError(
       "GLUE_NOT_READY",
-      `The AI transition inputs are not ready (${derivation.reason}).`
+      `The Generated Transition inputs are not ready (${derivation.reason}).`
     );
   }
   if (
@@ -1039,7 +1039,7 @@ function requireGlueTargetForCreate(
   if (derivation.generationSeconds > MAX_GENERATION_SECONDS) {
     throw new GlueJobRequestError(
       "GLUE_DURATION_TOO_LONG",
-      "AI transition would be longer than 120 seconds."
+      "This Generated Transition is too long. Choose fewer beats."
     );
   }
   return derivation;
@@ -1134,7 +1134,7 @@ export async function createGlueJob(
   if (!deps.isConfigured(target)) {
     throw new GlueJobRequestError(
       "GLUE_NOT_CONFIGURED",
-      "AI transitions are not configured on this server."
+      "Generated Transitions are not configured on this server."
     );
   }
 
@@ -1169,21 +1169,21 @@ export async function createGlueJob(
   if (result.kind === "active-job") {
     throw new GlueJobRequestError(
       "GLUE_ACTIVE_JOB",
-      "An AI transition is already being made.",
+      "A Generated Transition is already being made.",
       { jobId: result.jobId, detail: `active junction ${result.fromItemId}` }
     );
   }
   if (result.kind === "quota") {
     throw new GlueJobRequestError(
       "GLUE_DAILY_LIMIT",
-      "No paid AI transitions are left today.",
+      "No paid Generated Transitions are left today.",
       { detail: result.resetAt === null ? undefined : `resets at ${result.resetAt}` }
     );
   }
   if (result.kind === "inputs-changed") {
     throw new GlueJobRequestError(
       "GLUE_INPUTS_CHANGED",
-      "The Song sequence changed while this AI transition was starting."
+      "The Song sequence changed while this Generated Transition was starting."
     );
   }
 
@@ -1232,7 +1232,7 @@ async function dispatchOrFail(row: GlueJobRecord, userId: number, deps: GlueJobD
     );
     throw new GlueJobRequestError(
       "GLUE_DISPATCH_FAILED",
-      "Could not start the AI transition. Try again.",
+      "Could not start the Generated Transition. Try again.",
       { jobId: row.id }
     );
   }
@@ -1245,7 +1245,7 @@ export async function getGlueJobStatus(
 ): Promise<GlueJobStatus> {
   const row = await deps.repository.findJob(jobId, userId);
   if (!row) {
-    throw new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", { jobId });
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", { jobId });
   }
   return statusOf(row, deps);
 }
@@ -1282,12 +1282,12 @@ export async function cancelGlueJob(
         { jobId: args.jobId }
       );
     case "terminal":
-      throw new GlueJobRequestError("GLUE_NOT_READY", "This AI transition already finished.", {
+      throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition already finished.", {
         jobId: args.jobId,
         detail: result.phase,
       });
     case "not-found":
-      throw new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", {
+      throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
         jobId: args.jobId,
       });
   }
@@ -1304,7 +1304,7 @@ export async function redispatchGlueJob(
     deps.now()
   );
   if (result.kind === "not-found") {
-    throw new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", {
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
       jobId: args.jobId,
     });
   }
@@ -1314,7 +1314,7 @@ export async function redispatchGlueJob(
     });
   }
   if (result.kind === "not-redispatchable") {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "This AI transition is not waiting to be retried.", {
+    throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition is not waiting to be retried.", {
       jobId: args.jobId,
       detail: result.phase,
     });
@@ -1335,7 +1335,7 @@ export async function retryGlueProcessing(
     deps.now()
   );
   if (result.kind === "not-found") {
-    throw new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", {
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
       jobId: args.jobId,
     });
   }
@@ -1347,7 +1347,7 @@ export async function retryGlueProcessing(
     );
   }
   if (result.kind === "not-retryable") {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "This AI transition cannot be retried.", {
+    throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition cannot be retried.", {
       jobId: args.jobId,
       detail: result.phase,
     });
@@ -1390,7 +1390,7 @@ export async function retryGlueProcessing(
     );
     throw new GlueJobRequestError(
       "GLUE_DISPATCH_FAILED",
-      "Could not finish the AI transition. Try again.",
+      "Could not finish the Generated Transition. Try again.",
       { jobId: args.jobId }
     );
   }
@@ -1403,14 +1403,14 @@ export async function resumeGlueJob(
 ): Promise<GlueJobStatus> {
   const current = await deps.repository.findJob(args.jobId, args.userId);
   if (!current) {
-    throw new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", {
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
       jobId: args.jobId,
     });
   }
   if (current.phase === "uploading" || current.phase === "composing") {
     throw new GlueJobRequestError(
       "GLUE_RETRY_PAID",
-      "The provider may already be working on this AI transition.",
+      "The provider may already be working on this Generated Transition.",
       { jobId: args.jobId }
     );
   }
@@ -1423,7 +1423,7 @@ export async function resumeGlueJob(
     );
   }
   if (eligibility.kind === "not-resumable") {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "This AI transition cannot be resumed.", {
+    throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition cannot be resumed.", {
       jobId: args.jobId,
       detail: eligibility.phase,
     });
@@ -1465,7 +1465,7 @@ export async function resumeGlueJob(
     deps.now()
   );
   if (result.kind === "not-found") {
-    throw new GlueJobRequestError("GLUE_NOT_FOUND", "AI transition not found.", {
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
       jobId: args.jobId,
     });
   }
@@ -1477,7 +1477,7 @@ export async function resumeGlueJob(
     );
   }
   if (result.kind === "not-resumable") {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "This AI transition cannot be resumed.", {
+    throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition cannot be resumed.", {
       jobId: args.jobId,
       detail: result.phase,
     });
@@ -1530,7 +1530,7 @@ export function describeGlueError(error: unknown): { status: number; body: GlueE
     status: 500,
     body: {
       code: "GLUE_PROVIDER_UNKNOWN",
-      message: "AI transitions are not available right now.",
+      message: "Generated Transitions are not available right now.",
     },
   };
 }

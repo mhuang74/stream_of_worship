@@ -298,7 +298,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("ArrangementEditorSheet AI transition take menu", () => {
+describe("ArrangementEditorSheet Generated Transition take menu", () => {
   it("lists ready takes of the current descriptor and restores one for free", async () => {
     const harness = installFetch();
     const onUpdateGlue = vi.fn().mockResolvedValue(undefined);
@@ -312,6 +312,7 @@ describe("ArrangementEditorSheet AI transition take menu", () => {
       id,
       ordinal,
       seconds,
+      beats: ordinal === 2 ? 8 : null,
       r2Key: `glues/1/${"a".repeat(64)}/take-${id}.wav`,
       descriptorKey: "a".repeat(64),
       status,
@@ -346,13 +347,11 @@ describe("ArrangementEditorSheet AI transition take menu", () => {
       "take-1",
       "take-2",
     ]);
-    // The label is the version and its time; the transition length is the
-    // junction's own setting now, so it is not repeated per take.
-    expect(options[0].textContent).toContain("Version 1");
-    expect(options[1].textContent).toContain("Version 2");
+    expect(options[0]).toHaveTextContent(/Version 1 · Nov 21/);
+    expect(options[1]).toHaveTextContent(/Version 2 · 8 beats · Nov 22/);
     expect(options[0].textContent).not.toContain("3.2");
     expect(options[1].textContent).toContain("needs a listen");
-    expect(select.textContent).not.toContain("AI transition");
+    expect(select.textContent).not.toContain("Generated Transition");
 
     fireEvent.change(select, { target: { value: "take-1" } });
     await waitFor(() =>
@@ -373,7 +372,7 @@ describe("ArrangementEditorSheet AI transition take menu", () => {
   });
 });
 
-describe("ArrangementEditorSheet AI transition jobs", () => {
+describe("ArrangementEditorSheet Generated Transition jobs", () => {
   it.each([
     ["en", /You can close this editor/, "Try again with a new paid request"],
     ["zh-Hant", /你可以先關閉編輯器/, "以新的付費請求重試"],
@@ -422,7 +421,7 @@ describe("ArrangementEditorSheet AI transition jobs", () => {
     fireEvent.click(screen.getByTestId("arrangement-glue-generate"));
 
     const confirm = await screen.findByTestId("arrangement-glue-confirm");
-    expect(confirm.textContent).toContain("uses one AI transition attempt");
+    expect(confirm.textContent).toContain("Generate about 6 beats using one Generated Transition attempt");
     expect(confirm.textContent).not.toContain("credits");
     expect(confirm.textContent).toContain("3");
     expect(confirm.textContent).toContain("5");
@@ -484,7 +483,7 @@ describe("ArrangementEditorSheet AI transition jobs", () => {
       /refund|cancel/i
     );
     expect(screen.getByTestId("arrangement-glue-phase").textContent).toContain(
-      "Creating the AI transition"
+      "Creating the Generated Transition"
     );
     // The server's real elapsed time, never a percentage.
     expect(screen.getByTestId("arrangement-glue-elapsed").textContent).toContain("9");
@@ -722,7 +721,7 @@ describe("ArrangementEditorSheet AI transition jobs", () => {
     expect(harness.discoveryCalls).toBeGreaterThanOrEqual(1);
     // The adopted failure is still the Junction's reason.
     expect(screen.getByTestId("arrangement-glue-reason").textContent).toContain(
-      "The last AI transition attempt failed."
+      "The last Generated Transition attempt failed."
     );
   });
 

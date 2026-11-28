@@ -123,7 +123,7 @@ describe("PATCH /api/songsets/[id]/items AI-transition selection", () => {
     mockUpdate.mockRejectedValue(
       new GlueSelectionError(
         "GLUE_STALE_SNAPSHOT",
-        "This AI transition belongs to a different version of the Song sequence."
+        "This Generated Transition belongs to a different version of the Song sequence."
       )
     );
     const response = await PATCH(
@@ -140,7 +140,7 @@ describe("PATCH /api/songsets/[id]/items AI-transition selection", () => {
   it("rejects a cross-user or non-ready take with GLUE_NOT_READY", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
     mockUpdate.mockRejectedValue(
-      new GlueSelectionError("GLUE_NOT_READY", "This AI transition is not available.")
+      new GlueSelectionError("GLUE_NOT_READY", "This Generated Transition is not available.")
     );
     const response = await PATCH(
       patchRequest({

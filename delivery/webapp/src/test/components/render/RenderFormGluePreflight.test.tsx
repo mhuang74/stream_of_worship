@@ -56,30 +56,42 @@ describe("RenderForm AI-transition preflight", () => {
     vi.unstubAllGlobals()
   })
 
-  function renderForm(locale?: "en" | "zh-Hant") {
+  function renderForm(locale?: "en" | "zh-Hant", glues = preflight.glues) {
     return render(
       <RenderForm
         songsetId="test-songset"
         onSubmit={onSubmit}
         onCancel={onCancel}
         isSubmitting={false}
-        gluePreflight={preflight}
+        gluePreflight={{ ...preflight, glues }}
         onGluePreflightChanged={onGluePreflightChanged}
       />,
       locale
     )
   }
 
+  it("links each boundary to its own row in the editor", () => {
+    renderForm("en", [
+      { ...preflight.glues[0], target: "intro" },
+      { ...preflight.glues[1], target: "outro" },
+    ])
+    const links = screen.getAllByRole("link", { name: "Open editor" })
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/songsets/test-songset#songset-intro",
+      "/songsets/test-songset#songset-outro",
+    ])
+  })
+
   it("renders a blocking panel per Junction with reason, phase, job, and actions", () => {
     renderForm()
 
     expect(screen.getByTestId("render-glue-preflight")).toBeInTheDocument()
-    expect(screen.getByText("AI transitions need attention")).toBeInTheDocument()
+    expect(screen.getByText("Generated Transitions need attention")).toBeInTheDocument()
     expect(screen.getByText("Amazing Grace")).toBeInTheDocument()
     expect(screen.getAllByText("Holy Holy Holy")).toHaveLength(2)
     expect(
       screen.getByText(
-        "The AI transition service did not respond. Try another (paid) or open the editor."
+        "The Generated Transition service did not respond. Try another (paid) or open the editor."
       )
     ).toBeInTheDocument()
     expect(screen.getAllByTestId("render-glue-preflight-phase")[0]).toHaveTextContent("Status: The last attempt did not finish")
@@ -93,7 +105,7 @@ describe("RenderForm AI-transition preflight", () => {
     )
     expect(
       screen.getAllByRole("button", {
-        name: "Disable AI transitions and use ordinary transitions",
+        name: "Disable Generated Transitions and use ordinary transitions",
       })
     ).toHaveLength(2)
 
@@ -104,13 +116,13 @@ describe("RenderForm AI-transition preflight", () => {
   it("uses Traditional Chinese 轉場 copy without provider vocabulary", () => {
     renderForm("zh-Hant")
 
-    expect(screen.getByText("AI 轉場需要處理")).toBeInTheDocument()
+    expect(screen.getByText("生成轉場需要處理")).toBeInTheDocument()
     expect(
-      screen.getByText("AI 轉場服務沒有回應，請再試一次（付費）或開啟編輯器。")
+      screen.getByText("生成轉場服務沒有回應，請再試一次（付費）或開啟編輯器。")
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "免費重試" })).toBeInTheDocument()
     expect(
-      screen.getAllByRole("button", { name: "關閉 AI 轉場，改用一般轉場" })
+      screen.getAllByRole("button", { name: "關閉生成轉場，改用一般轉場" })
     ).toHaveLength(2)
   })
 
@@ -133,7 +145,7 @@ describe("RenderForm AI-transition preflight", () => {
 
     fireEvent.click(
       screen.getAllByRole("button", {
-        name: "Disable AI transitions and use ordinary transitions",
+        name: "Disable Generated Transitions and use ordinary transitions",
       })[0]
     )
 

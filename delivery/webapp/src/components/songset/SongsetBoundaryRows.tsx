@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -11,7 +12,7 @@ import { useAudioPlayerContext } from "@/contexts/AudioPlayerContext";
 import { useSongsetListen } from "@/contexts/SongsetListenContext";
 import { useGlueJob } from "@/hooks/useGlueJob";
 import { useLocale } from "@/hooks/useLocale";
-import { buildArrangementTimeline, type TimelineItemSource } from "@/lib/arrangements";
+import { buildArrangementTimeline } from "@/lib/arrangements";
 import { unlockAudioContext } from "@/lib/audio/audio-context";
 import { createSongsetAudioSession, type SongsetAudioSession } from "@/lib/audio/songset-audio";
 import {
@@ -19,35 +20,52 @@ import {
   redispatchGlueJobRequest, resumeGlueJobRequest, retryGlueProcessingRequest,
   type GlueTakeMode,
 } from "@/lib/glue/client";
-import type { BoundarySettings, SongsetBoundary } from "@/lib/glue/boundary-types";
+import { songsetBoundaries, songsetBoundaryRowId, type BoundarySettings, type SongsetBoundary } from "@/lib/glue/boundary-types";
 import type { GlueBeats } from "@/lib/glue/descriptor";
 import type { GlueQuoteFields } from "@/lib/glue/quote";
 import type { ResolvedSongsetBoundary } from "@/lib/glue/resolve";
+import { GLUE_BEAT_CHOICES } from "@/lib/glue/timing";
+import { glueTakeVersionLabel } from "@/lib/glue/version-label";
 import type { TranslationKey } from "@/lib/i18n/messages";
+import type { SongListItem } from "./SongList";
 
-interface Props {
+export interface SongsetBoundaryRowsProps {
   songsetId: string;
   boundaries: ResolvedSongsetBoundary[];
-  sources: TimelineItemSource[];
   disabled: boolean;
   onSave: (target: SongsetBoundary, patch: Partial<BoundarySettings>) => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
-export function SongsetBoundaryPanel({ boundaries, sources, ...props }: Props) {
-  const { t } = useLocale();
+export function SongsetBoundaryRows({ boundaries, items, children, ...props }: SongsetBoundaryRowsProps & {
+  items: readonly SongListItem[];
+  children: (rows: Partial<Record<SongsetBoundary, ReactNode>>) => ReactNode;
+}) {
   const player = useAudioPlayerContext();
   const listen = useSongsetListen();
-  const previewRef = useRef<SongsetAudioSession | null>(null);
+  const previewRef = useRef<{ session: SongsetAudioSession; takeId: string; itemId: string } | null>(null);
   const [previewTarget, setPreviewTarget] = useState<SongsetBoundary | null>(null);
-  const [previewError, setPreviewError] = useState<SongsetBoundary | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const edges = { intro: items[0], outro: items.at(-1) };
+  const visible = boundaries.filter(({ eligible, target, fromItemId }) =>
+    eligible && edges[target]?.id === fromItemId && edges[target]?.arrangementSteps != null
+  );
 
   const stopPreview = useCallback(() => {
-    previewRef.current?.destroy();
+    previewRef.current?.session.destroy();
     previewRef.current = null;
     setPreviewTarget(null);
   }, []);
-  useEffect(() => () => { previewRef.current?.destroy(); }, []);
+  useEffect(() => () => { previewRef.current?.session.destroy(); }, []);
+  const playingBoundary = visible.find((boundary) => boundary.target === previewTarget);
+  const playingItemId = playingBoundary?.fromItemId;
+  const playingTakeId = playingBoundary?.selectedTake?.id;
+  useEffect(() => {
+    const preview = previewRef.current;
+    if (preview && (preview.itemId !== playingItemId || preview.takeId !== playingTakeId)) {
+      stopPreview();
+    }
+  }, [playingItemId, playingTakeId, stopPreview]);
   useEffect(() => {
     if (!listen.request || !previewRef.current) return;
     // A new Listen session owns the transport.
@@ -56,66 +74,69 @@ export function SongsetBoundaryPanel({ boundaries, sources, ...props }: Props) {
 
   function preview(boundary: ResolvedSongsetBoundary) {
     const { target, selectedTake, previewBarSeconds, fromItemId } = boundary;
-    const source = sources.find((item) => item.itemId === fromItemId);
-    if (!selectedTake || !source || !previewBarSeconds) return;
+    const item = edges[target];
+    if (!selectedTake || !item || item.id !== fromItemId || !previewBarSeconds) return;
     stopPreview();
     if (previewTarget === target) return;
     unlockAudioContext();
     listen.close();
     player.stop();
     setPreviewError(null);
-    const items = [{ ...source, [target]: selectedTake }];
-    const timeline = buildArrangementTimeline(items);
+    const sources = [{
+      itemId: item.id,
+      recordingHashPrefix: item.recording?.hashPrefix || null,
+      arrangementSteps: item.arrangementSteps,
+      recordingDurationSeconds: item.recording?.durationSeconds,
+      recordingSections: item.recording?.sections,
+      recordingBeats: item.recording?.beats,
+      tempoBpm: item.recording?.tempoBpm,
+      [target]: selectedTake,
+    }];
+    const timeline = buildArrangementTimeline(sources);
     const song = timeline.items[0];
     const bar = Math.min(previewBarSeconds, song.durationSeconds);
     const start = target === "intro" ? 0 : song.startSeconds + song.durationSeconds - bar;
     const end = target === "intro" ? song.startSeconds + bar : timeline.totalSeconds;
-    const session = createSongsetAudioSession(items, {
+    const reportFailure = () => {
+      if (previewRef.current?.session !== session) return;
+      stopPreview();
+      setPreviewError(`${target}:${fromItemId}`);
+    };
+    const session = createSongsetAudioSession(sources, {
       endAtSeconds: end,
-      onGlueFailure: () => {
-        if (previewRef.current !== session) return;
-        stopPreview();
-        setPreviewError(target);
-      },
+      onGlueFailure: reportFailure,
     });
-    previewRef.current = session;
+    previewRef.current = { session, takeId: selectedTake.id, itemId: fromItemId };
     setPreviewTarget(target);
     session.onStateChange(() => {
-      if (previewRef.current === session && session.getTimelinePositionSeconds() >= end) {
+      if (previewRef.current?.session === session && session.getTimelinePositionSeconds() >= end) {
         stopPreview();
       }
     });
-    void session.startAtSeconds(start).catch(() => {
-      if (previewRef.current !== session) return;
-      stopPreview();
-      setPreviewError(target);
-    });
+    void session.startAtSeconds(start).catch(reportFailure);
   }
 
-  const visible = boundaries.filter((boundary) => boundary.eligible || boundary.suspended);
-  if (!visible.length) return null;
-  return (
-    <section id="ai-transitions" aria-labelledby="ai-transitions-heading"
-      className="mx-4 my-3 rounded-lg border bg-card p-4">
-      <h2 id="ai-transitions-heading" className="mb-3 font-semibold">{t("glue.boundary.heading")}</h2>
-      <div className="grid gap-4 md:grid-cols-2">
-        {visible.map((boundary) => (
-          <BoundaryControl key={boundary.target} {...props} boundary={boundary}
-            onPreview={() => preview(boundary)}
-            previewing={previewTarget === boundary.target}
-            previewFailed={previewError === boundary.target}
-            onStopPreview={stopPreview}
-          />
-        ))}
-      </div>
-    </section>
-  );
+  const rows: Partial<Record<SongsetBoundary, ReactNode>> = {};
+  for (const target of songsetBoundaries) {
+    const boundary = visible.find((candidate) => candidate.target === target);
+    if (!boundary) continue;
+    const rowKey = `${target}:${boundary.fromItemId}`;
+    rows[target] = (
+      <BoundaryRow key={rowKey} {...props} boundary={boundary}
+        onPreview={() => preview(boundary)}
+        previewing={previewTarget === target}
+        previewFailed={previewError === rowKey}
+        onStopPreview={stopPreview}
+      />
+    );
+  }
+  return children(rows);
 }
 
-function BoundaryControl({
+function BoundaryRow({
   boundary, songsetId, disabled, onSave, onRefresh, onPreview, previewing,
   previewFailed, onStopPreview,
-}: Omit<Props, "boundaries" | "sources"> & {
+}: Omit<SongsetBoundaryRowsProps, "boundaries"> & {
   boundary: ResolvedSongsetBoundary;
   onPreview: () => void;
   previewing: boolean;
@@ -123,14 +144,15 @@ function BoundaryControl({
   onStopPreview: () => void;
 }) {
   const { t } = useLocale();
-  const { target, eligible, suspended, glueEnabled, descriptorKey } = boundary;
+  const { target, glueEnabled, descriptorKey } = boundary;
   const label = t(`glue.boundary.${target}`);
-  const controlId = `songset-${target}`;
+  const rowId = songsetBoundaryRowId(target);
+  const controlId = `${rowId}-enabled`;
   const [jobId, setJobId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<TranslationKey | null>(null);
   const [confirmation, setConfirmation] = useState<{
-    quote: GlueQuoteFields; takeMode: GlueTakeMode; requestId: string;
+    quote: GlueQuoteFields; takeMode: GlueTakeMode; requestId: string; beats: GlueBeats;
   } | null>(null);
   const watching = jobId ?? boundary.activeJob?.id ?? null;
   const job = useGlueJob({ jobId: watching, songsetId, fromItemId: boundary.fromItemId || target, target });
@@ -139,7 +161,7 @@ function BoundaryControl({
   const active = status?.active ?? Boolean(watching && (!job.terminal || boundary.activeJob));
   const settledRef = useRef<string | null>(null);
   useEffect(() => {
-    if (watching || !glueEnabled || !eligible) return;
+    if (watching || !glueEnabled) return;
     let cancelled = false;
     void fetchActiveGlueJobs(songsetId).then((result) => {
       if (cancelled || !result.ok) return;
@@ -150,7 +172,7 @@ function BoundaryControl({
       }
     });
     return () => { cancelled = true; };
-  }, [watching, glueEnabled, eligible, songsetId, target, descriptorKey]);
+  }, [watching, glueEnabled, songsetId, target, descriptorKey]);
   useEffect(() => {
     if (!job.terminal || !status) return;
     const key = `${status.id}:${status.attemptId}:${status.phase}`;
@@ -185,7 +207,7 @@ function BoundaryControl({
       );
       if (!response.ok) throw new Error("Quote unavailable");
       const quote = await response.json() as GlueQuoteFields;
-      setConfirmation({ quote, takeMode, requestId: crypto.randomUUID() });
+      setConfirmation({ quote, takeMode, requestId: crypto.randomUUID(), beats: boundary.glueBeats });
     } catch {
       setError("glue.error.quote");
     } finally {
@@ -245,53 +267,68 @@ function BoundaryControl({
   const locked = disabled || pending;
   const phase = active ? status?.phase ?? boundary.activeJob?.phase ?? "queued"
     : currentStatus?.phase === "dispatch-failed" ? "failed" : boundary.state;
+  const showStatus = boundary.unavailableReason === "no-tempo" || active || phase === "stale" || phase === "failed";
+  const canCancel = active && status && !status.providerContacted;
   const showRetry = !active && (currentStatus?.phase === "dispatch-failed" || currentStatus?.retryKind === "free");
   const quota = confirmation?.quote;
   return (
-    <div className="min-w-0 space-y-3 rounded-md border p-3" data-testid={controlId}>
-      <div className="flex items-center justify-between gap-3">
-        <label className="text-sm font-medium" htmlFor={controlId}>{label}</label>
-        <Switch id={controlId} checked={glueEnabled} disabled={locked}
-          onCheckedChange={(enabled) => void save({ enabled })} />
-      </div>
-      {suspended && <p className="text-sm text-muted-foreground">{t("glue.boundary.suspended")}</p>}
-      {eligible && glueEnabled && (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm" htmlFor={`${controlId}-beats`}>{t("glue.beatsLabel")}</label>
-            <select id={`${controlId}-beats`} value={boundary.glueBeats} disabled={locked}
-              className="rounded-md border bg-background px-2 py-1 text-sm"
-              onChange={(event) => void save({ beats: Number(event.target.value) as GlueBeats })}>
-              {[2, 4, 8, 16].map((beats) => <option key={beats} value={beats}>
-                {t("glue.beatsOption").replace("{beats}", String(beats))}
-              </option>)}
-            </select>
+    <Card id={rowId} role="listitem" data-testid={rowId}
+      className="scroll-mt-24 border-border/50 transition-colors hover:border-border">
+      <CardContent className="space-y-2 p-3">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex shrink-0 items-center gap-3">
+            <Switch id={controlId} checked={glueEnabled} disabled={locked}
+              onCheckedChange={(enabled) => void save({ enabled })} />
+            <label className="text-sm font-medium" htmlFor={controlId}>{label}</label>
           </div>
-          <p className="text-sm text-muted-foreground" aria-live="polite">
-            {boundary.unavailableReason === "no-tempo" ? t("glue.boundary.tempo")
-              : !active && phase === "stale" ? t("glue.reason.stale")
-              : t(`glue.state.${phase}` as TranslationKey)}
-          </p>
-          {boundary.availableTakes.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="text-sm" htmlFor={`${controlId}-history`}>{t("glue.takes.label")}</label>
-              <select id={`${controlId}-history`} className="max-w-full rounded-md border bg-background px-2 py-1 text-sm"
-                value={boundary.selectedTake?.id ?? ""} disabled={locked || active}
-                onChange={(event) => void save({ takeId: event.target.value })}>
-                <option value="" disabled>{t("glue.boundary.restore")}</option>
-                {boundary.availableTakes.map((take) => <option key={take.id} value={take.id}>
-                  {t("glue.boundary.take").replace("{number}", String(take.ordinal)).replace("{seconds}", take.seconds.toFixed(2))}
-                </option>)}
-              </select>
+          {glueEnabled && (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 lg:flex-nowrap">
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <label className="text-xs" htmlFor={`${rowId}-beats`}>{t("glue.beatsLabel")}</label>
+                <select id={`${rowId}-beats`} value={boundary.glueBeats} disabled={locked}
+                  className="h-8 rounded-md border bg-background px-2 text-xs disabled:opacity-50"
+                  onChange={(event) => void save({ beats: Number(event.target.value) as GlueBeats })}>
+                  {GLUE_BEAT_CHOICES.map((beats) => <option key={beats} value={beats}>
+                    {t("glue.beatsOption").replace("{beats}", String(beats))}
+                  </option>)}
+                </select>
+              </div>
+              <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
+                <label className="text-xs" htmlFor={`${rowId}-history`}>{t("glue.takes.label")}</label>
+                <select id={`${rowId}-history`}
+                  className="h-8 min-w-0 rounded-md border bg-background px-2 text-xs disabled:opacity-50"
+                  value={boundary.selectedTake?.id ?? ""}
+                  disabled={locked || boundary.availableTakes.length === 0}
+                  onChange={(event) => void save({ takeId: event.target.value })}>
+                  <option value="" disabled>{t("glue.boundary.restore")}</option>
+                  {boundary.availableTakes.map((take) => <option key={take.id} value={take.id}>
+                    {glueTakeVersionLabel(t, take)}
+                  </option>)}
+                </select>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={onPreview}
+                  disabled={locked || !boundary.selectedTake}>
+                  {t(previewing ? "glue.boundary.stop" : "glue.boundary.preview")}
+                </Button>
+                <Button type="button" size="sm" onClick={() => void quoteGeneration()}
+                  disabled={locked || active || !descriptorKey || boundary.unavailableReason === "active-job"}>
+                  {t("glue.boundary.generate")}
+                </Button>
+              </div>
             </div>
           )}
-          <div className="flex flex-wrap gap-2">
-            {boundary.selectedTake && (
-              <Button type="button" size="sm" variant="outline" onClick={onPreview} disabled={disabled}>
-                {t(previewing ? "glue.boundary.stop" : "glue.boundary.preview")}
-              </Button>
+        </div>
+        {glueEnabled && (showStatus || canCancel || showRetry) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {showStatus && (
+              <p className="text-sm text-muted-foreground" aria-live="polite">
+                {boundary.unavailableReason === "no-tempo" ? t("glue.boundary.tempo")
+                  : phase === "stale" ? t("glue.reason.stale")
+                  : t(`glue.state.${phase}` as TranslationKey)}
+              </p>
             )}
-            {active && status && !status.providerContacted && (
+            {canCancel && (
               <Button type="button" size="sm" variant="outline" onClick={() => void recover(true)} disabled={locked}>
                 {t("glue.boundary.cancel")}
               </Button>
@@ -301,24 +338,18 @@ function BoundaryControl({
                 {t("glue.boundary.retry")}
               </Button>
             )}
-            {!active && (
-              <Button type="button" size="sm" onClick={() => void quoteGeneration()}
-                disabled={locked || !descriptorKey || boundary.unavailableReason === "active-job"}>
-                {t(boundary.selectedTake || boundary.staleTake ? "glue.boundary.regenerate" : "glue.boundary.generate")}
-              </Button>
-            )}
           </div>
-        </>
-      )}
-      {(error || previewFailed) && (
-        <p className="text-sm text-destructive" role="alert">{t(error ?? "glue.boundary.previewFailed")}</p>
-      )}
+        )}
+        {(error || previewFailed) && (
+          <p className="text-sm text-destructive" role="alert">{t(error ?? "glue.boundary.previewFailed")}</p>
+        )}
+      </CardContent>
       <AlertDialog open={confirmation !== null} onOpenChange={(open) => { if (!open && !pending) setConfirmation(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{label}</AlertDialogTitle>
             <AlertDialogDescription>
-              {quota && t("glue.boundary.confirm").replace("{seconds}", quota.generationSeconds.toFixed(2))}
+              {confirmation && t("glue.boundary.confirm").replace("{beats}", String(confirmation.beats))}
               {quota && quota.quotaLimit !== null && (
                 <span className="mt-2 block">{t("glue.remaining")
                   .replace("{remaining}", String(quota.quotaRemaining))
@@ -339,6 +370,6 @@ function BoundaryControl({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Card>
   );
 }

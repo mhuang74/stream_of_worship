@@ -85,7 +85,10 @@ export async function PATCH(
       const result = await updateSongsetBoundary(id, Number(session.user.id), target, patch);
       if (result === "not-found") return NextResponse.json({ error: "Songset not found" }, { status: 404 });
       if (result === "stale") {
-        return NextResponse.json({ code: "GLUE_STALE_SNAPSHOT", error: "The saved boundary changed." }, { status: 409 });
+        return NextResponse.json(
+          { code: "GLUE_STALE_SNAPSHOT", error: "The saved inputs for this Generated Transition changed." },
+          { status: 409 },
+        );
       }
       return NextResponse.json(await getSongsetEditorData(id, Number(session.user.id)), {
         headers: { "Cache-Control": "no-store" },
