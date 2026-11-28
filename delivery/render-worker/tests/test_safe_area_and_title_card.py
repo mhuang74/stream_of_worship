@@ -91,7 +91,8 @@ class TestLyricSafeArea:
         assert max(rows) < SAFE_BOTTOM_1080
         # Only the sung line's rows survive: the preview was the expendable row.
         current_rows = renderer._fit_lyric_block(1080, lyrics[0].text)[1]
-        assert len(_band_heights(rows)) <= len(current_rows)
+        assert len(current_rows) == 2
+        assert len(_band_heights(rows)) == len(current_rows)
 
     def test_three_row_xl_line_shrinks_instead_of_overflowing(self):
         renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_size_preset="XL")
@@ -107,8 +108,12 @@ class TestLyricSafeArea:
         assert max(rows) < SAFE_BOTTOM_1080
         size, lines = renderer._fit_lyric_block(1080, lyrics[0].text)
         assert size < renderer._lyric_font_size
-        assert len(lines) * int(round(size * 1.3)) < 208 * len(lines) + 1
-        assert len(lines) * int(round(size * 1.3)) <= 1080 - LYRIC_BAND_TOP_1080
+        # The XL size really would have overflowed the band, so the shrink is what fits it.
+        xl_rows = renderer._wrapped_lyric_lines(lyrics[0].text)
+        band = renderer._lyric_available_height(1080)
+        assert band == SAFE_BOTTOM_1080 - LYRIC_BAND_TOP_1080
+        assert len(xl_rows) * int(round(renderer._lyric_font_size * 1.3)) > band
+        assert len(lines) * int(round(size * 1.3)) <= band
 
     def test_preview_dropped_when_band_is_full(self):
         renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"], font_size_preset="XL")
@@ -163,7 +168,6 @@ class TestTitleCardSafeArea:
 
         plain_rows = _glyph_rows(plain, bg)
         spaced_rows = _glyph_rows(spaced, bg)
-        assert _band_heights(plain_rows) == [h for h in _band_heights(plain_rows)]
         assert len(_band_heights(plain_rows)) == 2
         assert len(_band_heights(spaced_rows)) == 2
         body_height = _band_heights(spaced_rows)[-1]
