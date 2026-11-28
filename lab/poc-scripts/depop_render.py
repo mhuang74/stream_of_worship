@@ -21,10 +21,14 @@ and without ``Accept-Ranges: bytes`` Chrome reports ``audio.seekable`` as
 ``[0, 0]``, so every seam chip silently fails. ``file://`` seeks but Chrome
 partitions ``localStorage`` per file, which breaks the scoring UI.
 
-Environment (never read from a file by this script):
+Environment:
 
-    DATABASE_URL, SOW_R2_ENDPOINT_URL, SOW_R2_BUCKET,
+    SOW_DATABASE_URL, SOW_R2_ENDPOINT_URL, SOW_R2_BUCKET,
     SOW_R2_ACCESS_KEY_ID, SOW_R2_SECRET_ACCESS_KEY
+
+Each is read from the process environment; any that are unset are filled from
+/opt/sow/.env (SOW_-prefixed keys only, existing values never overridden, values
+never printed). That file is never written by this script.
 
 Requires ``ffmpeg`` and ``ffprobe`` on PATH.
 """
@@ -43,6 +47,7 @@ import socket
 import statistics
 import subprocess
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -89,10 +94,40 @@ VARIANTS_META: dict[str, dict[str, str]] = {
     },
 }
 
+ENV_FILE = Path("/opt/sow/.env")
+ENV_KEYS = (
+    "SOW_DATABASE_URL",
+    "SOW_R2_BUCKET",
+    "SOW_R2_ENDPOINT_URL",
+    "SOW_R2_ACCESS_KEY_ID",
+    "SOW_R2_SECRET_ACCESS_KEY",
+)
+
 DB_HINT = (
-    'export DATABASE_URL="$(neonctl connection-string --project-id tiny-feather-38432620 '
+    f"set SOW_DATABASE_URL in the environment or in {ENV_FILE}, e.g.\n"
+    'export SOW_DATABASE_URL="$(neonctl connection-string --project-id tiny-feather-38432620 '
     '--org-id org-polished-hill-46155238 --role-name neondb_owner)"'
 )
+
+
+def load_env_file(path: Path = ENV_FILE, *, keys: Sequence[str] = ENV_KEYS) -> None:
+    """Fill missing environment variables from `path`; never print a value."""
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key or key not in keys:
+            continue
+        os.environ.setdefault(key, value.strip().strip("'\""))
+
 
 _ZERO_CROSSING_CACHE: dict[tuple[str, float, str], float | None] = {}
 
@@ -1607,12 +1642,13 @@ def main(argv: list[str]) -> int:
     for binary in ("ffmpeg", "ffprobe"):
         if shutil.which(binary) is None:
             die(2, f"{binary} is not on PATH (try: which {binary})")
-    if not os.environ.get("DATABASE_URL"):
-        die(2, f"DATABASE_URL is not set:\n{DB_HINT}")
+    load_env_file()
+    if not os.environ.get("SOW_DATABASE_URL"):
+        die(2, f"SOW_DATABASE_URL is not set:\n{DB_HINT}")
     try:
         r2_client = create_r2_client_from_env()
     except ValueError as exc:
-        die(2, f"{exc}\n{DB_HINT}")
+        die(2, f"{exc}\nset the SOW_R2_* variables in the environment or in {ENV_FILE}")
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = args.out_dir or Path("/tmp/sow-depop") / f"{songset_id}-{stamp}"
@@ -1641,7 +1677,7 @@ def main(argv: list[str]) -> int:
         die(2, "no renderable variant requested")
 
     assets = CachedAssets(args.cache_dir, r2_client)
-    conn = psycopg2.connect(os.environ["DATABASE_URL"])
+    conn = psycopg2.connect(os.environ["SOW_DATABASE_URL"])
     conn.set_session(readonly=True, autocommit=True)
     try:
         songset = load_songset(conn, songset_id, assets, args)
