@@ -3,13 +3,13 @@ import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { userSettings } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { VALID_FONT_FAMILIES } from "@/lib/constants";
+import { VALID_FONT_FAMILIES, VALID_TEMPLATES, isVideoTemplate } from "@/lib/constants";
 import { isLocale, LOCALES } from "@/lib/i18n/messages";
 
 const DEFAULTS = {
   offlineAutoCache: true,
   defaultGapBeats: 2.0,
-  defaultVideoTemplate: "dark",
+  defaultVideoTemplate: "midnight",
   defaultResolution: "720p",
   lyricsLoopWindowSeconds: 3.0,
   defaultFontSizePreset: "M",
@@ -19,7 +19,6 @@ const DEFAULTS = {
   locale: "en",
 } as const;
 
-const VALID_TEMPLATES = ["dark", "gradient_warm", "gradient_blue"] as const;
 const VALID_RESOLUTIONS = ["720p", "1080p"] as const;
 const VALID_FONT_PRESETS = ["S", "M", "L", "XL"] as const;
 const VALID_FONTS = ["sans", "mono", "serif"] as const;
@@ -52,7 +51,9 @@ export async function GET(request: NextRequest) {
         userId: row.userId,
         offlineAutoCache: row.offlineAutoCache,
         defaultGapBeats: row.defaultGapBeats,
-        defaultVideoTemplate: row.defaultVideoTemplate,
+        defaultVideoTemplate: isVideoTemplate(row.defaultVideoTemplate)
+          ? row.defaultVideoTemplate
+          : DEFAULTS.defaultVideoTemplate,
         defaultResolution: row.defaultResolution,
         lyricsLoopWindowSeconds: row.lyricsLoopWindowSeconds,
         defaultFontSizePreset: row.defaultFontSizePreset,

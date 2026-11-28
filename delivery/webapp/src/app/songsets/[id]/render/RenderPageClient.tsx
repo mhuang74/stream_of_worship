@@ -12,6 +12,7 @@ import type { RenderFormData } from "@/components/render/RenderForm"
 import type { GlueRenderPreflight } from "@/lib/db/songsets"
 import { useLocale } from "@/hooks/useLocale"
 import { useSongsetListBack } from "@/hooks/useSongsetListBack"
+import { hasCustomTitleCardText, normalizeTitleCardLines } from "@/lib/render/title-card-text"
 
 const RenderForm = dynamic(() => import("@/components/render/RenderForm").then((m) => ({ default: m.RenderForm })), {
   loading: () => <div className="space-y-4"><Skeleton className="h-48 w-full" /><Skeleton className="h-12 w-40" /></div>,
@@ -110,7 +111,9 @@ export function RenderPageClient({
             fontFamily: formData.fontFamily,
             includeTitleCard: formData.includeTitleCard,
             titleCardDurationSeconds: formData.titleCardDurationSeconds,
-            titleCardLines: formData.titleCardLines.length > 0 ? formData.titleCardLines : undefined,
+            titleCardLines: hasCustomTitleCardText(formData.titleCardLines)
+              ? normalizeTitleCardLines(formData.titleCardLines)
+              : undefined,
           }),
         })
 

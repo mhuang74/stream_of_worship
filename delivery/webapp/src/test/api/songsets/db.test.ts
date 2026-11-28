@@ -868,7 +868,7 @@ describe("getRenderPageData", () => {
       .mockReturnValueOnce(itemChain as any);
 
     vi.mocked(db.query.userSettings.findFirst).mockResolvedValue({
-      defaultVideoTemplate: "dark",
+      defaultVideoTemplate: "midnight",
       defaultResolution: "720p",
       defaultFontSizePreset: "M",
       defaultFontFamily: "noto_serif_tc",
@@ -881,7 +881,7 @@ describe("getRenderPageData", () => {
         createdAt: new Date(),
         elapsedSeconds: 10,
         estimatedTotalSeconds: 20,
-        template: "dark",
+        template: "midnight",
         resolution: "720p",
         audioEnabled: true,
         videoEnabled: true,
@@ -900,7 +900,7 @@ describe("getRenderPageData", () => {
         createdAt: new Date(),
         elapsedSeconds: 10,
         estimatedTotalSeconds: 20,
-        template: "dark",
+        template: "midnight",
         resolution: "720p",
         audioEnabled: true,
         videoEnabled: true,
@@ -922,7 +922,7 @@ describe("getRenderPageData", () => {
     expect(result!.songset.songs).toEqual([{ id: "song-a", title: "Song A" }]);
     expect(result!.songset.renderState).toBe("fresh");
     expect(result!.userSettings).not.toBeNull();
-    expect(result!.userSettings!.defaultVideoTemplate).toBe("dark");
+    expect(result!.userSettings!.defaultVideoTemplate).toBe("midnight");
     expect(result!.latestJob).not.toBeNull();
     expect(result!.latestJob!.id).toBe("job-1");
     expect(result!.previousCompletedJob).not.toBeNull();

@@ -82,7 +82,7 @@ const mockRenderJob = {
   estimatedTotalSeconds: null,
   totalDurationSeconds: null,
   startedAt: null,
-  template: "dark",
+  template: "midnight",
   resolution: "720p",
   audioEnabled: true,
   videoEnabled: true,
@@ -168,7 +168,7 @@ describe("createRenderJob", () => {
     expect(job.phase).toBe("preparing");
     expect(job.phaseIndex).toBe(0);
     expect(job.totalPhases).toBe(5);
-    expect(job.template).toBe("dark");
+    expect(job.template).toBe("midnight");
     expect(job.resolution).toBe("720p");
     expect(job.audioEnabled).toBe(true);
     expect(job.videoEnabled).toBe(true);
@@ -181,7 +181,7 @@ describe("createRenderJob", () => {
     
     const customJob = {
       ...mockRenderJob,
-      template: "gradient_warm",
+      template: "sanctuary",
       resolution: "1080p",
       fontSizePreset: "L",
       includeTitleCard: true,
@@ -204,14 +204,14 @@ describe("createRenderJob", () => {
 
     const job = await createRenderJob(1, {
       songsetId: "songset-1",
-      template: "gradient_warm",
+      template: "sanctuary",
       resolution: "1080p",
       fontSizePreset: "L",
       includeTitleCard: true,
       titleCardDurationSeconds: 15,
     });
 
-    expect(job.template).toBe("gradient_warm");
+    expect(job.template).toBe("sanctuary");
     expect(job.resolution).toBe("1080p");
     expect(job.fontSizePreset).toBe("L");
     expect(job.includeTitleCard).toBe(true);

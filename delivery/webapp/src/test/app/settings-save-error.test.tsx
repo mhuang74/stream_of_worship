@@ -31,7 +31,7 @@ vi.mock("@/lib/auth-client", () => ({
 const SETTINGS_PAYLOAD = {
   offlineAutoCache: true,
   defaultGapBeats: 2.0,
-  defaultVideoTemplate: "dark",
+  defaultVideoTemplate: "midnight",
   defaultResolution: "720p",
   lyricsLoopWindowSeconds: 3.0,
   defaultFontSizePreset: "M",

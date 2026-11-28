@@ -46,11 +46,13 @@ import type {
   GlueRenderPreflightGlue,
 } from "@/lib/db/songsets"
 import { arrangedVideoLeadIn } from "@/lib/render/opening-timing"
+import { hasCustomTitleCardText } from "@/lib/render/title-card-text"
+import type { VideoTemplateValue } from "@/lib/constants"
 
 export interface RenderFormData {
   audioEnabled: boolean
   videoEnabled: boolean
-  template: "dark" | "gradient_warm" | "gradient_blue"
+  template: VideoTemplateValue
   resolution: "720p" | "1080p"
   fontSizePreset: "S" | "M" | "L" | "XL"
   fontFamily: FontFamilyValue
@@ -184,7 +186,7 @@ export function RenderForm({
   const [formData, setFormData] = useState<RenderFormData>({
     audioEnabled: initialData?.audioEnabled ?? true,
     videoEnabled: initialData?.videoEnabled ?? true,
-    template: initialData?.template ?? "dark",
+    template: initialData?.template ?? "midnight",
     resolution: initialData?.resolution ?? "720p",
     fontSizePreset: initialData?.fontSizePreset ?? "M",
     fontFamily: initialData?.fontFamily ?? "noto_serif_tc",
@@ -585,13 +587,15 @@ export function RenderForm({
                     placeholder={t("render.titleCard.placeholder")}
                     value={formData.titleCardLines.join("\n")}
                     onChange={(e) => {
-                      const lines = e.target.value.split("\n").filter((line) => line.trim() !== "")
-                      updateField("titleCardLines", lines)
+                      updateField(
+                        "titleCardLines",
+                        e.target.value.replace(/\r\n/g, "\n").split("\n")
+                      )
                     }}
                   />
                 </div>
 
-                {formData.titleCardLines.length === 0 && previewSongTitles.length > 0 && (
+                {!hasCustomTitleCardText(formData.titleCardLines) && previewSongTitles.length > 0 && (
                   <div className="rounded-md border border-dashed border-muted-foreground/25 bg-muted/50 p-3">
                     <p className="text-xs text-muted-foreground mb-1">{t("render.titleCard.defaultLines")}</p>
                     <p

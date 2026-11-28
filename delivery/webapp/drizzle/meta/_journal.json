@@ -225,6 +225,13 @@
       "when": 1795833210056,
       "tag": "0031_songset_boundaries",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1795885032240,
+      "tag": "0032_rename_video_templates",
+      "breakpoints": true
     }
   ]
 }

@@ -146,6 +146,22 @@ _Avoid_: set list, service order, liturgy
 The process of producing an audio (MP3) and/or video (MP4) deliverable with a chapters manifest from a Songset, stored in Cloudflare R2.
 _Avoid_: export, encode, output
 
+**Lyrics Video**:
+The MP4 a Render produces: the Songset's audio with time-synced Lyrics and the current Song's title, an optional Title Card at the start, and a five-second end fade to blank.
+_Avoid_: video render, karaoke video
+
+**Title Card**:
+The opening card of a Lyrics Video: a heading line plus optional body lines, either the user's custom text or, by default, the Songset name and its Song titles.
+_Avoid_: intro slide, cover
+
+**Safe Area**:
+The top two-thirds of a Lyrics Video frame. Every drawn element (Lyrics, next-line preview, Song title, per-Song intro information, Title Card) stays inside it, because the lower third can be hidden on a projection screen.
+_Avoid_: safe zone, margin, content box, lower third
+
+**Video Template**:
+A named colour scheme for a Lyrics Video: background, secondary text colour, and the highlight used for the current sung line (Midnight, Sanctuary, Still Waters, Daylight).
+_Avoid_: theme, colour scheme, skin
+
 ### Projection
 
 **Projection**:

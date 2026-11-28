@@ -217,7 +217,7 @@ describe("RenderForm", () => {
           expect.objectContaining({
             audioEnabled: true,
             videoEnabled: true,
-            template: "dark",
+            template: "midnight",
             resolution: "720p",
             fontSizePreset: "M",
             fontFamily: "noto_serif_tc",
@@ -256,7 +256,7 @@ describe("RenderForm", () => {
       const initialData: Partial<RenderFormData> = {
         audioEnabled: false,
         videoEnabled: true,
-        template: "gradient_warm",
+        template: "sanctuary",
         resolution: "1080p",
         fontSizePreset: "L",
         fontFamily: "lxgw_wenkai_tc",
@@ -274,7 +274,7 @@ describe("RenderForm", () => {
           expect.objectContaining({
             audioEnabled: false,
             videoEnabled: true,
-            template: "gradient_warm",
+            template: "sanctuary",
             resolution: "1080p",
             fontSizePreset: "L",
             fontFamily: "lxgw_wenkai_tc",
@@ -296,7 +296,7 @@ describe("RenderForm", () => {
     const previousJob: PreviousRenderJobData = {
       id: "prev-job-1",
       createdAt: new Date("2025-01-01T00:00:00Z").toISOString(),
-      template: "dark",
+      template: "midnight",
       fontFamily: "noto_serif_tc",
       fontSizePreset: "M",
       includeTitleCard: false,
@@ -382,7 +382,7 @@ describe("RenderForm", () => {
       const jobWithNulls: PreviousRenderJobData = {
         id: "prev-job-2",
         createdAt: new Date("2025-01-01T00:00:00Z").toISOString(),
-        template: "dark",
+        template: "midnight",
         fontFamily: "noto_serif_tc",
         fontSizePreset: "M",
         includeTitleCard: false,
@@ -464,7 +464,7 @@ describe("RenderForm", () => {
       const jobWithNullDuration: PreviousRenderJobData = {
         id: "prev-job-3",
         createdAt: new Date("2025-01-01T00:00:00Z").toISOString(),
-        template: "dark",
+        template: "midnight",
         fontFamily: "noto_serif_tc",
         fontSizePreset: "M",
         includeTitleCard: false,

@@ -2,7 +2,7 @@ package org.streamofworship.android.feature.settings
 
 import org.streamofworship.android.data.settings.UserSettings
 
-val ValidVideoTemplates = setOf("dark", "gradient_warm", "gradient_blue")
+val ValidVideoTemplates = setOf("midnight", "sanctuary", "still_waters", "daylight")
 val ValidResolutions = setOf("720p", "1080p")
 val ValidFontSizePresets = setOf("S", "M", "L", "XL")
 val ValidRenderFonts = setOf("lxgw_wenkai_tc", "chiron_goround_tc", "chocolate_classical_sans", "noto_serif_tc")

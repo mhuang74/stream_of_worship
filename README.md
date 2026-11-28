@@ -396,7 +396,7 @@ The User App is the primary tool for worship leaders and media teams to create m
 
 **Lyrics Video Generation**
 - Load LRC files from cloud storage
-- Select video templates (dark, gradient_warm, gradient_blue)
+- Select video templates (midnight, sanctuary, still_waters, daylight)
 - Configure resolution (720p, 1080p, 1440p, 4K)
 - Export MP4 video with synchronized lyrics
 

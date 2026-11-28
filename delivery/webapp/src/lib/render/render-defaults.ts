@@ -1,5 +1,6 @@
 import {
   TITLE_CARD_DURATION_DEFAULT,
+  isVideoTemplate,
   normalizeFontFamily,
   normalizeTitleCardDuration,
   type FontFamilyValue,
@@ -7,7 +8,7 @@ import {
 import type { RenderFormData } from "@/components/render/RenderForm"
 
 export const APP_RENDER_DEFAULTS: Partial<RenderFormData> = {
-  template: "dark",
+  template: "midnight",
   resolution: "720p",
   fontSizePreset: "M",
   fontFamily: "noto_serif_tc",
@@ -32,14 +33,14 @@ export function buildInitialRenderData(
   const result: Partial<RenderFormData> = { ...APP_RENDER_DEFAULTS }
 
   if (userSettings) {
-    if (userSettings.defaultVideoTemplate) result.template = userSettings.defaultVideoTemplate as RenderFormData["template"]
+    if (userSettings.defaultVideoTemplate && isVideoTemplate(userSettings.defaultVideoTemplate)) result.template = userSettings.defaultVideoTemplate
     if (userSettings.defaultResolution) result.resolution = userSettings.defaultResolution as RenderFormData["resolution"]
     if (userSettings.defaultFontSizePreset) result.fontSizePreset = userSettings.defaultFontSizePreset as RenderFormData["fontSizePreset"]
     if (userSettings.defaultFontFamily) result.fontFamily = normalizeFontFamily(userSettings.defaultFontFamily)
   }
 
   if (latestJob) {
-    if (latestJob.template) result.template = latestJob.template as RenderFormData["template"]
+    if (typeof latestJob.template === "string" && isVideoTemplate(latestJob.template)) result.template = latestJob.template
     if (latestJob.resolution) result.resolution = latestJob.resolution as RenderFormData["resolution"]
     if (latestJob.fontSizePreset) result.fontSizePreset = latestJob.fontSizePreset as RenderFormData["fontSizePreset"]
     if (latestJob.fontFamily != null) result.fontFamily = normalizeFontFamily(latestJob.fontFamily) as FontFamilyValue

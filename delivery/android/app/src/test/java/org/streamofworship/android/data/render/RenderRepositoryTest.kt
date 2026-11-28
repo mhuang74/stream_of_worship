@@ -45,7 +45,7 @@ class RenderRepositoryTest {
                     RenderFormConfig(
                         audioEnabled = true,
                         videoEnabled = true,
-                        template = RenderTemplate.GradientBlue.value,
+                        template = RenderTemplate.Daylight.value,
                         resolution = RenderResolution.FullHd1080.value,
                         fontSizePreset = RenderFontSize.Large.value,
                         fontFamily = RenderFontFamily.Elegant.value,
@@ -59,7 +59,7 @@ class RenderRepositoryTest {
             val body = request.body.readUtf8()
             assertEquals("/api/render-jobs", request.path)
             assertTrue(body.contains(""""songsetId":"set-1""""))
-            assertTrue(body.contains(""""template":"gradient_blue""""))
+            assertTrue(body.contains(""""template":"daylight""""))
             assertTrue(body.contains(""""resolution":"1080p""""))
             assertTrue(body.contains(""""fontFamily":"chiron_goround_tc""""))
             assertTrue(body.contains(""""titleCardDurationSeconds":15"""))
@@ -139,7 +139,7 @@ class RenderRepositoryTest {
           "estimatedTotalSeconds":120,
           "totalDurationSeconds":null,
           "startedAt":null,
-          "template":"dark",
+          "template":"midnight",
           "resolution":"720p",
           "audioEnabled":true,
           "videoEnabled":true,

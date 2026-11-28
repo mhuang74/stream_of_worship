@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { LOCALES, messages, mergeMessages, bundle } from "@/lib/i18n/messages";
+import { LOCALES, messages, mergeMessages, bundle, optionKey } from "@/lib/i18n/messages";
+import { TEMPLATES } from "@/lib/constants";
 
 describe("i18n messages", () => {
   it("has exactly the two supported locales", () => {
@@ -48,6 +49,14 @@ describe("i18n messages", () => {
           `${locale}:${key}`
         ).toBeTruthy();
       }
+    }
+  });
+
+  it("labels every video template through optionKey in both locales", () => {
+    for (const tmpl of TEMPLATES) {
+      const key = optionKey.template(tmpl.value);
+      expect(messages.en[key], `en:${key}`).toBe(tmpl.label);
+      expect(messages["zh-Hant"][key], `zh-Hant:${key}`).toBeTruthy();
     }
   });
 

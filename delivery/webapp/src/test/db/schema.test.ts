@@ -332,8 +332,8 @@ describe("schema: column defaults", () => {
     expect(renderJobs.includeTitleCard.default).toBe(false);
   });
 
-  it("render_jobs template defaults to dark", () => {
-    expect(renderJobs.template.default).toBe("dark");
+  it("render_jobs template defaults to midnight", () => {
+    expect(renderJobs.template.default).toBe("midnight");
   });
 
   it("render_jobs resolution defaults to 720p", () => {

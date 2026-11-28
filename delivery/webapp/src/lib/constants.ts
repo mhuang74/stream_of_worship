@@ -32,10 +32,17 @@ export const VALID_FONT_FAMILIES = FONT_FAMILIES.map((font) => font.value);
 export type FontFamilyValue = (typeof FONT_FAMILIES)[number]["value"];
 
 export const TEMPLATES = [
-  { value: "dark", label: "Dark" },
-  { value: "gradient_warm", label: "Gradient Warm" },
-  { value: "gradient_blue", label: "Gradient Blue" },
+  { value: "midnight", label: "Midnight" },
+  { value: "sanctuary", label: "Sanctuary" },
+  { value: "still_waters", label: "Still Waters" },
+  { value: "daylight", label: "Daylight" },
 ] as const;
+
+export const VALID_TEMPLATES = TEMPLATES.map((template) => template.value);
+export type VideoTemplateValue = (typeof TEMPLATES)[number]["value"];
+export function isVideoTemplate(value: string): value is VideoTemplateValue {
+  return (VALID_TEMPLATES as readonly string[]).includes(value);
+}
 
 export const RESOLUTIONS = [
   { value: "720p", label: "720p (HD)" },

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -320,7 +321,7 @@ def _render_job() -> RenderJob:
         songset_id=SONGSET_ID,
         user_id=USER_ID,
         status="running",
-        template="dark",
+        template="midnight",
         resolution="720p",
         audio_enabled=True,
         video_enabled=True,
@@ -607,6 +608,7 @@ class TestGlueRenderJourney:
             patch("sow_render_worker.video_engine.get_audio_info", return_value=info),
             patch.object(engine, "encode_video_with_ffmpeg") as encode,
         ):
+            encode.return_value = math.ceil(33.0 * 24)
             video = engine.generate_video(
                 str(mp3),
                 result.segments,
@@ -626,7 +628,7 @@ class TestGlueRenderJourney:
         ] == [(line["text"], line["globalSeconds"]) for line in fixture["songs"][1]["lyrics"]]
 
         # --- 13.5 s frame: B's title only -----------------------------
-        renderer = FrameRenderer(template=VIDEO_TEMPLATES["dark"])
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         state = renderer._resolve_visual_state(lyrics, segments, midpoint, glue_windows=windows)
         assert state.current_title == timeline["midpointFrame"]["expectedTitle"]
         assert state.current_title == "祢的信實廣大"

@@ -67,7 +67,7 @@ def _make_row(**overrides) -> dict:
         "estimated_total_seconds": None,
         "total_duration_seconds": None,
         "started_at": None,
-        "template": "dark",
+        "template": "midnight",
         "resolution": "720p",
         "audio_enabled": True,
         "video_enabled": True,
@@ -637,7 +637,7 @@ class TestRenderJobDataclass:
     def test_defaults(self):
         job = RenderJob(id="j1", songset_id="ss1", user_id=1, status="queued")
         assert job.phase is None
-        assert job.template == "dark"
+        assert job.template == "midnight"
         assert job.resolution == "720p"
         assert job.audio_enabled is True
         assert job.video_enabled is True
@@ -664,7 +664,7 @@ class TestRenderJobDataclass:
             estimated_total_seconds=300.0,
             total_duration_seconds=280.0,
             started_at=now,
-            template="gradient_warm",
+            template="sanctuary",
             resolution="1080p",
             audio_enabled=False,
             video_enabled=True,
@@ -679,7 +679,7 @@ class TestRenderJobDataclass:
             completed_at=now,
         )
         assert job.status == "completed"
-        assert job.template == "gradient_warm"
+        assert job.template == "sanctuary"
         assert job.include_title_card is True
         assert job.title_card_duration_seconds == 5.0
 

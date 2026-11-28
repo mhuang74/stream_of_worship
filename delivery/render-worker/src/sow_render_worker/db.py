@@ -59,7 +59,7 @@ class RenderJob:
     estimated_total_seconds: Optional[float] = None
     total_duration_seconds: Optional[float] = None
     started_at: Optional[datetime] = None
-    template: str = "dark"
+    template: str = "midnight"
     resolution: str = "720p"
     audio_enabled: bool = True
     video_enabled: bool = True
@@ -330,7 +330,7 @@ def _row_to_render_job(row: dict[str, Any]) -> RenderJob:
         estimated_total_seconds=row.get("estimated_total_seconds"),
         total_duration_seconds=row.get("total_duration_seconds"),
         started_at=row.get("started_at"),
-        template=row.get("template") or "dark",
+        template=row.get("template") or "midnight",
         resolution=row.get("resolution") or "720p",
         audio_enabled=row.get("audio_enabled", True),
         video_enabled=row.get("video_enabled", True),

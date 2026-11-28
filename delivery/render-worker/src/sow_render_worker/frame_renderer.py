@@ -20,7 +20,7 @@ from sow_render_worker.lrc_parser import (
 
 logger = logging.getLogger(__name__)
 
-VideoTemplateName = Literal["dark", "gradient_warm", "gradient_blue"]
+VideoTemplateName = Literal["midnight", "sanctuary", "still_waters", "daylight"]
 FontSizePreset = Literal["S", "M", "L", "XL"]
 FontFamily = Literal[
     "lxgw_wenkai_tc",
@@ -42,9 +42,24 @@ _LYRIC_MAX_LINE_EM = 10
 _LYRIC_LINE_SPACING = 1.3
 _LYRIC_PREVIEW_GAP_EM = 0.7
 _LYRIC_TOP_FRACTION = 0.33
-_LYRIC_MIN_TOP_FRACTION = 0.15
-_LYRIC_BLOCK_MARGIN_EM = 1.0
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
+
+#: Everything the congregation reads stays above this fraction of the frame
+#: height; the lower third can be hidden on a projection screen.
+_CONTENT_BOTTOM_FRACTION = 2.0 / 3.0
+#: An over-tall lyric block shrinks in these steps down to the floor, so the
+#: sung line never reaches into the lower third or over the song title.
+_LYRIC_MIN_FONT_SIZE = 48
+_LYRIC_FONT_SHRINK_STEP = 4
+#: Title-card insets per side: 6 % of the frame width, and 6 % of the frame
+#: height inside the projection safe area.
+_TITLE_CARD_SIDE_MARGIN_FRACTION = 0.06
+_TITLE_CARD_VERTICAL_MARGIN_FRACTION = 0.06
+_TITLE_CARD_HEADING_SCALE = 2
+_TITLE_CARD_HEADING_BODY_GAP = 20
+_TITLE_CARD_MIN_BODY_FONT_SIZE = 16
+_TITLE_CARD_LINE_SPACING = 1.2
+_TITLE_CARD_HEADING_GAP = 1.5
 _PUNCTUATION_BREAK_RE = re.compile(r"(?<=[，、。！？；：,.!?;:])")
 
 
@@ -136,27 +151,37 @@ FONT_SIZE_PRESETS: dict[FontSizePreset, int] = {
 }
 
 VIDEO_TEMPLATES: dict[VideoTemplateName, VideoTemplate] = {
-    "dark": VideoTemplate(
-        name="dark",
-        background_color=(20, 20, 30),
-        text_color=(200, 200, 200),
+    # text_color = song title, next-line preview, title-card body;
+    # highlight_color = the lyric line currently being sung.
+    "midnight": VideoTemplate(
+        name="midnight",
+        background_color=(16, 24, 39),  # #101827
+        text_color=(195, 195, 193),  # #C3C3C1
+        highlight_color=(255, 255, 255),  # #FFFFFF
+        font_size=48,
+        resolution=(1920, 1080),
+    ),
+    "sanctuary": VideoTemplate(
+        name="sanctuary",
+        background_color=(33, 31, 28),  # #211F1C
+        text_color=(206, 197, 181),  # #CEC5B5
         highlight_color=(255, 255, 255),
         font_size=48,
         resolution=(1920, 1080),
     ),
-    "gradient_warm": VideoTemplate(
-        name="gradient_warm",
-        background_color=(60, 30, 20),
-        text_color=(255, 240, 220),
-        highlight_color=(255, 200, 150),
+    "still_waters": VideoTemplate(
+        name="still_waters",
+        background_color=(18, 40, 32),  # #122820
+        text_color=(193, 200, 189),  # #C1C8BD
+        highlight_color=(255, 255, 255),
         font_size=48,
         resolution=(1920, 1080),
     ),
-    "gradient_blue": VideoTemplate(
-        name="gradient_blue",
-        background_color=(20, 30, 60),
-        text_color=(220, 240, 255),
-        highlight_color=(150, 200, 255),
+    "daylight": VideoTemplate(
+        name="daylight",
+        background_color=(245, 240, 230),  # #F5F0E6
+        text_color=(79, 84, 90),  # #4F545A
+        highlight_color=(20, 17, 12),  # #14110C
         font_size=48,
         resolution=(1920, 1080),
     ),
@@ -462,19 +487,41 @@ class FrameRenderer:
             self.font_family,
         )
 
-    def _lyric_line_height(self) -> int:
-        return int(round(self._lyric_font_size * _LYRIC_LINE_SPACING))
-
     def _preview_line_height(self) -> int:
         return int(round(self.base_font_size * _LYRIC_LINE_SPACING))
 
+    def _lyric_band_bottom(self, height: int) -> int:
+        return int(height * _CONTENT_BOTTOM_FRACTION)
+
+    def _lyric_available_height(self, height: int) -> int:
+        """Height between the song title's band (0.33*height) and the safe-area bottom."""
+        return self._lyric_band_bottom(height) - int(height * _LYRIC_TOP_FRACTION)
+
+    def _lyric_block_fits(self, height: int, block_height: int) -> bool:
+        return block_height <= self._lyric_available_height(height)
+
+    def _fit_lyric_block(self, height: int, text: str) -> tuple[int, tuple[str, ...]]:
+        """Largest font size, from the lyric size down, whose wrapped rows fit the band."""
+        size = self._lyric_font_size
+        while True:
+            lines = _wrap_lyric_text(
+                text, size, self._lyric_target_width_px, self._lyric_max_width_px, self.font_family
+            )
+            if (
+                len(lines) * int(round(size * _LYRIC_LINE_SPACING))
+                <= self._lyric_available_height(height)
+                or size <= _LYRIC_MIN_FONT_SIZE
+            ):
+                return size, lines
+            size = max(_LYRIC_MIN_FONT_SIZE, size - _LYRIC_FONT_SHRINK_STEP)
+
     def _lyric_block_top(self, height: int, block_height: int) -> int:
-        """Top of the lyric block: 0.33*height, shifted up when the block would overflow."""
+        """Top of the lyric block: 0.33*height, raised only if the floor size still overflows."""
         top = int(height * _LYRIC_TOP_FRACTION)
-        bottom_limit = height - int(self._lyric_font_size * _LYRIC_BLOCK_MARGIN_EM)
+        bottom_limit = self._lyric_band_bottom(height)
         if top + block_height > bottom_limit:
             top = bottom_limit - block_height
-        return max(int(height * _LYRIC_MIN_TOP_FRACTION), top)
+        return max(0, top)
 
     def _render_lyric_lines(
         self,
@@ -484,14 +531,18 @@ class FrameRenderer:
         draw: ImageDraw.ImageDraw,
         width: int,
         top_y: int,
+        font_size: int | None = None,
     ) -> int:
         """Draw a wrapped lyric block; return the y coordinate just past its last line."""
-        lines = self._wrapped_lyric_lines(text)
+        size = font_size or self._lyric_font_size
+        lines = _wrap_lyric_text(
+            text, size, self._lyric_target_width_px, self._lyric_max_width_px, self.font_family
+        )
         if not lines:
             return top_y
-        font = self._get_font(self._lyric_font_size)
+        font = self._get_font(size)
         fill_color = self._composite_over_background(color, alpha)
-        line_height = self._lyric_line_height()
+        line_height = int(round(size * _LYRIC_LINE_SPACING))
         for index, line in enumerate(lines):
             draw.text(
                 (width // 2, top_y + index * line_height),
@@ -965,7 +1016,9 @@ class FrameRenderer:
 
         line_height = self.base_font_size * 1.3
         total_height = len(info_lines) * line_height
-        base_y = height / 2 - total_height / 2
+        band_bottom = self._lyric_band_bottom(height)
+        base_y = min(height / 2 - total_height / 2, band_bottom - total_height)
+        base_y = max(0.0, base_y)
 
         intro_font_size = math.floor(self.base_font_size * 0.9)
         margin = self.get_margin(draw, intro_font_size)
@@ -1027,18 +1080,25 @@ class FrameRenderer:
                 if next_index >= 0 and preview_alpha > 0
                 else ()
             )
-            previous_lines = (
-                self._wrapped_lyric_lines(song_lyrics[previous_index].text)
-                if previous_index >= 0 and previous_alpha > 0
-                else ()
-            )
+            previous_lines: tuple[str, ...] = ()
+            lyric_size = self._lyric_font_size
+            if previous_index >= 0 and previous_alpha > 0:
+                lyric_size, previous_lines = self._fit_lyric_block(
+                    height, song_lyrics[previous_index].text
+                )
 
-            gap = int(round(_LYRIC_PREVIEW_GAP_EM * self._lyric_font_size)) if preview_lines else 0
+            # The sung line is what matters; the next-line preview is the only
+            # expendable row, so drop it before shrinking the sung text.
+            gap = int(round(_LYRIC_PREVIEW_GAP_EM * lyric_size)) if preview_lines else 0
             block_height = (
-                len(previous_lines) * self._lyric_line_height()
+                len(previous_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
                 + gap
                 + len(preview_lines) * self._preview_line_height()
             )
+            if preview_lines and not self._lyric_block_fits(height, block_height):
+                preview_lines = ()
+                gap = 0
+                block_height = len(previous_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
             top_y = self._lyric_block_top(height, block_height)
 
             next_top = top_y
@@ -1050,6 +1110,7 @@ class FrameRenderer:
                     draw,
                     width,
                     top_y,
+                    font_size=lyric_size,
                 )
             if preview_lines:
                 self._render_next_lyric_preview(
@@ -1075,14 +1136,20 @@ class FrameRenderer:
             if next_line is not None and next_alpha > 0 and has_lyric_content(next_line.text)
             else ()
         )
-        current_lines = self._wrapped_lyric_lines(current_line.text)
+        lyric_size, current_lines = self._fit_lyric_block(height, current_line.text)
 
-        gap = int(round(_LYRIC_PREVIEW_GAP_EM * self._lyric_font_size)) if preview_lines else 0
+        # The sung line is what matters; the next-line preview is the only
+        # expendable row, so drop it before shrinking the sung text further.
+        gap = int(round(_LYRIC_PREVIEW_GAP_EM * lyric_size)) if preview_lines else 0
         block_height = (
-            len(current_lines) * self._lyric_line_height()
+            len(current_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
             + gap
             + len(preview_lines) * self._preview_line_height()
         )
+        if preview_lines and not self._lyric_block_fits(height, block_height):
+            preview_lines = ()
+            gap = 0
+            block_height = len(current_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
         top_y = self._lyric_block_top(height, block_height)
 
         next_top = self._render_lyric_lines(
@@ -1092,6 +1159,7 @@ class FrameRenderer:
             draw,
             width,
             top_y,
+            font_size=lyric_size,
         )
         if preview_lines:
             self._render_next_lyric_preview(next_line, next_alpha, draw, width, next_top + gap)
@@ -1122,6 +1190,44 @@ class FrameRenderer:
                 anchor="mt",
             )
 
+    def _title_card_layout(
+        self,
+        lines: tuple[str, ...],
+        heading_size: int,
+        body_size: int,
+        available_width: int,
+        draw: ImageDraw.ImageDraw,
+    ) -> tuple[list[tuple[bool, str, int, int]], int]:
+        """Lay the title card out inside the safe width.
+
+        Returns ``(ops, total_height)`` where each op is
+        ``(is_text, text, font_size, advance_px)``. Text rows are wrapped, never
+        shrunk; a blank entry contributes exactly one line of spacing.
+        """
+        ops: list[tuple[bool, str, int, int]] = []
+        total_height = 0
+        for index, entry in enumerate(lines):
+            is_heading = index == 0
+            size = heading_size if is_heading else body_size
+            font = self._get_font(size)
+            spacing = int(size * _TITLE_CARD_LINE_SPACING)
+            wrapped = _wrap_lyric_text(
+                entry, size, available_width, available_width, self.font_family
+            )
+            if not wrapped:
+                ops.append((False, "", size, spacing))
+                total_height += spacing
+            for row in wrapped:
+                bbox = draw.textbbox((0, 0), row, font=font)
+                advance = (bbox[3] - bbox[1]) + spacing
+                ops.append((True, row, size, advance))
+                total_height += advance
+            if is_heading and len(lines) > 1:
+                heading_gap = int(body_size * _TITLE_CARD_HEADING_GAP)
+                ops.append((False, "", body_size, heading_gap))
+                total_height += heading_gap
+        return ops, total_height
+
     def render_title_card(self, config: TitleCardConfig) -> Image.Image:
         width, height = self.resolution
         img = Image.new("RGB", (width, height), self.template.background_color)
@@ -1132,62 +1238,58 @@ class FrameRenderer:
         if not config.lines:
             return img
 
-        margin = 40
-        min_body_font_size = 16
-        line_spacing_factor = 1.2
-        heading_gap_factor = 1.5
+        side = int(width * _TITLE_CARD_SIDE_MARGIN_FRACTION)
+        vertical = int(height * _TITLE_CARD_VERTICAL_MARGIN_FRACTION)
+        band_top = vertical
+        band_bottom = self._lyric_band_bottom(height) - vertical
+        available_width = width - 2 * side
+        available_height = band_bottom - band_top
 
-        heading_font_size_target = self.base_font_size * 2
-        body_font_size_target = heading_font_size_target - 20
-
-        heading_font_size = heading_font_size_target
-        body_font_size = body_font_size_target
+        heading_size = self.base_font_size * _TITLE_CARD_HEADING_SCALE
+        body_size = heading_size - _TITLE_CARD_HEADING_BODY_GAP
 
         while True:
-            heading_font = self._get_font(heading_font_size)
-            body_font = self._get_font(body_font_size)
-
-            total_height = 0
-            for i, line in enumerate(config.lines):
-                font = heading_font if i == 0 else body_font
-                bbox = draw.textbbox((0, 0), line, font=font)
-                line_height = bbox[3] - bbox[1]
-                total_height += line_height
-                if i == 0 and len(config.lines) > 1:
-                    total_height += int(body_font_size * heading_gap_factor)
-                elif i > 0:
-                    total_height += int(body_font_size * line_spacing_factor)
-
-            if total_height <= height - margin * 2 or body_font_size <= min_body_font_size:
-                break
-
-            heading_font_size -= 2
-            body_font_size = max(min_body_font_size, heading_font_size - 20)
-
-        heading_font = self._get_font(heading_font_size)
-        body_font = self._get_font(body_font_size)
-
-        y_start = (height - total_height) // 2
-        current_y = y_start
-
-        for i, line in enumerate(config.lines):
-            font = heading_font if i == 0 else body_font
-            target_size = heading_font_size if i == 0 else body_font_size
-            fitted_size = self.fit_text(draw, line, target_size, width - margin * 2)
-            font = self._get_font(fitted_size)
-            draw.text(
-                (width // 2, current_y),
-                line,
-                fill=(text_r, text_g, text_b),
-                font=font,
-                anchor="mt",
+            ops, total_height = self._title_card_layout(
+                config.lines, heading_size, body_size, available_width, draw
             )
-            bbox = draw.textbbox((0, 0), line, font=font)
-            line_height = bbox[3] - bbox[1]
-            current_y += line_height
-            if i == 0 and len(config.lines) > 1:
-                current_y += int(body_font_size * heading_gap_factor)
-            elif i > 0:
-                current_y += int(body_font_size * line_spacing_factor)
+            if total_height <= available_height or body_size <= _TITLE_CARD_MIN_BODY_FONT_SIZE:
+                break
+            heading_size -= 2
+            body_size = max(
+                _TITLE_CARD_MIN_BODY_FONT_SIZE, heading_size - _TITLE_CARD_HEADING_BODY_GAP
+            )
+
+        # The API allows 20 entries of 200 characters, which can overrun the band
+        # even at the floor size. Drawing the rest would put text in the reserved
+        # lower third, so drop the rows that cannot fit instead.
+        if total_height > available_height:
+            kept: list[tuple[bool, str, int, int]] = []
+            used = 0
+            for op in ops:
+                if used + op[3] > available_height:
+                    break
+                kept.append(op)
+                used += op[3]
+            logger.warning(
+                "Title card overflows the safe band at the minimum size:"
+                " drawing %d of %d text rows",
+                sum(1 for op in kept if op[0]),
+                sum(1 for op in ops if op[0]),
+            )
+            ops = kept
+            total_height = used
+
+        # Centre in the safe band.
+        y = band_top + max(0, (available_height - total_height) // 2)
+        for is_text, text, size, advance in ops:
+            if is_text:
+                draw.text(
+                    (width // 2, y),
+                    text,
+                    fill=(text_r, text_g, text_b),
+                    font=self._get_font(size),
+                    anchor="mt",
+                )
+            y += advance
 
         return img

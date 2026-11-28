@@ -38,7 +38,7 @@ const SONGSET = {
 const INITIAL_RENDER_DATA = {
   audioEnabled: true,
   videoEnabled: true,
-  template: "dark" as const,
+  template: "midnight" as const,
   resolution: "720p" as const,
   fontSizePreset: "M" as const,
   fontFamily: "noto_serif_tc" as const,
@@ -172,6 +172,34 @@ describe("RenderPageClient", () => {
 
     expect(mockReplace).not.toHaveBeenCalled()
     expect(screen.getByText("Output Options")).toBeInTheDocument()
+  })
+
+  it("keeps every newline the user types into the title card textarea", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ id: "job-1" })))
+    vi.stubGlobal("fetch", fetchMock)
+
+    await renderForm()
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include title card" }))
+
+    const textarea = (await screen.findByRole("textbox", {
+      name: "Custom title card text",
+    })) as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: "第一行\n" } })
+    expect(
+      (screen.getByRole("textbox", { name: "Custom title card text" }) as HTMLTextAreaElement)
+        .value
+    ).toBe("第一行\n")
+
+    fireEvent.change(textarea, { target: { value: "第一行\n\n第二行" } })
+    await submitRender()
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled()
+    })
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body
+    )
+    expect(body.titleCardLines).toEqual(["第一行", "", "第二行"])
   })
 
   it("sends the user to the login page when the session is gone", async () => {
