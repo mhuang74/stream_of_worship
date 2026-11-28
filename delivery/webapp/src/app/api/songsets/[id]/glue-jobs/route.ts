@@ -10,7 +10,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-// Create or replay one durable AI-transition request (spec §2.3, §2.4). The
+// Create or replay one durable Generated Transition request (spec §2.3, §2.4). The
 // body carries only the client's intent and snapshot; descriptors, WAVs, seeds,
 // credits, and cache keys are always recomputed server-side, so any extra field
 // is rejected.
@@ -47,7 +47,7 @@ export async function POST(
       return NextResponse.json(
         {
           code: "GLUE_INVALID_REQUEST",
-          message: "Invalid AI transition request.",
+          message: "Invalid Generated Transition request.",
           detail: parsed.error.issues.map((issue) => issue.path.join(".")).join(","),
         },
         { status: 400 }

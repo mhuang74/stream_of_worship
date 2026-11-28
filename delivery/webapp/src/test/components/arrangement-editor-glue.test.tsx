@@ -186,7 +186,7 @@ function quoteCallCount(): number {
   ).length;
 }
 
-describe("ArrangementEditorSheet AI transition rail", () => {
+describe("ArrangementEditorSheet Generated Transition rail", () => {
   beforeEach(() => {
     vi.stubGlobal(
       "fetch",
@@ -198,7 +198,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
     vi.unstubAllGlobals();
   });
 
-  it("hides the AI transition controls when there is no successor", () => {
+  it("hides the Generated Transition controls when there is no successor", () => {
     renderSheet({ items: [makeItem()] });
     expect(screen.queryByTestId("arrangement-glue")).toBeNull();
   });
@@ -207,7 +207,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
     renderSheet({});
     expect(screen.getByTestId("arrangement-glue")).toBeTruthy();
     expect(
-      screen.getByText(/AI transition to How Great Thou Art/)
+      screen.getByText(/Generated Transition to How Great Thou Art/)
     ).toBeTruthy();
     fireEvent.click(screen.getByTestId("arrangement-glue-toggle"));
     // 4 beats at 120 BPM is 2 s, raised to the 3 s floor: the caption says so
@@ -215,7 +215,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
     await waitFor(() =>
       expect(
         screen.getByTestId("arrangement-glue-minimum-length").textContent
-      ).toContain("about 3 s")
+      ).toContain("about 6 beats")
     );
     expect(screen.getByTestId("arrangement-glue-beats-4").getAttribute("aria-pressed")).toBe(
       "true"
@@ -231,7 +231,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
     );
     const info = await screen.findByTestId("arrangement-glue-quota-info");
     const label = info.getAttribute("aria-label") ?? "";
-    expect(label).toContain("3 of 5 AI transition attempts remaining");
+    expect(label).toContain("3 of 5 Generated Transition attempts remaining");
     expect(label).toContain("Resets at");
     expect(label).not.toContain("credits");
     // Nothing on the rail repeats the numbers outside the popover.
@@ -303,7 +303,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
       items: [makeItem({ glueEnabled: true, glue: junction() }), successor()],
     });
     expect(
-      await screen.findByText(/Could not load the AI transition details/, {}, { timeout: 5000 })
+      await screen.findByText(/Could not load the Generated Transition details/, {}, { timeout: 5000 })
     ).toBeTruthy();
     expect(screen.queryByTestId("arrangement-glue-quota-info")).toBeNull();
   });
@@ -337,7 +337,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
     fireEvent.click(screen.getByTestId("arrangement-glue-toggle"));
     expect(await screen.findByTestId("arrangement-glue-quota-info")).toBeTruthy();
     expect(calls).toBe(2);
-    expect(screen.queryByText(/Could not load the AI transition details/)).toBeNull();
+    expect(screen.queryByText(/Could not load the Generated Transition details/)).toBeNull();
   });
 
   it("re-quotes after the saved item changes and drops the old failure", async () => {
@@ -358,7 +358,7 @@ describe("ArrangementEditorSheet AI transition rail", () => {
       items: [makeItem({ glueEnabled: true, glue: junction() }), successor()],
     });
     expect(
-      await screen.findByText("Fix the arrangement before creating an AI transition.")
+      await screen.findByText("Fix the arrangement before creating a Generated Transition.")
     ).toBeTruthy();
     rerender(
       sheetElement([
@@ -372,12 +372,12 @@ describe("ArrangementEditorSheet AI transition rail", () => {
     );
     expect(await screen.findByTestId("arrangement-glue-quota-info")).toBeTruthy();
     expect(
-      screen.queryByText("Fix the arrangement before creating an AI transition.")
+      screen.queryByText("Fix the arrangement before creating a Generated Transition.")
     ).toBeNull();
     expect(calls).toBe(2);
   });
 
-  it("shows the selected AI transition and its plain-language check warning", async () => {
+  it("shows the selected Generated Transition and its plain-language check warning", async () => {
     const take = {
       id: TAKE_ID,
       ordinal: 1,

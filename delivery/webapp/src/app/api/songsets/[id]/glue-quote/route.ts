@@ -61,9 +61,9 @@ export async function GET(
     if (error instanceof GlueQuoteError) {
       return NextResponse.json({ code: error.code, message: error.message }, { status: error.status });
     }
-    console.error("Error quoting AI transition:", error);
+    console.error("Error quoting Generated Transition:", error);
     return NextResponse.json(
-      { code: "GLUE_QUOTE_FAILED", message: "Failed to quote AI transition" },
+      { code: "GLUE_QUOTE_FAILED", message: "Could not load the Generated Transition details." },
       { status: 500 }
     );
   }

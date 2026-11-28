@@ -12,6 +12,7 @@ import { buildBoundaryDescriptor, buildGlueDescriptor, type GlueBeats } from "@/
 import { defaultBoundarySettings, type GlueTarget, type SongsetBoundary, type SongsetBoundarySettings } from "./boundary-types";
 import { buildGlueExcerptKey } from "@/lib/glue/excerpt-key";
 import { canonicalSixDp } from "@/lib/glue/canonical";
+import { MIN_JUNCTION_GENERATION_SECONDS } from "./timing";
 import { readGlueQuota, type GlueQuota } from "@/lib/glue/quota";
 import { db } from "@/db";
 import type { mutationDb } from "@/db/mutation-db";
@@ -228,7 +229,7 @@ export function deriveGlueJunction(
     descriptorJson: built.canonicalJson,
     fromSide: fromSide.side,
     toSide: toSide.side,
-    generationSeconds: canonicalSixDp(Math.max(3, (from.glueBeats * 60) / toTempoBpm)),
+    generationSeconds: canonicalSixDp(Math.max(MIN_JUNCTION_GENERATION_SECONDS, (from.glueBeats * 60) / toTempoBpm)),
   };
 }
 
@@ -469,7 +470,7 @@ export async function getGlueQuote(args: {
   if (!inputs) return null;
   const { from, to } = inputs;
   if (!from.glueEnabled) {
-    throw new GlueQuoteError("GLUE_NOT_ENABLED", 409, "AI transition is not enabled.");
+    throw new GlueQuoteError("GLUE_NOT_ENABLED", 409, "Generated Transition is not enabled.");
   }
   const derivation = deriveGlueTarget(target, from, to);
   if (!derivation.ok) {
@@ -479,7 +480,7 @@ export async function getGlueQuote(args: {
     throw new GlueQuoteError(
       "GLUE_DURATION_TOO_LONG",
       422,
-      "AI transition would be longer than 120 seconds."
+      "This Generated Transition is too long. Choose fewer beats."
     );
   }
   const { cached, rejected } = await loadExcerptKeySets(args.userId, [
@@ -511,19 +512,19 @@ function quoteErrorForReason(reason: GlueJunctionUnavailableReason): GlueQuoteEr
       return new GlueQuoteError(
         "GLUE_NO_SUCCESSOR",
         409,
-        "Choose a later song for the AI transition."
+        "Choose a later song for the Generated Transition."
       );
     case "no-tempo":
       return new GlueQuoteError(
         "GLUE_TEMPO_UNAVAILABLE",
         409,
-        "The incoming song needs a tempo before an AI transition can be generated."
+        "The incoming song needs a tempo before a Generated Transition can be generated."
       );
     case "no-analysis":
       return new GlueQuoteError(
         "GLUE_ANALYSIS_UNAVAILABLE",
         409,
-        "Song analysis is unavailable for this AI transition."
+        "Song analysis is unavailable for this Generated Transition."
       );
     case "invalid-arrangement":
       return new GlueQuoteError(

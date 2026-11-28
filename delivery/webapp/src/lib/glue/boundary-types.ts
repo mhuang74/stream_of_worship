@@ -4,6 +4,10 @@ export const songsetBoundaries = ["intro", "outro"] as const;
 export type SongsetBoundary = (typeof songsetBoundaries)[number];
 export type GlueTarget = "junction" | SongsetBoundary;
 
+export function songsetBoundaryRowId(target: SongsetBoundary): string {
+  return `songset-${target}`;
+}
+
 export interface BoundarySettings {
   enabled: boolean;
   beats: GlueBeats;

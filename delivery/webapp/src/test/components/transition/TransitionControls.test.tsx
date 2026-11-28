@@ -27,16 +27,9 @@ describe("TransitionControls", () => {
   });
 
   describe("gap control", () => {
-    it("displays gap beats and seconds", () => {
-      renderControls();
-      // 2 beats at 120 BPM = 1.0 seconds
-      expect(screen.getByLabelText("gap value")).toHaveTextContent("2 beats (1.0s)");
-    });
-
-    it("uses tempo from fromSong for seconds calculation", () => {
+    it("displays the gap in beats at any tempo", () => {
       renderControls({ fromSong: { title: "Song A", tempoBpm: 60 } });
-      // 2 beats at 60 BPM = 2.0 seconds
-      expect(screen.getByLabelText("gap value")).toHaveTextContent("2 beats (2.0s)");
+      expect(screen.getByLabelText("gap value")).toHaveTextContent(/^2 beats$/);
     });
 
     it("renders decrease button", () => {
@@ -97,6 +90,36 @@ describe("TransitionControls", () => {
   });
 
   describe("crossfade toggle", () => {
+    it.each([
+      [120, 1, 10, 4, "4 beats"],
+      [90, 0.75, 7.5, 3, "3 beats"],
+      [null, 0.5, 5, 2, "2 beats"],
+    ])("converts bounds and increments at incoming BPM %s", (tempoBpm, min, max, current, label) => {
+      const onChange = vi.fn();
+      renderControls({
+        fromSong: { title: "Outgoing", tempoBpm: 180 },
+        toSong: { title: "Incoming", tempoBpm },
+        settings: { ...defaultSettings, crossfadeEnabled: true },
+        onChange,
+      });
+      const slider = screen.getByRole("slider", { name: "Crossfade duration" });
+      expect(slider).toHaveAttribute("min", String(min));
+      expect(slider).toHaveAttribute("max", String(max));
+      expect(slider).toHaveAttribute("aria-valuenow", String(current));
+      expect(slider).toHaveAttribute("aria-valuetext", label);
+      fireEvent.keyDown(slider, { key: "ArrowRight" });
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ crossfadeDurationSeconds: 2.5 }));
+    });
+
+    it("uses two seconds only when enabling without a saved duration", () => {
+      const onChange = vi.fn();
+      renderControls({ settings: { ...defaultSettings, crossfadeDurationSeconds: null }, onChange });
+      fireEvent.click(screen.getByRole("switch"));
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+        crossfadeEnabled: true, crossfadeDurationSeconds: 2,
+      }));
+    });
+
     it("renders crossfade switch", () => {
       renderControls();
       expect(screen.getByRole("switch")).toBeInTheDocument();

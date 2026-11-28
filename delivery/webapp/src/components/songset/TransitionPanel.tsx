@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import {
   Select,
@@ -14,13 +13,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Volume2, Music, ArrowRightLeft, Gauge, Piano } from "lucide-react";
+import { Music, ArrowRightLeft, Gauge, Piano } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useLocale } from "@/hooks/useLocale";
+import { CrossfadeControl } from "@/components/transition/CrossfadeControl";
 
 export interface TransitionSettings {
   gapBeats: number;
   crossfadeEnabled: boolean;
-  crossfadeDurationSeconds: number;
+  crossfadeDurationSeconds: number | null;
   keyShiftSemitones: number;
   tempoRatio: number;
 }
@@ -39,7 +40,7 @@ interface TransitionPanelProps {
     entryPitchClass?: number | null;
   };
   settings: TransitionSettings;
-  onChange: (settings: TransitionSettings) => void;
+  onChange: (settings: TransitionSettings) => void | Promise<void>;
   onPreview?: () => void;
   isOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -78,10 +79,12 @@ const TEMPO_OPTIONS = [
 
 // Phone layout content
 function PhoneLayout({
+  incomingBpm,
   settings,
   onChange,
   onPreview,
 }: {
+  incomingBpm?: number | null;
   settings: TransitionSettings;
   onChange: (settings: TransitionSettings) => void;
   onPreview?: () => void;
@@ -127,23 +130,9 @@ function PhoneLayout({
             +
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Time between songs: ~{Math.round(settings.gapBeats * 0.5)} seconds
-        </p>
       </div>
 
-      {/* Crossfade toggle */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Volume2 className="size-4" />
-          <Label htmlFor="crossfade">Crossfade</Label>
-        </div>
-        <Switch
-          id="crossfade"
-          checked={settings.crossfadeEnabled}
-          onCheckedChange={(checked) => handleChange({ crossfadeEnabled: checked })}
-        />
-      </div>
+      <CrossfadeControl settings={settings} incomingBpm={incomingBpm} onChange={handleChange} />
 
       {/* Preview button */}
       {onPreview && (
@@ -273,40 +262,9 @@ function DesktopLayout({
             +
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Time between songs: ~{Math.round(settings.gapBeats * 0.5)} seconds
-        </p>
       </div>
 
-      {/* Crossfade */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Volume2 className="size-4" />
-            <Label htmlFor="crossfade-desktop">Crossfade</Label>
-          </div>
-          <Switch
-            id="crossfade-desktop"
-            checked={settings.crossfadeEnabled}
-            onCheckedChange={(checked) => handleChange({ crossfadeEnabled: checked })}
-          />
-        </div>
-        {settings.crossfadeEnabled && (
-          <div className="pl-6 space-y-2">
-            <Label className="text-xs">Duration</Label>
-            <Slider
-              value={[settings.crossfadeDurationSeconds || 2]}
-              onValueChange={(value) => handleChange({ crossfadeDurationSeconds: (Array.isArray(value) ? value[0] : value) as number })}
-              min={0.5}
-              max={5}
-              step={0.5}
-            />
-            <p className="text-xs text-muted-foreground">
-              {settings.crossfadeDurationSeconds || 2} seconds
-            </p>
-          </div>
-        )}
-      </div>
+      <CrossfadeControl settings={settings} incomingBpm={toSong?.tempoBpm} onChange={handleChange} />
 
       {/* Key shift (desktop only) */}
       <div className="space-y-3">
@@ -371,6 +329,36 @@ function DesktopLayout({
   );
 }
 
+function TransitionSheetForm({ settings, incomingBpm, onSave, onPreview }: {
+  settings: TransitionSettings;
+  incomingBpm?: number | null;
+  onSave: TransitionPanelProps["onChange"];
+  onPreview?: () => void;
+}) {
+  const { t } = useLocale();
+  const [editedSettings, setEditedSettings] = useState<TransitionSettings | null>(null);
+  const draft = editedSettings ?? settings;
+  const [isSaving, setIsSaving] = useState(false);
+
+  async function save() {
+    setIsSaving(true);
+    try {
+      await onSave(draft);
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <fieldset disabled={isSaving} className="space-y-4 px-4 pb-4">
+      <PhoneLayout settings={draft} incomingBpm={incomingBpm} onChange={setEditedSettings} onPreview={onPreview} />
+      <Button type="button" className="w-full" disabled={editedSettings === null || isSaving} onClick={() => void save()}>
+        {t("control.saveSheet")}
+      </Button>
+    </fieldset>
+  );
+}
+
 export function TransitionPanel({
   fromSong,
   toSong,
@@ -385,17 +373,16 @@ export function TransitionPanel({
   if (isOpen !== undefined && onOpenChange) {
     return (
       <Sheet open={isOpen} onOpenChange={onOpenChange}>
-        <SheetContent side="bottom" className="h-[85vh]">
+        <SheetContent side="bottom" className="h-[85vh] overflow-y-auto">
           <SheetHeader>
             <SheetTitle>Edit Transition</SheetTitle>
           </SheetHeader>
-          <div className="mt-6">
-            <PhoneLayout
-              settings={settings}
-              onChange={onChange}
-              onPreview={onPreview}
-            />
-          </div>
+          <TransitionSheetForm
+            settings={settings}
+            incomingBpm={toSong?.tempoBpm}
+            onSave={onChange}
+            onPreview={onPreview}
+          />
         </SheetContent>
       </Sheet>
     );
@@ -414,6 +401,7 @@ export function TransitionPanel({
         {/* Responsive layout: phone vs desktop */}
         <div className="lg:hidden">
           <PhoneLayout
+            incomingBpm={toSong?.tempoBpm}
             settings={settings}
             onChange={onChange}
             onPreview={onPreview}

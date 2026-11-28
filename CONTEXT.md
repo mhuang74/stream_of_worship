@@ -61,7 +61,7 @@ The boundary owned by an outgoing Songset Item and its next visible incoming Ite
 _Avoid_: transition point, seam, boundary
 
 **Glue**:
-A generated instrumental segment inserted at a Transition so the outgoing Song's Song Arrangement and the incoming Song's Song Arrangement join without altering either. A Glue is generated audio; it never replaces recorded audio. Its identity, takes, and durably queued generation are defined by ADR-0014; the user-facing English term is "AI transition".
+A generated instrumental segment that joins two arranged Songs or opens or closes a Songset. The user-facing terms are **Generated Transition** in English and **生成轉場** in Traditional Chinese.
 _Avoid_: generated bridge, segue, fill
 
 **Glue Descriptor**:

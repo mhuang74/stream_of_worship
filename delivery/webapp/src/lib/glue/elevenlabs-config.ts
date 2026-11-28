@@ -9,7 +9,7 @@ export class ElevenLabsNotConfiguredError extends Error {
   readonly code = "GLUE_NOT_CONFIGURED";
 
   constructor() {
-    super("AI transitions are not configured on this server.");
+    super("Generated Transitions are not configured on this server.");
     this.name = "ElevenLabsNotConfiguredError";
   }
 }

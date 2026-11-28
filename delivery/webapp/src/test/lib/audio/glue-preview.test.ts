@@ -6,16 +6,14 @@ import {
 } from "@/lib/audio/glue-preview";
 
 describe("contextSecondsForTempo", () => {
-  it("rounds 5 s up to whole bars of the song's tempo", () => {
-    // 120 BPM: 5 s is 10 beats → 3 bars (12 beats) = 6 s.
-    expect(contextSecondsForTempo(120)).toBe(6);
-    // 72 BPM: 5 s is 6 beats → 2 bars (8 beats) ≈ 6.6667 s.
-    expect(contextSecondsForTempo(72)).toBeCloseTo(6.6667, 4);
+  it("returns exactly four beats at the song's tempo", () => {
+    expect(contextSecondsForTempo(120)).toBe(2);
+    expect(contextSecondsForTempo(72)).toBeCloseTo(3.3333, 4);
   });
 
   it("falls back to 1 s per beat when the tempo is unusable", () => {
-    expect(contextSecondsForTempo(null)).toBe(8);
-    expect(contextSecondsForTempo(0)).toBe(8);
+    expect(contextSecondsForTempo(null)).toBe(4);
+    expect(contextSecondsForTempo(0)).toBe(4);
   });
 });
 
@@ -26,21 +24,19 @@ describe("buildGluePreviewWindow", () => {
       outgoing: { startSeconds: 40, endSeconds: 100, tempoBpm: 120 },
       incoming: { startSeconds: 104, endSeconds: 200, tempoBpm: 100 },
     });
-    // Lead-in from the outgoing tempo (6 s), lead-out from the incoming (5 s is
-    // 8.33 beats → 3 bars = 7.2 s).
-    expect(clip?.startSeconds).toBe(94);
-    expect(clip?.endSeconds).toBeCloseTo(111.2, 4);
-    expect(clip?.leadInSeconds).toBe(6);
+    expect(clip?.startSeconds).toBe(98);
+    expect(clip?.endSeconds).toBeCloseTo(106.4, 4);
+    expect(clip?.leadInSeconds).toBe(2);
   });
 
   it("clamps to the two songs that own the junction", () => {
     const clip = buildGluePreviewWindow({
       glue: { startSeconds: 45, endSeconds: 49 },
-      outgoing: { startSeconds: 40, endSeconds: 45, tempoBpm: 120 },
-      incoming: { startSeconds: 49, endSeconds: 52, tempoBpm: 120 },
+      outgoing: { startSeconds: 44, endSeconds: 45, tempoBpm: 120 },
+      incoming: { startSeconds: 49, endSeconds: 50, tempoBpm: 120 },
     });
-    expect(clip?.startSeconds).toBe(40);
-    expect(clip?.endSeconds).toBe(52);
+    expect(clip?.startSeconds).toBe(44);
+    expect(clip?.endSeconds).toBe(50);
   });
 
   it("clamps the lead-out to the transport total", () => {

@@ -1,7 +1,8 @@
-// The one-shot "listen to this AI transition" window: song context, the
+import { secondsPerBeat } from "@/lib/musical-time";
+
+// The one-shot "listen to this Generated Transition" window: song context, the
 // transition, and the incoming song's context. Pure and client-safe.
 
-export const GLUE_PREVIEW_CONTEXT_SECONDS = 5;
 export const GLUE_PREVIEW_BEATS_PER_BAR = 4;
 
 export interface GluePreviewClip {
@@ -11,14 +12,9 @@ export interface GluePreviewClip {
   leadOutSeconds: number;
 }
 
-/** 5 s rounded up to the next whole bar of `tempoBpm`; 1 s/beat when unusable. */
+/** One four-beat bar at the neighboring song's tempo, with a 60 BPM fallback. */
 export function contextSecondsForTempo(tempoBpm: number | null): number {
-  const beat = tempoBpm !== null && tempoBpm > 0 ? 60 / tempoBpm : 1;
-  const bars = Math.max(
-    1,
-    Math.ceil(GLUE_PREVIEW_CONTEXT_SECONDS / beat / GLUE_PREVIEW_BEATS_PER_BAR)
-  );
-  return bars * GLUE_PREVIEW_BEATS_PER_BAR * beat;
+  return GLUE_PREVIEW_BEATS_PER_BAR * secondsPerBeat(tempoBpm);
 }
 
 /**

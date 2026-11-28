@@ -94,6 +94,9 @@ import {
   type GluePreviewClip,
 } from "@/lib/audio/glue-preview";
 import type { ResolvedGlueJunction } from "@/lib/glue/resolve";
+import { GLUE_BEAT_CHOICES, MIN_JUNCTION_GENERATION_SECONDS } from "@/lib/glue/timing";
+import { glueTakeVersionLabel } from "@/lib/glue/version-label";
+import { formatBeatCount, secondsPerBeat } from "@/lib/musical-time";
 import type { TranslationKey } from "@/lib/i18n/messages";
 import { useGlueJob } from "@/hooks/useGlueJob";
 import type { SongListItem } from "./SongList";
@@ -122,7 +125,7 @@ export interface ArrangementEditorSheetProps {
   items: SongListItem[];
   /** Resolves on success; throws a translated message on failure. */
   onSave: (arrangement: SongArrangement | null) => Promise<void>;
-  /** Owner-scoped fetch for the AI-transition quote. */
+  /** Owner-scoped fetch for the Generated Transition quote. */
   songsetId?: string;
   /**
    * Free switch/beat PATCH. Resolves after local items refresh; rejects on a
@@ -138,7 +141,7 @@ export interface ArrangementEditorSheetProps {
   ) => Promise<void>;
 }
 
-/** Server quote shape used by the AI-transition rail. */
+/** Server quote shape used by the Generated Transition rail. */
 interface GlueQuoteResponse {
   generationSeconds: number;
   quotaLimit: number;
@@ -151,8 +154,6 @@ interface GlueQuoteResponse {
   }[];
   gpuFallback?: boolean;
 }
-
-const GLUE_BEAT_CHOICES = [2, 4, 8, 16] as const;
 
 function glueReasonKey(
   reason: NonNullable<ResolvedGlueJunction["unavailableReason"]>
@@ -907,7 +908,7 @@ interface ArrangementWindow {
 /**
  * `kind` distinguishes the looped transition review, a one-shot bounds
  * audition, the whole-arrangement preview the rail's button starts, and a
- * one-shot AI transition preview.
+ * one-shot Generated Transition preview.
  */
 interface PlaybackWindow extends ArrangementWindow {
   kind: "review" | "audition" | "arrangement" | "glue";
@@ -927,11 +928,6 @@ interface StripGesture {
   rectWidth: number;
 }
 
-/** Seconds per beat; 1 s/beat when tempo is unusable (same fallback as calculateGapSeconds). */
-function beatSeconds(tempoBpm: number | null | undefined): number {
-  return tempoBpm && tempoBpm > 0 ? 60 / tempoBpm : 1;
-}
-
 /**
  * The junction window for component `index`: 4 beats before the join into
  * `index + 1` and 4 beats after, clamped to the two adjacent clips so no other
@@ -946,7 +942,7 @@ function buildTransitionWindow(
   const second = clips[index + 1];
   if (!first || !second) return null;
   const join = first.endSeconds;
-  const lead = TRANSITION_REVIEW_BEATS * beatSeconds(tempoBpm);
+  const lead = TRANSITION_REVIEW_BEATS * secondsPerBeat(tempoBpm);
   const startSeconds = Math.max(first.startSeconds, join - lead);
   const endSeconds = Math.min(second.endSeconds, join + lead);
   if (!(endSeconds > startSeconds)) return null;
@@ -1025,7 +1021,7 @@ export function ArrangementEditorSheet({
   const [dirtyDialogOpen, setDirtyDialogOpen] = useState(false);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  // Optimistic overlay for the AI-transition switch and beat count. The saved
+  // Optimistic overlay for the Generated Transition switch and beat count. The saved
   // `item` values are the source of truth: the draft only covers the window
   // between a PATCH and the parent re-rendering with its result, and it is
   // dropped as soon as the saved values catch up (or the sheet shows another
@@ -1302,10 +1298,9 @@ export function ArrangementEditorSheet({
   const showGlueRail = Boolean(nextItem && songsetId && onUpdateGlue);
   // Both sides floor a transition at 3 s, so a fast junction stages more audio
   // than the beat count implies; only that case needs a caption.
-  const glueBeatsBelowMinimumSeconds = (() => {
-    const tempoBpm = nextItem?.recording?.tempoBpm ?? null;
-    return tempoBpm !== null && tempoBpm > 0 && (glueBeats * 60) / tempoBpm < 3;
-  })();
+  const incomingBpm = nextItem?.recording?.tempoBpm;
+  const incomingBeatSeconds = secondsPerBeat(incomingBpm);
+  const minimumGlueBeats = MIN_JUNCTION_GENERATION_SECONDS / incomingBeatSeconds;
   const resolvedOutgoing = glueForAdjacency(item.glue, item.id, nextItem?.id);
   const displayGlue = useMemo(
     () =>
@@ -1898,7 +1893,7 @@ export function ArrangementEditorSheet({
     if (previousTimelineItem) {
       const leadIn =
         ARRANGEMENT_CONTEXT_BEATS *
-        beatSeconds(previousItem?.recording?.tempoBpm ?? item.recording?.tempoBpm);
+        secondsPerBeat(previousItem?.recording?.tempoBpm ?? item.recording?.tempoBpm);
       startSeconds = Math.max(
         previousTimelineItem.startSeconds,
         songStartSeconds - leadIn
@@ -1909,7 +1904,7 @@ export function ArrangementEditorSheet({
     if (nextTimelineItem && nextTimelineItem.clips.length > 0) {
       const leadOut =
         ARRANGEMENT_CONTEXT_BEATS *
-        beatSeconds(nextItem?.recording?.tempoBpm ?? item.recording?.tempoBpm);
+        secondsPerBeat(nextItem?.recording?.tempoBpm ?? item.recording?.tempoBpm);
       const contextEnd = Math.min(
         nextTimelineItem.startSeconds + nextTimelineItem.durationSeconds,
         songEndSeconds + leadOut
@@ -2174,7 +2169,7 @@ export function ArrangementEditorSheet({
   );
 
   /**
-   * Play the AI transition with one bar of context on each side. The incoming
+   * Play the Generated Transition with one bar of context on each side. The incoming
    * item (which owns the take) is decoded first: `doPlay` only prepares the item
    * at the position, so a cold cache would otherwise reach the junction before
    * its AI audio exists.
@@ -3319,12 +3314,12 @@ export function ArrangementEditorSheet({
                               ))}
                             </div>
 
-                            {glueBeatsBelowMinimumSeconds && (
+                            {incomingBpm != null && incomingBpm > 0 && glueBeats < minimumGlueBeats && (
                               <p
                                 className="text-[11px] leading-relaxed text-muted-foreground"
                                 data-testid="arrangement-glue-minimum-length"
                               >
-                                {t("glue.minimumLength")}
+                                {t("glue.minimumLength").replace("{beats}", formatBeatCount(minimumGlueBeats, locale))}
                               </p>
                             )}
 
@@ -3373,20 +3368,13 @@ export function ArrangementEditorSheet({
                                   )}
                                   {glueAvailableTakes.map((take) => (
                                     <option key={take.id} value={take.id}>
-                                      {t("glue.takes.option")
-                                        .replace("{ordinal}", String(take.ordinal))
-                                        .replace(
-                                          "{time}",
-                                          new Intl.DateTimeFormat(
-                                            locale === "zh-Hant" ? "zh-Hant" : "en",
-                                            {
-                                              month: "short",
-                                              day: "numeric",
-                                              hour: "numeric",
-                                              minute: "2-digit",
-                                            }
-                                          ).format(new Date(take.createdAt))
-                                        ) +
+                                      {glueTakeVersionLabel(t, take) + " · " +
+                                        new Intl.DateTimeFormat(locale, {
+                                          month: "short",
+                                          day: "numeric",
+                                          hour: "numeric",
+                                          minute: "2-digit",
+                                        }).format(new Date(take.createdAt)) +
                                         (take.status === "check"
                                           ? t("glue.takes.checkSuffix")
                                           : "")}
@@ -3402,7 +3390,7 @@ export function ArrangementEditorSheet({
                                 data-testid="arrangement-glue-stale-take"
                               >
                                 <p className="min-w-0 text-[11px] leading-relaxed text-amber-700">
-                                  {(staleGlueTake.beats !== null
+                                  {(staleGlueTake.beats != null
                                     ? t("glue.takes.mismatchBeats")
                                         .replace("{ordinal}", String(staleGlueTake.ordinal))
                                         .replace("{beats}", String(staleGlueTake.beats))
@@ -3553,6 +3541,10 @@ export function ArrangementEditorSheet({
                                         ? "glue.confirm.tryAnotherBody"
                                         : "glue.confirm.body"
                                     )
+                                      .replace(
+                                        "{beats}",
+                                        formatBeatCount(currentGlueQuote.generationSeconds / incomingBeatSeconds, locale)
+                                      )
                                       .replace(
                                         "{remaining}",
                                         String(currentGlueQuote.quotaRemaining)

@@ -39,6 +39,7 @@ import { formatDuration } from "@/lib/format"
 import { useLocale } from "@/hooks/useLocale"
 import { optionKey, type TranslationKey } from "@/lib/i18n/messages"
 import { resumeGlueJobRequest } from "@/lib/glue/client"
+import { songsetBoundaryRowId } from "@/lib/glue/boundary-types"
 import { glueStaleMessage } from "@/lib/glue/stale-copy"
 import type {
   GlueRenderPreflight,
@@ -72,7 +73,7 @@ interface RenderFormProps {
   currentSongsetDurationSeconds?: number | null
   arrangedOpening?: boolean
   openingSilenceSeconds?: number
-  /** Blocking AI-transition preflight; non-null disables Start Render. */
+  /** Blocking Generated Transition preflight; non-null disables Start Render. */
   gluePreflight?: GlueRenderPreflight | null
   /** Re-resolve the page after a retry/disable action. */
   onGluePreflightChanged?: () => void
@@ -200,7 +201,7 @@ export function RenderForm({
   const glueBlocked = (gluePreflight?.glues.length ?? 0) > 0
 
   const editorHref = (glue: GlueRenderPreflightGlue) => glue.target
-    ? `/songsets/${songsetId}#ai-transitions`
+    ? `/songsets/${songsetId}#${songsetBoundaryRowId(glue.target)}`
     : `/songsets/${songsetId}?glueItem=${encodeURIComponent(glue.fromItemId)}`
 
   const retryGlue = async (glue: GlueRenderPreflightGlue) => {

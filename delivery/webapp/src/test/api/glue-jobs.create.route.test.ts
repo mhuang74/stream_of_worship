@@ -182,7 +182,7 @@ describe("POST /api/songsets/[id]/glue-jobs", () => {
 
   it("maps quota exhaustion to 429 with the reset detail", async () => {
     vi.mocked(createGlueJob).mockRejectedValue(
-      new GlueJobRequestError("GLUE_DAILY_LIMIT", "No paid AI transitions are left today.", {
+      new GlueJobRequestError("GLUE_DAILY_LIMIT", "No paid Generated Transitions are left today.", {
         detail: "resets at 2026-11-23T09:15:00.000Z",
       })
     );

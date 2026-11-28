@@ -69,7 +69,7 @@ export async function GET(
     const initial = await readSnapshot();
     if (initial === null) {
       return NextResponse.json(
-        { code: "GLUE_NOT_FOUND", message: "AI transition not found.", jobId: id },
+        { code: "GLUE_NOT_FOUND", message: "Generated Transition not found.", jobId: id },
         { status: 404 }
       );
     }
