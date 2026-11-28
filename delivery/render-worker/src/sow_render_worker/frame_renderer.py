@@ -1259,8 +1259,27 @@ class FrameRenderer:
                 _TITLE_CARD_MIN_BODY_FONT_SIZE, heading_size - _TITLE_CARD_HEADING_BODY_GAP
             )
 
-        # Centre in the safe band; a block still taller than the band at the floor
-        # size starts at the band top instead of clipping above it.
+        # The API allows 20 entries of 200 characters, which can overrun the band
+        # even at the floor size. Drawing the rest would put text in the reserved
+        # lower third, so drop the rows that cannot fit instead.
+        if total_height > available_height:
+            kept: list[tuple[bool, str, int, int]] = []
+            used = 0
+            for op in ops:
+                if used + op[3] > available_height:
+                    break
+                kept.append(op)
+                used += op[3]
+            logger.warning(
+                "Title card overflows the safe band at the minimum size:"
+                " drawing %d of %d text rows",
+                sum(1 for op in kept if op[0]),
+                sum(1 for op in ops if op[0]),
+            )
+            ops = kept
+            total_height = used
+
+        # Centre in the safe band.
         y = band_top + max(0, (available_height - total_height) // 2)
         for is_text, text, size, advance in ops:
             if is_text:

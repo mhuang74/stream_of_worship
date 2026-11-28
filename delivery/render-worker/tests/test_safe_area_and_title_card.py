@@ -176,6 +176,18 @@ class TestTitleCardSafeArea:
         assert spaced_gap > plain_gap
         assert spaced_gap - plain_gap >= body_height
 
+    def test_title_card_overflow_never_draws_in_the_lower_third(self):
+        """The API allows 20 entries of 200 characters; the rest must be dropped, not spilled."""
+        renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
+        bg = VIDEO_TEMPLATES["midnight"].background_color
+        lines = tuple("字" * 200 for _ in range(20))
+
+        img = renderer.render_title_card(_card(lines))
+
+        rows = _glyph_rows(img, bg)
+        assert rows, "no pixels drawn"
+        assert max(rows) < SAFE_BOTTOM_1080
+
 
 def _band_gap(rows: list[int]) -> int:
     bands: list[list[int]] = []

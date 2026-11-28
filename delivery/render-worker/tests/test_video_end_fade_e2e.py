@@ -25,9 +25,13 @@ AUDIO_SECONDS = 6.0
 
 
 class _Fetcher:
-    """6 s tone whose only lyric lands one second in and never fades on its own."""
+    """6 s tone whose only lyric lands near the end, so the final frame still carries ink.
 
-    LRC = "[00:01.00]最後一句"
+    A lyric in the last second cannot have faded by itself: the renderer's own
+    fade needs 1.3 x its estimated display time plus 7 s.
+    """
+
+    LRC = "[00:05.00]最後一句"
 
     def __init__(self, audio_path: Path) -> None:
         self.audio_path = str(audio_path)
@@ -43,6 +47,10 @@ class _Fetcher:
 
 
 def _segment(path: Path) -> AudioSegmentInfo:
+    # The measured duration, not the nominal 6 s: LAME pads the MP3 slightly, and
+    # ceil(duration * fps) can then land the last frame exactly on the nominal end,
+    # where no segment is active and the frame would be background-only.
+    duration = _probe(path)
     item = SongsetItem(
         id="item-1",
         songset_id="ss-1",
@@ -57,13 +65,13 @@ def _segment(path: Path) -> AudioSegmentInfo:
         item=item,
         audio_path=str(path),
         start_time_seconds=0.0,
-        duration_seconds=AUDIO_SECONDS,
+        duration_seconds=duration,
         gap_before_seconds=0.0,
         clips=(
             AudioClipInfo(
                 audio_path=str(path),
                 source_start_seconds=0.0,
-                source_end_seconds=AUDIO_SECONDS,
+                source_end_seconds=duration,
                 start_time_seconds=0.0,
             ),
         ),
