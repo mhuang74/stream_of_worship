@@ -1486,26 +1486,37 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
             remaining -= len(chunk)
 
 
+def _local_ipv4_addresses() -> set[str]:
+    """Every IPv4 address this host answers on (loopback, LAN, tailscale, ...)."""
+    addresses = {"127.0.0.1"}
+    try:
+        listing = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        listing = ""
+    for line in listing.splitlines():
+        fields = line.split()
+        if "inet" in fields:
+            addresses.add(fields[fields.index("inet") + 1].split("/")[0])
+    if len(addresses) == 1:
+        # No iproute2: fall back to whatever the hostname resolves to.
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                addresses.add(info[4][0])
+        except OSError:
+            pass
+    return {address for address in addresses if not address.startswith("0.")}
+
+
 def _reachable_hosts(host: str) -> list[str]:
     """Addresses to print for a bind address; ``0.0.0.0`` is not navigable."""
     if host not in ("0.0.0.0", "::"):
         return [host]
-    addresses = {"127.0.0.1"}
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            addresses.add(info[4][0])
-    except OSError:
-        pass
-    # The primary-interface address, which getaddrinfo may not list (tailscale).
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("1.1.1.1", 53))
-        addresses.add(probe.getsockname()[0])
-    except OSError:
-        pass
-    finally:
-        probe.close()
-    return sorted(address for address in addresses if not address.startswith("0."))
+    return sorted(_local_ipv4_addresses())
 
 
 def serve_directory(directory: Path, port: int, host: str) -> None:
