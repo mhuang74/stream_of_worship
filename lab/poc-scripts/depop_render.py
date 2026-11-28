@@ -11,6 +11,16 @@ ear:
     uv run --project delivery/render-worker \\
         python lab/poc-scripts/depop_render.py oQLbFBCtkoeWRMewz5cja --lead-in 16
 
+Then serve the output directory and score it in the browser:
+
+    uv run --project delivery/render-worker \\
+        python lab/poc-scripts/depop_render.py --serve-only --out-dir <out-dir>
+
+Use that server rather than ``python3 -m http.server``: it answers byte ranges,
+and without ``Accept-Ranges: bytes`` Chrome reports ``audio.seekable`` as
+``[0, 0]``, so every seam chip silently fails. ``file://`` seeks but Chrome
+partitions ``localStorage`` per file, which breaks the scoring UI.
+
 Environment (never read from a file by this script):
 
     DATABASE_URL, SOW_R2_ENDPOINT_URL, SOW_R2_BUCKET,
@@ -396,15 +406,19 @@ def build_depop_filter_complex(
                 if decorated and length > 0:
                     filters.append(f"apad=whole_dur={length:.6f}")
                 if decorated:
+                    # Each side is gated on its own edge: a snapped edge already
+                    # lands on a zero crossing, an unsnapped one still steps and
+                    # needs the ramp. Keying on the partner edge would leave a
+                    # one-sided snap as a full-amplitude cut.
                     fade_in_clip = (
                         k > 0
                         and (ramp_contiguous or not _contiguous(clips[k - 1], clip))
-                        and not _is_snapped(snap_bounds, (i, k - 1, "end"))
+                        and not _is_snapped(snap_bounds, (i, k, "start"))
                     )
                     fade_out_clip = (
                         k < len(clips) - 1
                         and (ramp_contiguous or not _contiguous(clip, clips[k + 1]))
-                        and not _is_snapped(snap_bounds, (i, k + 1, "start"))
+                        and not _is_snapped(snap_bounds, (i, k, "end"))
                     )
                     filters.extend(
                         _declick(
@@ -1473,7 +1487,12 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
 
 def serve_directory(directory: Path, port: int) -> None:
     handler = partial(_RangeRequestHandler, directory=str(directory))
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    except OSError as exc:
+        die(2, f"port {port} is unavailable ({exc}); pass --port <n>")
+    with server:
+        server.daemon_threads = True
         print(
             f"serving {directory} with byte-range support on http://localhost:{port}/review.html"
             " (Ctrl-C to stop)"
@@ -1553,11 +1572,16 @@ def main(argv: list[str]) -> int:
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = args.out_dir or Path("/tmp/sow-depop") / f"{songset_id}-{stamp}"
-    if (out_dir / "manifest.json").exists():
+    existing = out_dir / "manifest.json"
+    if existing.exists():
+        try:
+            existing_stamp = json.loads(existing.read_text()).get("renderStamp", "unknown")
+        except (OSError, ValueError):
+            existing_stamp = "unknown"
         die(
             2,
-            f"{out_dir} already holds a review set; render into a new --out-dir "
-            f"(--serve-only serves an existing one)",
+            f"{out_dir} already holds a review set (render {existing_stamp}); "
+            "render into a new --out-dir (--serve-only serves an existing one)",
         )
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1663,7 +1687,7 @@ def main(argv: list[str]) -> int:
     print(
         "score it over http (localStorage is partitioned for file:// origins), served with\n"
         "byte ranges so the seam chips can seek:\n"
-        f"  uv run --project delivery/render-worker python {Path(__file__).name} "
+        f"  uv run --project delivery/render-worker python {Path(__file__).resolve()} "
         f"--serve-only --out-dir {out_dir}\n"
         f"  http://localhost:{args.port}/review.html"
     )
