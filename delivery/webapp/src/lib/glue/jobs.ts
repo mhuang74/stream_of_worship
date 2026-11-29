@@ -521,8 +521,60 @@ function occupiedVersionWhere(
   );
 }
 
+type GlueMutation = Parameters<Parameters<typeof mutationDb.transaction>[0]>[0];
+
+async function checkGlueCapacity(
+  tx: GlueMutation,
+  job: { songsetId: string; userId: number; target?: string; fromItemId: string | null; mode: string }
+): Promise<Extract<CreateJobAtomicResult, { kind: "slots-full" | "in-flight-limit" }> | null> {
+  const target = job.target === "intro" || job.target === "outro" ? job.target : "junction";
+  const [occupied] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(glueJobs)
+    .where(occupiedVersionWhere(job.songsetId, job.userId, target, job.fromItemId ?? ""));
+  const count = Number(occupied?.count ?? 0);
+  if (count >= GLUE_TARGET_VERSION_LIMIT) {
+    return { kind: "slots-full", count, jobId: "" };
+  }
+
+  if (job.mode === "standard") {
+    const [inFlight] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(glueJobs)
+      .where(and(
+        eq(glueJobs.userId, job.userId),
+        eq(glueJobs.active, true),
+        eq(glueJobs.mode, "standard")
+      ));
+    const used = Number(inFlight?.count ?? 0);
+    if (used >= GLUE_STANDARD_IN_FLIGHT_LIMIT) {
+      return { kind: "in-flight-limit", used, limit: GLUE_STANDARD_IN_FLIGHT_LIMIT };
+    }
+  }
+  return null;
+}
+
+async function requireRecoveryCapacity(tx: GlueMutation, job: GlueJobRecord): Promise<void> {
+  if (job.active) return;
+  const limit = await checkGlueCapacity(tx, job);
+  if (limit?.kind === "slots-full") {
+    throw new GlueJobRequestError(
+      "GLUE_SLOTS_FULL",
+      "Three versions already exist here. Delete one before finishing this version.",
+      { jobId: job.id }
+    );
+  }
+  if (limit?.kind === "in-flight-limit") {
+    throw new GlueJobRequestError(
+      "GLUE_IN_FLIGHT_LIMIT",
+      "Six Standard generations are already running.",
+      { jobId: job.id, used: limit.used, limit: limit.limit }
+    );
+  }
+}
+
 async function lockJobForRecovery(
-  tx: Parameters<Parameters<typeof mutationDb.transaction>[0]>[0],
+  tx: GlueMutation,
   jobId: string,
   userId: number
 ): Promise<GlueJobRecord | undefined> {
@@ -703,45 +755,11 @@ export const glueJobRepository: GlueJobRepository = {
             }
           }
 
-          const [occupied] = await tx
-            .select({ count: sql<number>`count(*)::int` })
-            .from(glueJobs)
-            .where(
-              occupiedVersionWhere(
-                input.songsetId,
-                input.userId,
-                target,
-                target === "junction" ? input.fromItemId : ""
-              )
-            );
-          if (Number(occupied?.count ?? 0) >= GLUE_TARGET_VERSION_LIMIT) {
-            return {
-              kind: "slots-full",
-              count: Number(occupied?.count ?? 0),
-              jobId: input.dismissJobId ?? "",
-            } as const;
+          const capacity = await checkGlueCapacity(tx, input);
+          if (capacity?.kind === "slots-full") {
+            return { ...capacity, jobId: input.dismissJobId ?? "" } as const;
           }
-
-          if (input.mode === "standard") {
-            const [inFlight] = await tx
-              .select({ count: sql<number>`count(*)::int` })
-              .from(glueJobs)
-              .where(
-                and(
-                  eq(glueJobs.userId, input.userId),
-                  eq(glueJobs.active, true),
-                  eq(glueJobs.mode, "standard"),
-                  sql`${glueJobs.dismissedAt} IS NULL`
-                )
-              );
-            if (Number(inFlight?.count ?? 0) >= GLUE_STANDARD_IN_FLIGHT_LIMIT) {
-              return {
-                kind: "in-flight-limit",
-                used: Number(inFlight?.count ?? 0),
-                limit: GLUE_STANDARD_IN_FLIGHT_LIMIT,
-              } as const;
-            }
-          }
+          if (capacity) return capacity;
 
           const [takeMax] = await tx
             .select({ value: sql<number | null>`max(${glueTakes.ordinal})` })
@@ -966,6 +984,8 @@ export const glueJobRepository: GlueJobRepository = {
         return { kind: "not-redispatchable", phase: job.phase };
       }
 
+      await requireRecoveryCapacity(tx, job);
+
       const [updated] = await tx
         .update(glueJobs)
         .set({
@@ -1016,6 +1036,8 @@ export const glueJobRepository: GlueJobRepository = {
       if (!hasGlueRawResponse(job)) return { kind: "no-raw-response" };
       if (job.phase === "cancelled") return { kind: "not-retryable", phase: job.phase };
 
+      await requireRecoveryCapacity(tx, job);
+
       const [updated] = await tx
         .update(glueJobs)
         .set({
@@ -1058,6 +1080,8 @@ export const glueJobRepository: GlueJobRepository = {
         return { kind: "requires-paid-retry" };
       }
       const phase = eligibility.phase;
+
+      await requireRecoveryCapacity(tx, job);
 
       const [updated] = await tx
         .update(glueJobs)

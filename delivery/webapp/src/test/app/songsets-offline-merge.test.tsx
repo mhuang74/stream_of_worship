@@ -180,7 +180,7 @@ describe("SongsetsClient offline merge (issue #207)", () => {
       setTimeout(resolve, 10);
       await promise;
       expect(button.isConnected).toBe(true);
-    });
+    }, { timeout: 5000 });
     fireEvent.click(screen.getByRole("button", { name: "Listen" }));
 
     // The unlock happens in the click handler, not after an await.

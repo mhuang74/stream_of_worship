@@ -13,7 +13,7 @@ It does not authorize a paid provider call.
 | Surface | Commit A | Commit B |
 | --- | --- | --- |
 | Migration | `0033_async_glue_slots_expand.sql` | `0034_async_glue_slots_contract.sql` |
-| Webapp | New slots/jobs/quote/notification API + version UI code, gated from users | Final legacy cleanup; UI may reach users |
+| Webapp | New slots/jobs/quote/notification API + version UI code, gated from users | Remove the old events route and allow the version UI to reach users |
 | Worker | Async submit/poll, v4 route, due-time sweep handler, free salvage | Final legacy cleanup; no new delivery contract |
 | Infrastructure | EventBridge `rate(1 minute)` sweep rule, queue send permission, alarms, SimDPS digest | None new |
 | Schema compatibility | Old readers/writers still work; `take_mode` retained with a default; one-active index retained | `version_number NOT NULL`, drop one-active index and `take_mode` |
