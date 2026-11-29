@@ -165,7 +165,7 @@ uploads were reused, so they cost nothing extra. The GPU side of the same nine j
 
 |Provider|Window-derived GPU s|USD|
 |---|---|---|
-|RunPod|203.8 + 300.1 + 19.1 = 523.1|`523.1 × 0.000208333 = $0.1090`|
+|RunPod|203.8 + 300.1 + 19.1 = 523.0|`523.0 × 0.000208333 = $0.1090`|
 |Modal|0.8 + 300.1 + 300.2 = 601.1|`601.1 × 0.000222 = $0.1334`|
 
 Both providers now cover the identical nine-job history: `$0.3035 + $0.2424 = $0.5459`, i.e.
