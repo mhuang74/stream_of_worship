@@ -375,7 +375,7 @@ export const glueJobs = pgTable(
     boundaryRevision: text("boundary_revision"),
     clientRequestId: uuid("client_request_id").notNull(),
     mode: text("mode").notNull().default("standard"),
-    versionNumber: integer("version_number"),
+    versionNumber: integer("version_number").notNull(),
     descriptorKey: text("descriptor_key").notNull(),
     descriptorJson: text("descriptor_json").notNull(),
     expectedFromUpdatedAt: timestamp("expected_from_updated_at", {
@@ -424,7 +424,7 @@ export const glueJobs = pgTable(
       OR (${t.target} IN ('intro', 'outro') AND ${t.fromItemId} IS NULL AND ${t.toItemId} IS NULL)
     `),
     check("glue_jobs_mode_check", sql`${t.mode} IN ('fast', 'standard')`),
-    check("glue_jobs_version_number_check", sql`${t.versionNumber} IS NULL OR ${t.versionNumber} >= 1`),
+    check("glue_jobs_version_number_check", sql`${t.versionNumber} >= 1`),
     check("glue_jobs_dismissed_check", sql`${t.dismissedAt} IS NULL OR ${t.active} = false`),
     unique().on(t.userId, t.clientRequestId),
     uniqueIndex("uq_glue_jobs_version").on(
@@ -433,7 +433,6 @@ export const glueJobs = pgTable(
       sql`coalesce(${t.fromItemId}, '')`,
       t.versionNumber
     ),
-    uniqueIndex("uq_glue_jobs_active_per_user").on(t.userId).where(sql`${t.active}`),
     index("idx_glue_jobs_user_active_created").on(t.userId, t.active, t.createdAt.desc()),
     index("idx_glue_jobs_phase_heartbeat").on(t.phase, t.heartbeatAt),
     index("idx_glue_jobs_poll_due")

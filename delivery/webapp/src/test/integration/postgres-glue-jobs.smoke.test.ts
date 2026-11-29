@@ -165,6 +165,17 @@ describe("Glue jobs on Postgres", () => {
             from_updated_at: stored.expected, to_updated_at: stored.expected,
           }],
         });
+      await db.update(schema.songsets).set({
+        boundarySettings: {
+          intro: { enabled: true, beats: 8, takeId: null, selections: { [quote!.descriptorKey]: takeId } },
+        },
+      }).where(eq(schema.songsets.id, songsetId));
+      expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId: null })).toBe("saved");
+      const [turnedOff] = await db.select().from(schema.songsets).where(eq(schema.songsets.id, songsetId));
+      expect(turnedOff.boundarySettings.intro).toMatchObject({
+        enabled: false, beats: 8, takeId: null, selections: {},
+      });
+      expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId })).toBe("saved");
       expect(await deleteSongsetItem(fromItemId, songsetId, userId)).toBe(true);
       expect(await glueJobRepository.findJob(input.jobId, userId)).toMatchObject({ target: "intro" });
       expect(await db.transaction((tx) => createRenderGlueSnapshot(
@@ -365,7 +376,7 @@ describe("Glue deletion cleanup", () => {
       },
     }).where(eq(schema.songsets.id, songsetId));
     await insertActiveJob(20);
-    await insertFailedJob(21);
+    const failed = await insertFailedJob(21);
     const dismissed = await insertFailedJob(22);
     await db.update(schema.glueJobs).set({ dismissedAt: now })
       .where(eq(schema.glueJobs.id, dismissed));
@@ -373,6 +384,8 @@ describe("Glue deletion cleanup", () => {
     expect(await listSongsetSummaries(userId, 10, 0)).toMatchObject({
       songsets: [{ id: songsetId, glueCounts: { active: 1, ready: 1, failed: 1 } }],
     });
+    await expect(glueJobRepository.prepareResume(failed, userId, randomUUID(), now))
+      .rejects.toMatchObject({ code: "GLUE_SLOTS_FULL" });
 
     const [{ id: readyJobId }] = await db.select({ id: schema.glueJobs.id }).from(schema.glueJobs)
       .where(eq(schema.glueJobs.resultingTakeId, auditionable));

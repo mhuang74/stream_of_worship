@@ -150,7 +150,7 @@ export class R2Client {
    */
   async headObject(
     key: string
-  ): Promise<{ contentLength: number | null; eTag: string | null } | null> {
+  ): Promise<{ contentLength: number | null; eTag: string | null; checksumSha256?: string } | null> {
     try {
       const result = await this.client.send(
         new HeadObjectCommand({ Bucket: this.bucketName, Key: key })
@@ -158,6 +158,9 @@ export class R2Client {
       return {
         contentLength: result.ContentLength ?? null,
         eTag: result.ETag?.replace(/"/g, "") ?? null,
+        ...(result.ChecksumSHA256 && result.ChecksumType !== "COMPOSITE"
+          ? { checksumSha256: Buffer.from(result.ChecksumSHA256, "base64").toString("hex") }
+          : {}),
       };
     } catch (error) {
       if (error && typeof error === "object" && "name" in error && error.name === "NotFound") {

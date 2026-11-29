@@ -79,14 +79,19 @@ export async function updateSongsetBoundary(
     const now = new Date();
 
     if (patch.takeId === null) {
-      // Turn off: clear enabled and both selection pointers, retain beats.
       next.enabled = false;
       next.takeId = null;
-      const cleared = previous.takeId;
       if (next.selections) {
+        const cleared = new Set([previous.takeId]);
+        const items = (await loadGlueItemRows([songsetId], userId, tx)).get(songsetId) ?? [];
+        const inputs = getGlueTargetItems(items, target);
+        const current = inputs ? deriveGlueTarget(target, inputs.from, inputs.to) : null;
+        if (current?.ok) {
+          cleared.add(next.selections[current.descriptorKey] ?? null);
+        }
         next.selections = Object.fromEntries(
           Object.entries(next.selections).filter(
-            ([, value]) => value !== cleared
+            ([, value]) => !cleared.has(value)
           )
         );
       }

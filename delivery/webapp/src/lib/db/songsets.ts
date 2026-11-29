@@ -2323,7 +2323,7 @@ export interface RenderGluePlan {
 export interface RenderGlueSnapshotStorage {
   headObject(
     key: string
-  ): Promise<{ contentLength: number | null; eTag: string | null } | null>;
+  ): Promise<{ contentLength: number | null; eTag: string | null; checksumSha256?: string } | null>;
   copyObject(sourceKey: string, destinationKey: string): Promise<void>;
   deleteObjects(keys: ReadonlyArray<string | null | undefined>): Promise<void>;
 }
@@ -2681,6 +2681,7 @@ export async function createRenderGlueSnapshot(
       }
 
       let audioBytes = take.audioBytes ?? null;
+      let sourceETag: string | null = null;
       if (audioBytes !== null) {
         if (!Number.isInteger(audioBytes) || audioBytes <= 0) {
           throw metadataMissing();
@@ -2688,7 +2689,7 @@ export async function createRenderGlueSnapshot(
       } else {
         // Legacy ready take: backfill the immutable byte length under the same
         // user/take locks before copying.
-        let sourceHead: { contentLength: number | null; eTag: string | null } | null;
+        let sourceHead: Awaited<ReturnType<RenderGlueSnapshotStorage["headObject"]>>;
         try {
           sourceHead = await storageClientOrEnv().headObject(take.r2Key);
         } catch {
@@ -2698,6 +2699,7 @@ export async function createRenderGlueSnapshot(
         if (length === null || !Number.isInteger(length) || length <= 0) {
           throw metadataMissing();
         }
+        sourceETag = sourceHead?.eTag ?? null;
         await tx
           .update(glueTakes)
           .set({ audioBytes: length })
@@ -2711,23 +2713,29 @@ export async function createRenderGlueSnapshot(
       copiedKeys.push(destinationKey);
       await storageClientOrEnv().copyObject(take.r2Key, destinationKey);
 
-      let destinationHead: { contentLength: number | null; eTag: string | null } | null;
+      let destinationHead: Awaited<ReturnType<RenderGlueSnapshotStorage["headObject"]>>;
       try {
         destinationHead = await storageClientOrEnv().headObject(destinationKey);
       } catch {
         destinationHead = null;
       }
-      // ETags are opaque (multipart ETags are not SHA-256/MD5); only the byte
-      // length is authoritative here. The worker verifies full SHA-256 after
-      // download.
       if (
         destinationHead === null ||
-        destinationHead.contentLength === null ||
         destinationHead.contentLength !== audioBytes
       ) {
         throw new Error(
           `Glue snapshot byte length mismatch for ${destinationKey}`
         );
+      }
+      const simpleETag = /^[0-9a-f]{32}$/i;
+      const destinationETag = destinationHead.eTag ?? "";
+      if (
+        (destinationHead.checksumSha256 !== undefined &&
+          destinationHead.checksumSha256 !== audioSha256.toLowerCase()) ||
+        (sourceETag && simpleETag.test(sourceETag) &&
+          simpleETag.test(destinationETag) && sourceETag !== destinationETag)
+      ) {
+        throw new Error("Glue snapshot checksum mismatch");
       }
 
       snapshot.push({

@@ -20,7 +20,6 @@ function readConfig(): VercelConfig {
 const GLUE_ROUTES = [
   "src/app/api/songsets/[id]/glue-jobs/route.ts",
   "src/app/api/glue-jobs/[id]/route.ts",
-  "src/app/api/glue-jobs/[id]/events/route.ts",
   "src/app/api/songsets/[id]/glue-quote/route.ts",
 ];
 
@@ -43,12 +42,12 @@ describe("vercel.json Glue functions", () => {
     ).toBe(60);
   });
 
-  it("declares Glue SSE as a function with a matching route file", () => {
+  it("retires the Glue SSE function after the expansion deployment", () => {
     const config = readConfig();
     const events = "src/app/api/glue-jobs/[id]/events/route.ts";
-    expect(config.functions?.[events]?.maxDuration).toBe(60);
+    expect(config.functions?.[events]).toBeUndefined();
     expect(() =>
       readFileSync(path.resolve(__dirname, "../../../", events), "utf8")
-    ).not.toThrow();
+    ).toThrow();
   });
 });

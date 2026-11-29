@@ -488,6 +488,24 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
     ]);
   });
 
+  it("rejects a mismatching destination checksum even when the byte length matches", async () => {
+    const { txInsert } = installTransaction([
+      [itemRow("item-a", 0), itemRow("item-b", 1)],
+      [takeRow({ audioBytes: 1000 })],
+    ]);
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+    r2Mock.headObject.mockResolvedValue({
+      contentLength: 1000, eTag: null, checksumSha256: "0".repeat(64),
+    });
+
+    await expect(createRenderJob(1, { songsetId: "songset-1" }))
+      .rejects.toMatchObject({ code: "GLUE_SNAPSHOT_COPY_FAILED" });
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(r2Mock.deleteObjects).toHaveBeenCalledWith([
+      `renders/mock-job-id/glue/${TAKE_A}.wav`,
+    ]);
+  });
+
   it("rejects missing metadata when legacy HeadObject returns no length", async () => {
     const { txInsert } = installTransaction([
       [itemRow("item-a", 0), itemRow("item-b", 1)],

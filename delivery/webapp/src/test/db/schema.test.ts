@@ -725,7 +725,7 @@ describe("migration 0028: hand-written glue invariants", () => {
   });
 });
 
-describe("migration 0033: async Generated Transition slots", () => {
+describe("migrations 0033–0034: async Generated Transition slots", () => {
   const drizzleDir = path.resolve(__dirname, "../../../drizzle");
   const readMigration = (prefix: string) => {
     const file = readdirSync(drizzleDir).find(
@@ -735,15 +735,23 @@ describe("migration 0033: async Generated Transition slots", () => {
     return readFileSync(path.join(drizzleDir, file!), "utf-8");
   };
   const expand = readMigration("0033_");
+  const contract = readMigration("0034_");
 
-  it("ships the expansion migration with a journal entry and snapshot", () => {
+  it("ships both migrations with journal entries and snapshots", () => {
     const journal = JSON.parse(
       readFileSync(path.join(drizzleDir, "meta/_journal.json"), "utf-8")
     );
     expect(journal.entries).toContainEqual(
       expect.objectContaining({ idx: 33, tag: "0033_async_glue_slots_expand" })
     );
-    expect(() => readFileSync(path.join(drizzleDir, "meta/0033_snapshot.json"), "utf-8")).not.toThrow();
+    expect(journal.entries).toContainEqual(
+      expect.objectContaining({ idx: 34, tag: "0034_async_glue_slots_contract" })
+    );
+    for (const name of ["0033_snapshot.json", "0034_snapshot.json"]) {
+      expect(() =>
+        readFileSync(path.join(drizzleDir, "meta", name), "utf-8")
+      ).not.toThrow();
+    }
   });
 
   it("adds the mode, version, polling, and dismissal contract during expansion", () => {
@@ -777,8 +785,18 @@ describe("migration 0033: async Generated Transition slots", () => {
     expect(expand).toContain(`"glue_jobs"."target" IN ('intro', 'outro')`);
   });
 
-  it("indexes version allocation and polling due time", () => {
+  it("serializes version allocation and removes the one-active constraint", () => {
     expect(expand).toContain(`CREATE UNIQUE INDEX "uq_glue_jobs_version"`);
     expect(expand).toContain(`idx_glue_jobs_poll_due`);
+    expect(contract).toContain(`DROP INDEX IF EXISTS "uq_glue_jobs_active_per_user"`);
+    expect(contract).toContain(`DROP COLUMN "take_mode"`);
+  });
+
+  it("backfills every null version after explicit versions, including all-null targets", () => {
+    expect(contract).toContain(`coalesce(max("version_number"), 0) AS "max_version"`);
+    expect(contract).toContain(`ORDER BY j."version_number" NULLS LAST, j."created_at", j."id"`);
+    expect(contract).toContain(`WHERE "version_number" IS NULL`);
+    expect(contract).toContain(`ALTER COLUMN "version_number" SET NOT NULL`);
+    expect(contract).toContain(`glue_jobs_version_number_check`);
   });
 });
