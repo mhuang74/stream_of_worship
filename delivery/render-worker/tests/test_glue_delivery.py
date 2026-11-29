@@ -95,11 +95,23 @@ def test_standard_generate_persists_v4_intent_and_returns_after_one_submit(monke
     )
     import sow_render_worker.glue_delivery as module
 
-    monkeypatch.setattr(
-        module.gpu, "prepare_audio", lambda *a, **k: (("montage", "guide", {}), None)
+    uploads = []
+    r2 = SimpleNamespace(
+        bucket_name="test",
+        client=SimpleNamespace(put_object=lambda **kwargs: uploads.append(kwargs)),
     )
-    monkeypatch.setattr(module.gpu, "stage_inputs", lambda *a, **k: (_upload(), {}))
-    monkeypatch.setattr(module, "_standard_config", lambda: ("endpoint", object(), "test"))
+    geometry = {
+        "a_frames": 100,
+        "fill_frames": 300,
+        "b_frames": 200,
+        "guide_frames": 900,
+        "seed": job.seed,
+        "search_source": "incoming_mix",
+    }
+    monkeypatch.setattr(
+        module.gpu, "prepare_audio", lambda *a, **k: ((b"montage", b"guide", geometry), None)
+    )
+    monkeypatch.setattr(module, "_standard_config", lambda: ("endpoint", r2, "test"))
 
     def record(conn, job_id, user_id, phase, route, **kwargs):
         saved_intents.append((phase, json.loads(json.dumps(route)), kwargs))
@@ -157,6 +169,9 @@ def test_standard_generate_persists_v4_intent_and_returns_after_one_submit(monke
         "modal_environment",
     ):
         assert key in attempt
+    prefix = f"glue-simdps-tmp/{job.user_id}/{job.id}/{attempt['submission_id']}"
+    assert attempt["result_key"] == f"{prefix}/seam.pcm"
+    assert [upload["Key"] for upload in uploads] == [f"{prefix}/montage.flac", f"{prefix}/guide.flac"]
     assert saved_idle[0]["next_poll_at"] is not None
     assert saved_idle[0]["heartbeat_null"] is True
 
@@ -232,6 +247,42 @@ def test_poll_times_out_unacknowledged_submission_at_deadline(monkeypatch):
 
     assert len(lookups) == 2
     assert failures == ["timeout"]
+
+
+@pytest.mark.parametrize("now", [200, 300], ids=["completed", "deadline"])
+def test_poll_retries_when_final_result_lookup_has_a_transport_error(monkeypatch, now):
+    attempt = _attempt(remote_id="fc-1", deadline_epoch=300)
+    job = _job(phase="composing", provider_contacted=True, provider_context_json=_route([attempt]))
+    results = iter([None, OSError("R2 unavailable"), b"verified"])
+    scheduled = []
+    promoted = []
+
+    def lookup(*args):
+        result = next(results)
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("An inconclusive R2 lookup must not advance the provider")
+
+    monkeypatch.setattr(delivery, "_now_epoch", lambda: now)
+    monkeypatch.setattr(delivery, "_r2", lambda: object())
+    monkeypatch.setattr(delivery.gpu, "lookup_result", lookup)
+    monkeypatch.setattr(delivery, "_read_provider_status", lambda *args: "completed")
+    monkeypatch.setattr(delivery, "_cancel_remote", lambda *args: None)
+    monkeypatch.setattr(delivery, "_save_idle", lambda *args: scheduled.append(True) or True)
+    monkeypatch.setattr(delivery, "_attempt_failed", unexpected_fallback)
+    monkeypatch.setattr(
+        delivery, "_promote_and_stage",
+        lambda conn, job, route, attempt, data, *args: promoted.append(data),
+    )
+
+    delivery.poll(object(), job, _log())
+    delivery.poll(object(), job, _log())
+
+    assert scheduled == [True]
+    assert promoted == [b"verified"]
 
 
 def test_fallback_order_is_modal_then_runpod_and_never_elevenlabs(monkeypatch):

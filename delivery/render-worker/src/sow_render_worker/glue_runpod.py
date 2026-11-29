@@ -334,6 +334,10 @@ def seam_bytes(route):
     return 4 * sum(route[field] for field in ("a_frames", "fill_frames", "b_frames"))
 
 
+def result_object_key(prefix: str, submission_id: str) -> str:
+    return f"{prefix}/{submission_id}/seam.pcm"
+
+
 def stage_inputs(r2, endpoint, prefix, audio, *, check_time=lambda: None):
     montage, guide, geometry = audio
     submission = str(uuid4())
@@ -346,6 +350,7 @@ def stage_inputs(r2, endpoint, prefix, audio, *, check_time=lambda: None):
         "checkpoint_revision": CHECKPOINT_REVISION,
         "endpoint_id": endpoint,
         "submission_id": submission,
+        "result_key": result_object_key(prefix, submission),
         **geometry,
     }
     request = {
@@ -396,7 +401,7 @@ def sign_request(r2, prefix, route, request, *, window_seconds):
             ExpiresIn=PRESIGN_SECONDS,
             HttpMethod="GET",
         )
-    route["result_key"] = f"{prefix}/{route['submission_id']}/seam.pcm"
+    route["result_key"] = result_object_key(prefix, route["submission_id"])
     metadata = result_metadata(route)
     length = seam_bytes(route)
     request["result_headers"] = {
