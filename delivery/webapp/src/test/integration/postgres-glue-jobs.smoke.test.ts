@@ -288,7 +288,7 @@ describe("Glue deletion cleanup", () => {
     ).toHaveLength(1);
   });
 
-  it("keeps a boundary job when its item is deleted but tombstones its take", async () => {
+  it("keeps boundary versions and their notifications when the source item is deleted", async () => {
     const input = jobInput();
     const descriptorJson = JSON.stringify({
       v: 1, target: "intro", model: "music_v2_5", promptVersion: 1, excerptSeconds: 12,
@@ -317,14 +317,14 @@ describe("Glue deletion cleanup", () => {
         deleted.push(...keys);
       })
     ).toBe(true);
-    expect(deleted).toContain("glues/boundary.wav");
+    expect(deleted).toEqual([]);
     expect(await db.select().from(schema.glueTakes).where(eq(schema.glueTakes.id, takeId)))
-      .toMatchObject([{ purgedAt: expect.any(Date), r2Key: null }]);
+      .toMatchObject([{ purgedAt: null, r2Key: "glues/boundary.wav" }]);
     expect(await glueJobRepository.findJob(input.jobId, userId)).toMatchObject({
-      target: "intro", boundaryItemId: null,
+      target: "intro", boundaryItemId: null, resultingTakeId: takeId, dismissedAt: null,
     });
     expect(await db.select().from(schema.glueNotifications)
-      .where(eq(schema.glueNotifications.jobId, input.jobId))).toEqual([]);
+      .where(eq(schema.glueNotifications.jobId, input.jobId))).toHaveLength(1);
   });
 
   it("retries a failed R2 purge and deletes unrecorded staging keys on dismissal", async () => {

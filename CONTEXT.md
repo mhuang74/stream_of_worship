@@ -173,6 +173,10 @@ _Avoid_: intro slide, cover
 The top two-thirds of a Lyrics Video frame. Every drawn element (Lyrics, next-line preview, Song title, per-Song intro information, Title Card) stays inside it, because the lower third can be hidden on a projection screen.
 _Avoid_: safe zone, margin, content box, lower third
 
+**Next-line Preview**:
+The upcoming Lyric line of a Lyrics Video, drawn smaller and dimmer beneath the sung line so the congregation can prepare. It is always shown inside the Safe Area and is never allowed to displace the sung line below legibility.
+_Avoid_: subtitle, lookahead, upcoming line
+
 **Video Template**:
 A named colour scheme for a Lyrics Video: background, secondary text colour, and the highlight used for the current sung line (Midnight, Sanctuary, Still Waters, Daylight).
 _Avoid_: theme, colour scheme, skin

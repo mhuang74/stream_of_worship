@@ -125,10 +125,9 @@ async function deleteWithGlue(args: {
           eq(glueJobs.userId, args.userId),
           args.itemId === undefined
             ? undefined
-            : or(
-                eq(glueJobs.fromItemId, args.itemId),
-                eq(glueJobs.toItemId, args.itemId),
-                eq(glueJobs.boundaryItemId, args.itemId)
+            : and(
+                eq(glueJobs.target, "junction"),
+                or(eq(glueJobs.fromItemId, args.itemId), eq(glueJobs.toItemId, args.itemId))
               )
         )
       )

@@ -5,7 +5,7 @@ import math
 import os
 import re
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
@@ -41,14 +41,23 @@ _BLANK_PREVIOUS_FADE_SECONDS = 4.0
 _LYRIC_MAX_LINE_EM = 10
 _LYRIC_LINE_SPACING = 1.3
 _LYRIC_PREVIEW_GAP_EM = 0.7
-_LYRIC_TOP_FRACTION = 0.33
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 
 #: Everything the congregation reads stays above this fraction of the frame
 #: height; the lower third can be hidden on a projection screen.
 _CONTENT_BOTTOM_FRACTION = 2.0 / 3.0
-#: An over-tall lyric block shrinks in these steps down to the floor, so the
-#: sung line never reaches into the lower third or over the song title.
+#: Normal lyric blocks start here, just under the Song title.
+_LYRIC_BAND_TOP_FRACTION = 0.15
+#: The Song title's own band: drawn at this y at this fraction of the preset size. A lyric
+#: block never starts closer than the gap below the title's ink.
+_TITLE_Y = 50
+_TITLE_FONT_SCALE = 0.8
+_TITLE_LINE_HEIGHT_FACTOR = 1.1
+_TITLE_LYRIC_GAP = 8
+#: The next-line preview wraps at this fraction of the sung block's width, so it always
+#: reads as the smaller line.
+_LYRIC_PREVIEW_WIDTH_FRACTION = 0.8
+#: Paired lyrics shrink in these steps down to the sung line's preferred floor.
 _LYRIC_MIN_FONT_SIZE = 48
 _LYRIC_FONT_SHRINK_STEP = 4
 #: Title-card insets per side: 6 % of the frame width, and 6 % of the frame
@@ -141,6 +150,14 @@ class VisualState:
     tempo_bpm: float | None
     is_last_lyric_faded: bool
     current_time: float
+
+
+@dataclass(frozen=True)
+class _LyricRows:
+    lines: tuple[str, ...]
+    font_size: int
+    line_height: int
+    height: int
 
 
 FONT_SIZE_PRESETS: dict[FontSizePreset, int] = {
@@ -269,6 +286,11 @@ def has_lyric_content(text: object) -> bool:
     return isinstance(text, str) and bool(_WHITESPACE_RUN_RE.sub("", text))
 
 
+def _shrinking_font_sizes(start: int, minimum: int) -> Iterator[int]:
+    yield from range(start, minimum, -_LYRIC_FONT_SHRINK_STEP)
+    yield minimum
+
+
 @lru_cache(maxsize=1024)
 def _wrap_lyric_text(
     text: str,
@@ -360,10 +382,10 @@ class FrameRenderer:
             self._lyric_target_width_px,
             self._lyric_max_width_px,
         ) = self._line_width_limits(self._lyric_font_size)
-        (
-            self._preview_target_width_px,
-            self._preview_max_width_px,
-        ) = self._line_width_limits(self.base_font_size)
+        self._preview_target_width_px = int(
+            round(_LYRIC_PREVIEW_WIDTH_FRACTION * self._lyric_target_width_px)
+        )
+        _, self._preview_max_width_px = self._line_width_limits(self.base_font_size)
 
         self._cache_enabled = _get_bool_env("SOW_FRAME_CACHE_ENABLED", _DEFAULT_CACHE_ENABLED)
         self._fade_alpha_steps = min(
@@ -431,6 +453,25 @@ class FrameRenderer:
         scale = max_width / text_width
         return math.floor(target_font_size * scale)
 
+    def _fit_text_row(
+        self,
+        draw: ImageDraw.ImageDraw,
+        text: str,
+        target_size: int,
+        max_width: float,
+        max_height: int,
+    ) -> tuple[ImageFont.FreeTypeFont | ImageFont.ImageFont, int] | None:
+        """Return a font and its ink height for a centered row drawn with ``mt``."""
+        if max_width <= 0 or max_height <= 0:
+            return None
+        width_fitted_size = max(1, self.fit_text(draw, text, target_size, max_width))
+        for size in range(width_fitted_size, 0, -1):
+            font = self._get_font(size)
+            left, _, right, bottom = draw.textbbox((0, 0), text, font=font, anchor="mt")
+            if right - left <= max_width and bottom <= max_height:
+                return font, bottom
+        return None
+
     def get_margin(
         self,
         draw: ImageDraw.ImageDraw,
@@ -469,89 +510,111 @@ class FrameRenderer:
             for channel, background in zip(foreground, self.template.background_color)
         )
 
-    def _wrapped_lyric_lines(self, text: str) -> tuple[str, ...]:
+    def _wrapped_lyric_lines(self, text: str, font_size: int | None = None) -> tuple[str, ...]:
         return _wrap_lyric_text(
             text,
-            self._lyric_font_size,
+            font_size or self._lyric_font_size,
             self._lyric_target_width_px,
             self._lyric_max_width_px,
             self.font_family,
         )
 
-    def _wrapped_preview_lines(self, text: str) -> tuple[str, ...]:
+    def _wrapped_preview_lines(self, text: str, font_size: int | None = None) -> tuple[str, ...]:
         return _wrap_lyric_text(
             text,
-            self.base_font_size,
+            font_size or self.base_font_size,
             self._preview_target_width_px,
             self._preview_max_width_px,
             self.font_family,
         )
 
-    def _preview_line_height(self) -> int:
-        return int(round(self.base_font_size * _LYRIC_LINE_SPACING))
+    def _lyric_band_top(self, height: int) -> int:
+        """Top of the lyric band: 15 % of the frame, or clear of the Song title."""
+        title_bottom = _TITLE_Y + math.ceil(
+            self.base_font_size * _TITLE_FONT_SCALE * _TITLE_LINE_HEIGHT_FACTOR
+        )
+        return max(int(height * _LYRIC_BAND_TOP_FRACTION), title_bottom + _TITLE_LYRIC_GAP)
 
     def _lyric_band_bottom(self, height: int) -> int:
         return int(height * _CONTENT_BOTTOM_FRACTION)
 
     def _lyric_available_height(self, height: int) -> int:
-        """Height between the song title's band (0.33*height) and the safe-area bottom."""
-        return self._lyric_band_bottom(height) - int(height * _LYRIC_TOP_FRACTION)
+        """Height of the band the whole lyric block — sung rows plus preview — fits in."""
+        return self._lyric_band_bottom(height) - self._lyric_band_top(height)
 
-    def _lyric_block_fits(self, height: int, block_height: int) -> bool:
-        return block_height <= self._lyric_available_height(height)
+    def _fit_lyric_block(
+        self,
+        height: int,
+        text: str,
+        preview_text: str | None = None,
+    ) -> tuple[_LyricRows, _LyricRows | None]:
+        """Fit the pair in the pinned band, then give the sung line the Safe Area."""
+        available = self._lyric_available_height(height)
+        preview = (
+            self._measure_lyric_rows(self._wrapped_preview_lines(preview_text), self.base_font_size)
+            if preview_text
+            else None
+        )
+        floor = min(self._lyric_font_size, _LYRIC_MIN_FONT_SIZE)
+        for size in _shrinking_font_sizes(self._lyric_font_size, floor):
+            sung = self._measure_lyric_rows(self._wrapped_lyric_lines(text, size), size)
+            block_height = self._lyric_block_height(sung, preview)
+            if block_height <= available:
+                return sung, preview
 
-    def _fit_lyric_block(self, height: int, text: str) -> tuple[int, tuple[str, ...]]:
-        """Largest font size, from the lyric size down, whose wrapped rows fit the band."""
-        size = self._lyric_font_size
-        while True:
-            lines = _wrap_lyric_text(
-                text, size, self._lyric_target_width_px, self._lyric_max_width_px, self.font_family
-            )
-            if (
-                len(lines) * int(round(size * _LYRIC_LINE_SPACING))
-                <= self._lyric_available_height(height)
-                or size <= _LYRIC_MIN_FONT_SIZE
-            ):
-                return size, lines
-            size = max(_LYRIC_MIN_FONT_SIZE, size - _LYRIC_FONT_SHRINK_STEP)
+        safe_bottom = self._lyric_band_bottom(height)
+        if sung.height <= safe_bottom:
+            return sung, None
+        for size in _shrinking_font_sizes(max(1, floor - _LYRIC_FONT_SHRINK_STEP), 1):
+            sung = self._measure_lyric_rows(self._wrapped_lyric_lines(text, size), size)
+            if sung.height <= safe_bottom:
+                return sung, None
+        raise ValueError("Sung lyric cannot fit in the Safe Area at 1 px")
 
-    def _lyric_block_top(self, height: int, block_height: int) -> int:
-        """Top of the lyric block: 0.33*height, raised only if the floor size still overflows."""
-        top = int(height * _LYRIC_TOP_FRACTION)
-        bottom_limit = self._lyric_band_bottom(height)
-        if top + block_height > bottom_limit:
-            top = bottom_limit - block_height
-        return max(0, top)
+    def _fit_standalone_preview(self, height: int, text: str) -> _LyricRows:
+        available = self._lyric_available_height(height)
+        for size in _shrinking_font_sizes(self.base_font_size, 1):
+            preview = self._measure_lyric_rows(self._wrapped_preview_lines(text, size), size)
+            if preview.height <= available:
+                return preview
+        raise ValueError("Standalone lyric preview cannot fit in the Safe Area at 1 px")
+
+    def _measure_lyric_rows(self, lines: tuple[str, ...], font_size: int) -> _LyricRows:
+        font = self._get_font(font_size)
+        line_height = int(round(font_size * _LYRIC_LINE_SPACING))
+        ink_bottom = max(
+            (i * line_height + font.getbbox(line, anchor="mt")[3] for i, line in enumerate(lines)),
+            default=0,
+        )
+        return _LyricRows(lines, font_size, line_height, max(len(lines) * line_height, ink_bottom))
+
+    def _preview_offset(self, sung: _LyricRows) -> int:
+        return sung.height + int(round(_LYRIC_PREVIEW_GAP_EM * sung.font_size))
+
+    def _lyric_block_height(self, sung: _LyricRows, preview: _LyricRows | None) -> int:
+        return self._preview_offset(sung) + preview.height if preview else sung.height
 
     def _render_lyric_lines(
         self,
-        text: str,
+        rows: _LyricRows,
         alpha: int,
         color: tuple[int, int, int],
         draw: ImageDraw.ImageDraw,
         width: int,
         top_y: int,
-        font_size: int | None = None,
-    ) -> int:
-        """Draw a wrapped lyric block; return the y coordinate just past its last line."""
-        size = font_size or self._lyric_font_size
-        lines = _wrap_lyric_text(
-            text, size, self._lyric_target_width_px, self._lyric_max_width_px, self.font_family
-        )
-        if not lines:
-            return top_y
-        font = self._get_font(size)
+    ) -> None:
+        if alpha <= 0:
+            return
+        font = self._get_font(rows.font_size)
         fill_color = self._composite_over_background(color, alpha)
-        line_height = int(round(size * _LYRIC_LINE_SPACING))
-        for index, line in enumerate(lines):
+        for index, line in enumerate(rows.lines):
             draw.text(
-                (width // 2, top_y + index * line_height),
+                (width // 2, top_y + index * rows.line_height),
                 line,
                 fill=fill_color,
                 font=font,
                 anchor="mt",
             )
-        return top_y + len(lines) * line_height
 
     def _compute_intro_alpha(
         self,
@@ -939,26 +1002,11 @@ class FrameRenderer:
                 height,
             )
 
-        if current_title and intro_info_alpha == 0:
-            text_r, text_g, text_b = self.template.text_color
-            title_font_size_target = math.floor(self.base_font_size * 0.8)
-            margin = self.get_margin(draw, title_font_size_target)
-            title_font_size = self.fit_text(
-                draw, current_title, title_font_size_target, width - margin * 2
-            )
-            font = self._get_font(title_font_size)
-            draw.text(
-                (width // 2, 50),
-                current_title,
-                fill=(text_r, text_g, text_b),
-                font=font,
-                anchor="mt",
-            )
-
+        lyrics_top = None
         if current_song_lyrics:
             first_lyric_time = current_song_lyrics[0].global_time_seconds
             if current_time >= first_lyric_time:
-                self.render_lyrics(
+                lyrics_top = self.render_lyrics(
                     current_song_lyrics,
                     current_time,
                     draw,
@@ -966,6 +1014,28 @@ class FrameRenderer:
                     height,
                     tempo_bpm=state.tempo_bpm,
                 )
+
+        if current_title and intro_info_alpha == 0:
+            title_font_size_target = math.floor(self.base_font_size * _TITLE_FONT_SCALE)
+            margin = self.get_margin(draw, title_font_size_target)
+            title_limit = min(self._lyric_band_top(height), self._lyric_band_bottom(height))
+            fitted = self._fit_text_row(
+                draw,
+                current_title,
+                title_font_size_target,
+                width - margin * 2,
+                title_limit - _TITLE_Y - _TITLE_LYRIC_GAP,
+            )
+            if fitted is not None:
+                font, ink_height = fitted
+                if lyrics_top is None or _TITLE_Y + ink_height + _TITLE_LYRIC_GAP <= lyrics_top:
+                    draw.text(
+                        (width // 2, _TITLE_Y),
+                        current_title,
+                        fill=self.template.text_color,
+                        font=font,
+                        anchor="mt",
+                    )
 
         return img
 
@@ -982,23 +1052,6 @@ class FrameRenderer:
         if alpha <= 0:
             return 0
 
-        segment_start = segment.start_time_seconds
-        gap_duration = first_lyric_time - segment_start
-
-        if gap_duration < 7.0:
-            info_duration = gap_duration * 0.6
-            fade_duration = gap_duration * 0.4
-            title_only_duration = 0.0
-        else:
-            fade_duration = 4.0
-            title_only_duration = 3.0
-            info_duration = gap_duration - fade_duration - title_only_duration
-
-        time_into_gap = current_time - segment_start
-
-        if time_into_gap >= info_duration + fade_duration:
-            return 0
-
         info_lines: list[str] = []
 
         if segment.song_title:
@@ -1011,30 +1064,30 @@ class FrameRenderer:
             info_lines.append(f"作詞：{segment.song_lyricist}")
         info_lines.append("讚美之泉音樂事工")
 
-        if not info_lines:
-            return 0
-
-        line_height = self.base_font_size * 1.3
-        total_height = len(info_lines) * line_height
         band_bottom = self._lyric_band_bottom(height)
-        base_y = min(height / 2 - total_height / 2, band_bottom - total_height)
-        base_y = max(0.0, base_y)
+        line_height = min(
+            int(round(self.base_font_size * _LYRIC_LINE_SPACING)), band_bottom // len(info_lines)
+        )
+        total_height = len(info_lines) * line_height
+        base_y = min((height - total_height) // 2, band_bottom - total_height)
 
         intro_font_size = math.floor(self.base_font_size * 0.9)
         margin = self.get_margin(draw, intro_font_size)
         max_width = width - margin * 2
+        fill_color = self._composite_over_background(self.template.text_color, alpha)
 
         for i, line in enumerate(info_lines):
-            fitted_size = self.fit_text(draw, line, intro_font_size, max_width)
-            font = self._get_font(fitted_size)
-            fill_color = self._composite_over_background(self.template.text_color, alpha)
-            y_pos = base_y + i * line_height + line_height / 2
+            fitted = self._fit_text_row(draw, line, intro_font_size, max_width, line_height)
+            if fitted is None:
+                continue
+            font, ink_height = fitted
+            y_pos = base_y + i * line_height + (line_height - ink_height) // 2
             draw.text(
-                (width // 2, int(y_pos)),
+                (width // 2, y_pos),
                 line,
                 fill=fill_color,
                 font=font,
-                anchor="mm",
+                anchor="mt",
             )
 
         return alpha
@@ -1047,7 +1100,8 @@ class FrameRenderer:
         width: int,
         height: int,
         tempo_bpm: float | None = None,
-    ) -> None:
+    ) -> int | None:
+        """Draw the visible lyrics and return their top for Song title placement."""
         current_index = -1
         for i, line in enumerate(song_lyrics):
             if line.global_time_seconds <= current_time:
@@ -1055,140 +1109,54 @@ class FrameRenderer:
             else:
                 break
 
-        last_lyric_time = song_lyrics[-1].global_time_seconds
-        if current_index == -1 and current_time > last_lyric_time:
-            current_index = len(song_lyrics) - 1
-
         if current_index < 0:
-            return
+            return None
 
-        current_line = song_lyrics[current_index]
-        is_last_lyric = current_index == len(song_lyrics) - 1
-
-        if not has_lyric_content(current_line.text):
-            previous_index = self._find_previous_non_blank_index(song_lyrics, current_index)
-            previous_alpha = self._compute_blank_previous_fade_alpha(
+        next_index = self._find_next_non_blank_index(song_lyrics, current_index)
+        preview_text = song_lyrics[next_index].text if next_index >= 0 else None
+        sung_text = song_lyrics[current_index].text
+        if has_lyric_content(sung_text):
+            sung_alpha = self._compute_last_lyric_fade_alpha(
+                song_lyrics, current_time, current_index
+            )
+            if sung_alpha <= 0:
+                return None
+            preview_alpha = _BLANK_PREVIEW_ALPHA
+        else:
+            sung_alpha = self._compute_blank_previous_fade_alpha(
                 song_lyrics, current_time, current_index
             )
             preview_alpha = self._compute_blank_preview_alpha(
                 song_lyrics, current_time, current_index, tempo_bpm
             )
-            next_index = self._find_next_non_blank_index(song_lyrics, current_index)
-
-            preview_lines = (
-                self._wrapped_preview_lines(song_lyrics[next_index].text)
-                if next_index >= 0 and preview_alpha > 0
-                else ()
-            )
-            previous_lines: tuple[str, ...] = ()
-            lyric_size = self._lyric_font_size
-            if previous_index >= 0 and previous_alpha > 0:
-                lyric_size, previous_lines = self._fit_lyric_block(
-                    height, song_lyrics[previous_index].text
+            if sung_alpha <= 0:
+                if preview_text is None or preview_alpha <= 0:
+                    return None
+                preview = self._fit_standalone_preview(height, preview_text)
+                top = self._lyric_band_top(height)
+                self._render_lyric_lines(
+                    preview, preview_alpha, self.template.text_color, draw, width, top
                 )
+                return top
 
-            # The sung line is what matters; the next-line preview is the only
-            # expendable row, so drop it before shrinking the sung text.
-            gap = int(round(_LYRIC_PREVIEW_GAP_EM * lyric_size)) if preview_lines else 0
-            block_height = (
-                len(previous_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
-                + gap
-                + len(preview_lines) * self._preview_line_height()
+            previous_index = self._find_previous_non_blank_index(song_lyrics, current_index)
+            sung_text = song_lyrics[previous_index].text
+
+        # Use the same pair as the live sung line, even while the preview is transparent.
+        sung, preview = self._fit_lyric_block(height, sung_text, preview_text)
+        block_height = self._lyric_block_height(sung, preview)
+        top = min(self._lyric_band_top(height), self._lyric_band_bottom(height) - block_height)
+        self._render_lyric_lines(sung, sung_alpha, self.template.highlight_color, draw, width, top)
+        if preview:
+            self._render_lyric_lines(
+                preview,
+                preview_alpha,
+                self.template.text_color,
+                draw,
+                width,
+                top + self._preview_offset(sung),
             )
-            if preview_lines and not self._lyric_block_fits(height, block_height):
-                preview_lines = ()
-                gap = 0
-                block_height = len(previous_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
-            top_y = self._lyric_block_top(height, block_height)
-
-            next_top = top_y
-            if previous_lines:
-                next_top = self._render_lyric_lines(
-                    song_lyrics[previous_index].text,
-                    previous_alpha,
-                    self.template.highlight_color,
-                    draw,
-                    width,
-                    top_y,
-                    font_size=lyric_size,
-                )
-            if preview_lines:
-                self._render_next_lyric_preview(
-                    song_lyrics[next_index], preview_alpha, draw, width, next_top + gap
-                )
-            return
-
-        fade_alpha = self._compute_last_lyric_fade_alpha(song_lyrics, current_time, current_index)
-        is_last_lyric_faded = is_last_lyric and fade_alpha <= 0
-
-        if is_last_lyric_faded:
-            return
-
-        next_line = song_lyrics[current_index + 1] if current_index + 1 < len(song_lyrics) else None
-
-        next_alpha = 128
-        if is_last_lyric and fade_alpha < 255:
-            fade_progress = 1.0 - fade_alpha / 255.0
-            next_alpha = math.floor(128 * (1 - fade_progress))
-
-        preview_lines = (
-            self._wrapped_preview_lines(next_line.text)
-            if next_line is not None and next_alpha > 0 and has_lyric_content(next_line.text)
-            else ()
-        )
-        lyric_size, current_lines = self._fit_lyric_block(height, current_line.text)
-
-        # The sung line is what matters; the next-line preview is the only
-        # expendable row, so drop it before shrinking the sung text further.
-        gap = int(round(_LYRIC_PREVIEW_GAP_EM * lyric_size)) if preview_lines else 0
-        block_height = (
-            len(current_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
-            + gap
-            + len(preview_lines) * self._preview_line_height()
-        )
-        if preview_lines and not self._lyric_block_fits(height, block_height):
-            preview_lines = ()
-            gap = 0
-            block_height = len(current_lines) * int(round(lyric_size * _LYRIC_LINE_SPACING))
-        top_y = self._lyric_block_top(height, block_height)
-
-        next_top = self._render_lyric_lines(
-            current_line.text,
-            fade_alpha,
-            self.template.highlight_color,
-            draw,
-            width,
-            top_y,
-            font_size=lyric_size,
-        )
-        if preview_lines:
-            self._render_next_lyric_preview(next_line, next_alpha, draw, width, next_top + gap)
-
-    def _render_next_lyric_preview(
-        self,
-        next_line: GlobalLRCLine,
-        next_alpha: int,
-        draw: ImageDraw.ImageDraw,
-        width: int,
-        top_y: int,
-    ) -> None:
-        if next_alpha <= 0 or not has_lyric_content(next_line.text):
-            return
-
-        lines = self._wrapped_preview_lines(next_line.text)
-        if not lines:
-            return
-        font = self._get_font(self.base_font_size)
-        fill_color = self._composite_over_background(self.template.text_color, next_alpha)
-        line_height = self._preview_line_height()
-        for index, line in enumerate(lines):
-            draw.text(
-                (width // 2, top_y + index * line_height),
-                line,
-                fill=fill_color,
-                font=font,
-                anchor="mt",
-            )
+        return top
 
     def _title_card_layout(
         self,

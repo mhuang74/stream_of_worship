@@ -561,8 +561,7 @@ def _poll_standard(
 
     now = _now_epoch()
     deadline_epoch = float(attempt.get("deadline_epoch") or 0)
-    remote_id = attempt.get("remote_id")
-    if remote_id and now < deadline_epoch:
+    if now < deadline_epoch:
         status = _read_provider_status(job, attempt, lambda_context)
         if status in ("COMPLETED", "completed", "succeeded"):
             data = _final_lookup(r2, attempt, lambda_context)
@@ -586,8 +585,8 @@ def _poll_standard(
             raise OwnershipLost
         return
 
-    # Deadline reached, or no remote id: one final durability check, cancel,
-    # then advance at most one provider.
+    # The deadline applies even if the provider acknowledgement was lost.
+    # Cancel if possible, then check once more before advancing.
     _cancel_remote(attempt, lambda_context)
     data = _final_lookup(r2, attempt, lambda_context)
     if data is not None:
