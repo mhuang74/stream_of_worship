@@ -427,7 +427,11 @@ class VideoEngine:
                 if opening
                 else first.start_time_seconds + first.duration_seconds
             )
-            first_hold_frame = self.frame_renderer.render_held_lyric(first, opening)
+            first_hold_frame = (
+                self.frame_renderer.render_frame_bytes(lyrics, [first], opening.global_time_seconds)
+                if opening
+                else blank_frame
+            )
         if outro_start is not None and segments:
             last = segments[-1]
             closing = next(

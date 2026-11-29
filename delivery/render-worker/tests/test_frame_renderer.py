@@ -697,11 +697,11 @@ class TestRenderLyrics:
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (40.0, "World")])
 
-        with patch.object(renderer, "_render_next_lyric_preview") as mock_preview:
+        with patch.object(draw, "text", wraps=draw.text) as paint:
             renderer.render_lyrics(lyrics, 17.0, draw, 1920, 1080, tempo_bpm=120.0)
 
         blank = Image.new("RGB", (1920, 1080), bg)
-        mock_preview.assert_not_called()
+        paint.assert_not_called()
         assert list(img.getdata()) == list(blank.getdata())
 
     def test_blank_current_line_preview_inside_four_beat_window(self):
@@ -710,12 +710,15 @@ class TestRenderLyrics:
         draw = ImageDraw.Draw(img)
         lyrics = _make_lyrics([(0.0, "Hello"), (10.0, ""), (13.0, "World")])
 
-        with patch.object(renderer, "_render_next_lyric_preview") as mock_preview:
+        with patch.object(draw, "text", wraps=draw.text) as paint:
             renderer.render_lyrics(lyrics, 11.25, draw, 1920, 1080, tempo_bpm=120.0)
 
-        mock_preview.assert_called_once()
-        assert mock_preview.call_args.args[0].text == "World"
-        assert mock_preview.call_args.args[1] == 64
+        previous, preview = paint.call_args_list
+        assert previous.args[1] == "Hello"
+        assert preview.args[1] == "World"
+        assert preview.kwargs["fill"] == renderer._composite_over_background(
+            renderer.template.text_color, 64
+        )
 
     def test_blank_preview_fade_in_alpha(self):
         renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
@@ -796,30 +799,25 @@ class TestRenderLyrics:
             assert pixel[2] >= bg[2]
 
     @pytest.mark.parametrize(
-        ("text", "alpha"),
+        ("text", "time"),
         [
-            ("World", 0),
-            ("", 128),
-            ("   ", 128),
-            ("\u3000", 128),
-            (None, 128),
-            (123, 128),
+            ("World", 7.0),
+            ("", 9.0),
+            ("   ", 9.0),
+            ("\u3000", 9.0),
+            (None, 9.0),
+            (123, 9.0),
         ],
     )
-    def test_next_lyric_preview_guard_skips_non_renderable_text(self, text, alpha):
+    def test_next_lyric_preview_guard_skips_non_renderable_text(self, text, time):
         renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
         img = Image.new("RGB", (1920, 1080), VIDEO_TEMPLATES["midnight"].background_color)
         draw = ImageDraw.Draw(img)
         draw_text = MagicMock()
         draw.text = draw_text
-        line = GlobalLRCLine(
-            text=text,
-            local_time_seconds=10.0,
-            global_time_seconds=10.0,
-            item_id="seg1",
-        )
+        lyrics = _make_lyrics([(0.0, ""), (10.0, text)])
 
-        renderer._render_next_lyric_preview(line, alpha, draw, 1920, 300)
+        renderer.render_lyrics(lyrics, time, draw, 1920, 1080, tempo_bpm=120.0)
 
         draw_text.assert_not_called()
 
