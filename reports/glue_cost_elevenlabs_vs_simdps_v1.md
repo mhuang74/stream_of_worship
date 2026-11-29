@@ -21,7 +21,7 @@ outside it by operator decision.
 |ElevenLabs credit counts|Modeled from `delivery/webapp/src/lib/glue/quote.ts` and re-derived below; two independent calibrations match measured bills|
 |Modal GPU seconds|Measured 2026-11-29 on the deployed POC app (`sow-simdps-poc`), 2 real takes|
 |RunPod GPU seconds|Secondary source: recorded on-endpoint measurement, 2026-11-25, endpoint `ry7hkdvvq7cvj7` (see §7). The 2026-11-29 metered RunPod attempt returned no timings|
-|Effective takes and Provider Attempt history|Read from production `glue_jobs` / `glue_takes`, no spend|
+|Effective takes and Provider Attempt history|Read from production `glue_jobs` / `glue_takes` / `glue_excerpts`, no spend|
 
 ## 2. Geometry and ElevenLabs cost
 
@@ -139,22 +139,44 @@ epoch deltas from `provider_context_json` (`submitted_epoch`, `finished_epoch`,
 |`418c1075`|Intro|ready|638.1|RunPod `timeout` 300.1 · Modal `timeout` 300.1 · ElevenLabs 6.2|ElevenLabs `7b954f20` (7.43 s)|
 |`cd5377ba`|Outro|ready|351.6|RunPod `remote-failed` 19.1 · Modal `timeout` 300.2 · ElevenLabs 4.9|ElevenLabs `a05530eb` (6.877 s)|
 
-The four effective takes are all ElevenLabs and cost exactly the ideal **1,506 credits =
-$0.2738**. The GPU side of the same history:
+The history paid for **six ElevenLabs generations**, not four: every one is a ready take, and two —
+`d3bf130e` (3.62 s at 4 beats) and `215700b1` (7.24 s at 8 beats) — were superseded. The excerpt
+uploads are recorded too: six 12 s sides at 180 credits each in `glue_excerpts`. Two pairs were paid
+by jobs `d7f2bdb5` and `edbe5c10`, which uploaded their excerpts and then failed at
+`GLUE_PROVIDER_PLAN`; the other two were paid by the Intro and Outro jobs whose takes they served.
+Every remaining job reused a cached side. Credits are therefore read off production rows, not the
+ideal table: `180 × uploaded_sides_paid_by_job + round(15 × generated_seconds)`.
+
+|Glue Job|Target|Outcome|Upload credits|Generation credits|Credits|USD @ Creator|
+|---|---|---|---|---|---|---|
+|`d7f2bdb5`|Junction|failed at `GLUE_PROVIDER_PLAN`; uploaded excerpt A of song 1 and B of song 2|360|0|360|`360 × 0.0001818182 = $0.0655`|
+|`1c0f1362`|Junction|ready `d3bf130e` 3.62 s; cache warm|0|54|54|`54 × 0.0001818182 = $0.0098`|
+|`a9d5f573`|Junction|ready `215700b1` 7.24 s; cache warm|0|109|109|`109 × 0.0001818182 = $0.0198`|
+|`edbe5c10`|Junction|ready `85d91979` on RunPod; its ElevenLabs attempt uploaded excerpt A of song 2 and B of song 3, then failed at compose|360|0|360|`360 × 0.0001818182 = $0.0655`|
+|`3dd17d33`|Junction|ready `e589e357` 6.877 s; cache warm|0|103|103|`103 × 0.0001818182 = $0.0187`|
+|`ae2bbc1c`|Junction|failed at `GLUE_PROVIDER_PLAN`; cache warm, no upload|0|0|0|`$0`|
+|`29f2a631`|Junction|ready `e189a7a5` 7.24 s; cache warm|0|109|109|`109 × 0.0001818182 = $0.0198`|
+|`418c1075`|Intro|ready `7b954f20` 7.43 s; uploaded excerpt B of song 1|180|111|291|`291 × 0.0001818182 = $0.0529`|
+|`cd5377ba`|Outro|ready `a05530eb` 6.877 s; uploaded excerpt A of song 3|180|103|283|`283 × 0.0001818182 = $0.0515`|
+|**Total**|||||**1,669**|`1669 × 0.0001818182 = $0.3035`|
+
+This is the ideal 1,506 credits plus 163 credits for the two superseded generations; the superseded
+uploads were reused, so they cost nothing extra. The GPU side of the same nine jobs:
 
 |Provider|Window-derived GPU s|USD|
 |---|---|---|
 |RunPod|203.8 + 300.1 + 19.1 = 523.1|`523.1 × 0.000208333 = $0.1090`|
 |Modal|0.8 + 300.1 + 300.2 = 601.1|`601.1 × 0.000222 = $0.1334`|
 
-Observed total for 4 ready takes ≈ `$0.2738 + $0.2424 = $0.5162`, i.e. **$0.129 per ready take —
-1.89× the ideal $0.0685**. The premium is almost entirely the two 300 s timeout windows and the
-204 s RunPod window that the ideal cold model bills at 41.7 s (12.6× the modeled per-job GPU
-seconds). These are labeled window-derived upper bounds: the RunPod endpoint's per-job duration is
-not readable from this host (RunPod `/status` returns 404 for those ids), the Render Worker Lambda's
-CloudWatch logs are not readable by `sow-render-worker-deployment-ci` (`logs:FilterLogEvents`
-denied), and the ElevenLabs key lacks `user_read`, so credits spent on the two
-`GLUE_PROVIDER_PLAN` attempts are unknown and excluded.
+Both providers now cover the identical nine-job history: `$0.3035 + $0.2424 = $0.5459`, i.e.
+**$0.1365 per selected take — 1.99× the ideal $0.0685**. The gap is dominated by the three 300 s
+timeout windows and the 204 s RunPod window, which are job-window upper bounds, not measured GPU
+seconds: the RunPod endpoint's per-job duration is not readable from this host (RunPod `/status`
+returns 404 for those ids) and the Render Worker Lambda's CloudWatch logs are not readable by
+`sow-render-worker-deployment-ci` (`logs:FilterLogEvents` denied). ElevenLabs credits are
+reconstructed from recorded rows because the key lacks `user_read`; the only unobservable term is a
+charge for the three compose requests rejected by `GLUE_PROVIDER_PLAN`, none of which produced a
+take.
 
 ## 6. 500 Glue Jobs per month
 
