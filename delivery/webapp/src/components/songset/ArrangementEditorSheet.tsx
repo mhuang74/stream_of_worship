@@ -2525,6 +2525,21 @@ export function ArrangementEditorSheet({
                     {t("arrangement.note.reorderHint")}
                   </p>
 
+                  {glueSlots?.error && (
+                    <div role="alert" className="mb-2 flex items-center justify-between gap-2 text-xs text-destructive">
+                      {t("glue.slots.loadFailed")}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={glueSlots.refreshing}
+                        onClick={() => void glueSlots.refresh()}
+                      >
+                        {t("glue.slots.refresh")}
+                      </Button>
+                    </div>
+                  )}
+
                   {introTarget && <div className="mb-2">{renderBoundary("intro", introTarget)}</div>}
 
                   {/* Draft sequence: one bounded block per component. */}
