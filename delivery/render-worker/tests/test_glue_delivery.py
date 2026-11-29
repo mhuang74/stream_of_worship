@@ -183,6 +183,57 @@ def test_poll_reads_r2_result_before_provider_status(monkeypatch):
     assert promoted == ["promoted"]
 
 
+@pytest.mark.parametrize("provider", ["modal", "runpod"])
+def test_poll_waits_for_result_after_submission_acknowledgement_is_lost(monkeypatch, provider):
+    route = _route([_attempt(provider=provider, remote_id=None, deadline_epoch=300)])
+    job = _job(phase="composing", provider_contacted=True, provider_context_json=route)
+    now = 100
+    result = None
+    scheduled = []
+    promoted = []
+
+    monkeypatch.setattr(delivery, "_now_epoch", lambda: now)
+    monkeypatch.setattr(delivery, "_r2", lambda: object())
+    monkeypatch.setattr(delivery.gpu, "lookup_result", lambda *a, **k: result)
+    monkeypatch.setattr(delivery, "_save_idle", lambda *a, **k: scheduled.append(now) or True)
+    monkeypatch.setattr(
+        delivery, "_promote_and_stage",
+        lambda conn, job, route, attempt, data, *args: promoted.append(data),
+    )
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("An unacknowledged submission may still finish before its deadline")
+
+    monkeypatch.setattr(delivery, "_attempt_failed", unexpected_fallback)
+
+    delivery.poll(object(), job, _log())
+    now = 160
+    delivery.poll(object(), job, _log())
+    now = 220
+    result = b"verified"
+    delivery.poll(object(), job, _log())
+
+    assert scheduled == [100, 160]
+    assert promoted == [b"verified"]
+
+
+def test_poll_times_out_unacknowledged_submission_at_deadline(monkeypatch):
+    attempt = _attempt(remote_id=None, deadline_epoch=300)
+    job = _job(phase="composing", provider_contacted=True, provider_context_json=_route([attempt]))
+    failures = []
+    lookups = []
+
+    monkeypatch.setattr(delivery, "_now_epoch", lambda: 300)
+    monkeypatch.setattr(delivery, "_r2", lambda: object())
+    monkeypatch.setattr(delivery.gpu, "lookup_result", lambda *a, **k: lookups.append(True))
+    monkeypatch.setattr(delivery, "_attempt_failed", lambda *args: failures.append(args[-1]))
+
+    delivery.poll(object(), job, _log())
+
+    assert len(lookups) == 2
+    assert failures == ["timeout"]
+
+
 def test_fallback_order_is_modal_then_runpod_and_never_elevenlabs(monkeypatch):
     modal = _attempt(status="failed", failure="timeout")
     route = _route([modal])
