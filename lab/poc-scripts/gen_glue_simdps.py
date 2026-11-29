@@ -52,6 +52,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--context-seconds", type=float, default=12.0)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--provider", choices=("modal", "runpod"), default="modal")
+    parser.add_argument(
+        "--allow-production-bucket", action="store_true",
+        help="stage RunPod inputs under the catalog bucket's glue-simdps-tmp/poc/ prefix",
+    )
     parser.add_argument("--production-duration", action="store_true",
                         help="use the 3 s floor and millisecond rounding from production")
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
@@ -63,6 +67,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     args.beats = list(dict.fromkeys(args.beats))
+    if args.allow_production_bucket and args.provider != "runpod":
+        parser.error("--allow-production-bucket requires --provider runpod")
     if min(args.beats) < 1 or min(args.steps, args.takes) < 1:
         parser.error("--beats, --steps and --takes must be positive")
     if not math.isfinite(args.context_seconds) or args.context_seconds * glue.SR < 1:
@@ -272,7 +278,8 @@ def take_names(args: argparse.Namespace):
             yield beats, number, f"beats-{beats}{suffix}"
 
 
-def runpod_inpaint(montage_path, guide, start, end, seed, beats, bpm, search_source):
+def runpod_inpaint(montage_path, guide, start, end, seed, beats, bpm, search_source,
+                   *, allow_production_bucket: bool = False):
     script = Path(__file__).resolve().with_name("runpod_glue_fixture.py")
     with TemporaryDirectory() as tmp:
         guide_path = Path(tmp) / "guide.flac"
@@ -284,18 +291,23 @@ def runpod_inpaint(montage_path, guide, start, end, seed, beats, bpm, search_sou
             str(seed), str(beats), str(bpm), search_source,
         ]
         env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+        env.pop("SIMDPS_POC_ALLOW_CATALOG", None)
+        if allow_production_bucket:
+            env["SIMDPS_POC_ALLOW_CATALOG"] = "1"
         try:
             process = subprocess.run(command, env=env, capture_output=True, text=True, timeout=480)
         except subprocess.TimeoutExpired:
-            raise RuntimeError("RunPod fixture timed out. Check the test endpoint and scratch R2.") from None
+            raise RuntimeError(
+                "RunPod fixture timed out. Check the endpoint and staging R2."
+            ) from None
         except OSError:
             raise RuntimeError("Could not start the RunPod fixture with uv.") from None
         if process.returncode:
             errors = {
-                20: "RunPod fixture configuration is invalid. Check the endpoint and scratch R2.",
-                21: "Could not stage RunPod inputs. Check write access to the scratch R2 bucket.",
+                20: "RunPod fixture configuration is invalid. Check the endpoint and staging R2.",
+                21: "Could not stage RunPod inputs. Check write access to the staging R2 bucket.",
                 22: "RunPod rejected the request. Check the endpoint ID, API key, and worker setup.",
-                23: "RunPod finished without verified audio. Check the worker logs and scratch R2.",
+                23: "RunPod finished without verified audio. Check the worker logs and staging R2.",
                 24: "RunPod audio failed verification. Check the worker image and R2 result.",
                 25: "RunPod production staging failed. Check the fill and reference audio.",
             }
@@ -447,6 +459,7 @@ def process_junction(
             if runpod:
                 data, meta, production_staged = runpod_inpaint(
                     run_dir / path, source, start, end, take["seed"], beats, bpm, search_source,
+                    allow_production_bucket=args.allow_production_bucket,
                 )
             else:
                 montage = (run_dir / path).read_bytes()
@@ -518,8 +531,12 @@ def build_full_set(
         full_set["takes"].append(entry)
 
 
-def load_configuration(provider: str) -> None:
-    keys = ENV_KEYS + RUNPOD_ENV_KEYS if provider == "runpod" else ENV_KEYS
+def load_configuration(provider: str, allow_production_bucket: bool = False) -> None:
+    if provider == "runpod":
+        # Catalog staging reuses SOW_R2_BUCKET, so the scratch bucket is not required.
+        keys = ENV_KEYS + (RUNPOD_ENV_KEYS[:2] if allow_production_bucket else RUNPOD_ENV_KEYS)
+    else:
+        keys = ENV_KEYS
     glue.load_env_file(keys=keys)
     glue.require_env(keys)
     if provider == "runpod":
@@ -527,6 +544,8 @@ def load_configuration(provider: str) -> None:
             raise SystemExit("RUNPOD_ENDPOINT_ID must be a RunPod endpoint ID.")
         if not os.environ["RUNPOD_API_KEY"].strip():
             raise SystemExit("RUNPOD_API_KEY must be set to the test endpoint API key.")
+        if allow_production_bucket:
+            return
         scratch = os.environ["SIMDPS_POC_R2_BUCKET"]
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", scratch):
             raise SystemExit("SIMDPS_POC_R2_BUCKET must be a valid R2 bucket name.")
@@ -535,7 +554,7 @@ def load_configuration(provider: str) -> None:
 
 
 def execute_run(args: argparse.Namespace) -> int:
-    load_configuration(args.provider)
+    load_configuration(args.provider, args.allow_production_bucket)
 
     import psycopg
     from botocore.exceptions import BotoCoreError, ClientError

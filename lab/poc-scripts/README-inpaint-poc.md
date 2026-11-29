@@ -357,7 +357,11 @@ Both backends produce an exact-length 44.1 kHz stereo float WAV. The pinned SimD
 
 Set `SOW_DATABASE_URL`, `SOW_R2_BUCKET`, `SOW_R2_ENDPOINT_URL`, `SOW_R2_ACCESS_KEY_ID` and `SOW_R2_SECRET_ACCESS_KEY` in the shell or `/opt/sow/.env`. The shell takes precedence. Modal also needs an authenticated profile or Modal token and the deployed `sow-simdps-poc` app.
 
-For RunPod, set `RUNPOD_ENDPOINT_ID`, `RUNPOD_API_KEY` and `SIMDPS_POC_R2_BUCKET` in the same environment or file. Use the isolated L4 test endpoint with the pinned SimDPS worker image. Its `SIMDPS_R2_HOST` and `SIMDPS_R2_BUCKET` must point to the scratch R2 host and bucket. The scratch bucket must differ from the catalog bucket and allow the configured credentials to stage inputs and read verified results. The fixture writes under `glue-simdps-tmp/poc/`, covered by the scratch bucket's one-day lifecycle rule. [RunPod endpoint and scratch setup](../../docs/glue-operator-runbook.md#runpod-staging-and-rollout)
+For RunPod, set `RUNPOD_ENDPOINT_ID` and `RUNPOD_API_KEY` in the same environment or file, plus `SIMDPS_POC_R2_BUCKET` unless you stage under the catalog bucket. Use the endpoint running the pinned SimDPS worker image. [RunPod endpoint and scratch setup](../../docs/glue-operator-runbook.md#runpod-staging-and-rollout)
+
+The default **scratch** mode needs `SIMDPS_POC_R2_BUCKET` set to a bucket distinct from the catalog bucket, and the endpoint's `SIMDPS_R2_HOST` and `SIMDPS_R2_BUCKET` must point at that scratch bucket. The scratch bucket must allow the configured credentials to stage inputs and read verified results. The fixture writes under `glue-simdps-tmp/poc/`, covered by the scratch bucket's one-day lifecycle rule.
+
+`--allow-production-bucket` instead stages under the catalog bucket's `glue-simdps-tmp/poc/<uuid>/` prefix and does not require `SIMDPS_POC_R2_BUCKET`. Production stages under `glue-simdps-tmp/<numeric-user-id>/<job-uuid>/`, so the literal `poc` segment is disjoint. The endpoint's `SIMDPS_R2_BUCKET` must equal `SOW_R2_BUCKET`; the fixture fails before any upload when the RunPod management API reports a different bucket, and only warns when that API denies the lookup. Every input PUT and the result PUT use `If-None-Match: *`, so a POC upload never overwrites an existing object. Cleanup lists and deletes only the run's exact `glue-simdps-tmp/poc/<uuid>/` prefix and prints the prefix when a deletion fails; the one-day lifecycle on `glue-simdps-tmp/` is the backstop. The CLI only reads Postgres, so no `glue_jobs`, `glue_takes`, or songset rows are created.
 
 ```bash
 uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
@@ -374,7 +378,7 @@ uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
 uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
   python lab/poc-scripts/gen_glue_simdps.py --provider runpod --production-duration \
     --songset hbWfCccGxN_JLQGBEqmdu --junctions 1 --beats 4 --takes 1 --seed-base 0 \
-    --steps 100 --run-name runpod-l4-production
+    --steps 100 --run-name runpod-l4-production --allow-production-bucket
 ```
 
 | Flag | Default |
@@ -387,6 +391,7 @@ uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
 | `--context-seconds` | `12` seconds per side, capped at the duration of each arrangement |
 | `--steps` | `100` sampler steps |
 | `--provider` | `modal`. RunPod uses 100 steps, up to 12 seconds of context per side, and nonnegative signed 64-bit seeds. |
+| `--allow-production-bucket` | Off. RunPod only. Stages inputs in the catalog bucket under `glue-simdps-tmp/poc/<uuid>/` instead of requiring a distinct `SIMDPS_POC_R2_BUCKET`. |
 | `--production-duration` | Off. Uses a minimum gap of 3 seconds and production millisecond rounding when enabled. |
 | `--out-root` | `lab/poc-scripts/output/simdps-glue` |
 | `--run-name` | `run1` |
