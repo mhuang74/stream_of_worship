@@ -644,13 +644,13 @@ class TestGlueRenderJourney:
         title_card.assert_not_called()
         bbox = _ink_bbox(frame)
         assert bbox is not None, "the incoming title must be drawn"
-        assert bbox[3] < int(frame.height * 0.33), "no lyric ink in the lyric band"
+        assert bbox[3] < renderer._lyric_band_top(frame.height), "no lyric ink in the lyric band"
 
         # B's first lyric appears exactly at its shifted global time.
         before = renderer.render_frame(lyrics, segments, 15.5 - 0.001)
         at = renderer.render_frame(lyrics, segments, 15.5)
-        assert _ink_bbox(before)[3] < int(before.height * 0.33)
-        assert _ink_bbox(at)[3] >= int(at.height * 0.33)
+        assert _ink_bbox(before)[3] < renderer._lyric_band_top(before.height)
+        assert _ink_bbox(at)[3] >= renderer._lyric_band_top(at.height)
         frame.close()
         before.close()
         at.close()
