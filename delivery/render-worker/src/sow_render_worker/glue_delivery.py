@@ -138,7 +138,7 @@ def _next_attempt(
     attempt["remote_id"] = None
     attempt["submitted_epoch"] = _now_epoch()
     attempt["deadline_epoch"] = _now_epoch() + PROVIDER_SECONDS
-    attempt["result_key"] = f"{_prefix(job)}/{attempt['submission_id']}/seam.pcm"
+    attempt["result_key"] = gpu.result_object_key(_prefix(job), attempt["submission_id"])
     attempt["modal_environment"] = environment
     attempt["policy"] = {}
     attempt.pop("failure", None)
@@ -177,7 +177,6 @@ def _payload_for(r2: Any, job: Any, attempt: dict[str, Any]) -> dict[str, Any]:
     payload = gpu.sign_request(
         r2, _prefix(job), attempt, request, window_seconds=PROVIDER_SECONDS
     )
-    attempt["result_key"] = attempt.get("result_key") or payload["input"].get("result_key")
     attempt["policy"] = payload["policy"] if attempt["provider"] == "runpod" else {}
     return payload
 
@@ -564,37 +563,38 @@ def _poll_standard(
     if now < deadline_epoch:
         status = _read_provider_status(job, attempt, lambda_context)
         if status in ("COMPLETED", "completed", "succeeded"):
-            data = _final_lookup(r2, attempt, lambda_context)
-            if data is not None:
-                _promote_and_stage(
-                    conn, job, route, attempt, data, r2, lambda_context,
-                    asset_fetcher, log,
-                )
-                return
-            _attempt_failed(conn, job, route, r2, attempt, lambda_context, log,
-                            "missing-result")
-            return
-        if status is not None and status in {
+            failure = "missing-result"
+        elif status in {
             "FAILED", "CANCELLED", "CANCELED", "TIMED_OUT", "TIMEOUT",
             "failed", "cancelled", "canceled", "timed_out", "timeout",
         }:
             _attempt_failed(conn, job, route, r2, attempt, lambda_context, log,
                             f"remote-{str(status).lower()}")
             return
+        else:
+            if not _save_idle(conn, job, route, log):
+                raise OwnershipLost
+            return
+    else:
+        # The deadline applies even if the provider acknowledgement was lost.
+        failure = "timeout"
+        _cancel_remote(attempt, lambda_context)
+
+    try:
+        data = gpu.lookup_result(r2, attempt, _deadline(lambda_context, IO_SECONDS))
+    except gpu.InvalidResult:
+        data = None
+    except Exception:
         if not _save_idle(conn, job, route, log):
             raise OwnershipLost
         return
 
-    # The deadline applies even if the provider acknowledgement was lost.
-    # Cancel if possible, then check once more before advancing.
-    _cancel_remote(attempt, lambda_context)
-    data = _final_lookup(r2, attempt, lambda_context)
     if data is not None:
         _promote_and_stage(
             conn, job, route, attempt, data, r2, lambda_context, asset_fetcher, log
         )
         return
-    _attempt_failed(conn, job, route, r2, attempt, lambda_context, log, "timeout")
+    _attempt_failed(conn, job, route, r2, attempt, lambda_context, log, failure)
 
 
 def _read_provider_status(
@@ -618,15 +618,6 @@ def _read_provider_status(
     try:
         status, _output = gpu.read_status(api, remote_id, deadline)
         return status
-    except Exception:
-        return None
-
-
-def _final_lookup(r2: Any, attempt: dict[str, Any], lambda_context: Any) -> Optional[bytes]:
-    try:
-        return gpu.lookup_result(r2, attempt, _deadline(lambda_context, IO_SECONDS))
-    except gpu.InvalidResult:
-        return None
     except Exception:
         return None
 

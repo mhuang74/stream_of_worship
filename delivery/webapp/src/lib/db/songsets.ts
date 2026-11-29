@@ -1244,9 +1244,7 @@ export async function getRenderPageData(
     const glueByItemId = new Map(
       glueJunctions.map((junction) => [junction.fromItemId, junction] as const)
     );
-    const gluePreflight = renderTransitions.some(
-      (junction) => junction.inUseTakeId && junction.toItemId !== null
-    )
+    const gluePreflight = renderTransitions.some(glueSelectionNeedsAttention)
       ? buildGlueRenderPreflight({
           junctions: renderTransitions,
           items: visibleItems.map((item) => ({
@@ -2378,6 +2376,12 @@ function glueRenderReasonCode(junction: ResolvedGlueJunction): string {
   return "GLUE_NOT_READY";
 }
 
+function glueSelectionNeedsAttention(junction: ResolvedGlueJunction): boolean {
+  return Boolean(junction.inUseTakeId) &&
+    junction.toItemId !== null &&
+    junction.selectedTake === null;
+}
+
 function gluePreflightEntry(
   junction: ResolvedGlueJunction,
   identities: ReadonlyMap<string, GlueRenderItemIdentity>
@@ -2410,12 +2414,7 @@ export function buildGlueRenderPreflight(args: {
       .map((item, index) => [item.id, index] as const)
   );
   const glues = args.junctions
-    .filter(
-      (junction) =>
-        Boolean(junction.inUseTakeId) &&
-        junction.toItemId !== null &&
-        junction.selectedTake === null
-    )
+    .filter(glueSelectionNeedsAttention)
     .sort(
       (a, b) =>
         (order.get(a.fromItemId) ?? Number.MAX_SAFE_INTEGER) -
@@ -3007,7 +3006,7 @@ export async function getSongsetRenderMetrics(
     ? await loadSongsetBoundaries(songsetId, userId, songset.boundarySettings)
     : [];
   const renderTransitions = [...glueJunctions, ...boundaries.filter((boundary) => boundary.eligible)];
-  if (renderTransitions.some((junction) => junction.inUseTakeId && junction.toItemId !== null)) {
+  if (renderTransitions.some(glueSelectionNeedsAttention)) {
     requireGlueRenderReady(
       songsetId,
       userId,

@@ -188,17 +188,9 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
   });
 
   it("includes staged AI-transition seconds in the render duration when ready", async () => {
-    vi.mocked(db.select)
-      .mockReturnValueOnce(
-        selectChain([arrangementRow("item-a"), arrangementRow("item-b")]) as any
-      )
-      .mockReturnValueOnce(
-        selectChain([
-          identityRow("item-a", 0, "Song A"),
-          identityRow("item-b", 1, "Song B"),
-        ]) as any
-      )
-      .mockReturnValueOnce(selectChain([]) as any);
+    vi.mocked(db.select).mockReturnValueOnce(
+      selectChain([arrangementRow("item-a"), arrangementRow("item-b")]) as any
+    );
 
     vi.mocked(loadResolvedGlueJunctions).mockResolvedValue([
       junction({
