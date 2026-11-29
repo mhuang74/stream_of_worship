@@ -274,6 +274,7 @@ def generate_standard(
         bounded_assets = asset_fetcher or gpu.PreparationAssets(r2, work_dir, lambda_context)
         local_options = {
             "local_only": True,
+            "include_rejected_audio": True,
             "preparation_time": lambda: gpu.preparation_time(lambda_context),
         }
         excerpts: list[Any] = []
@@ -285,8 +286,6 @@ def generate_standard(
                 conn, job, inputs, side=side, asset_fetcher=bounded_assets,
                 work_dir=work_dir, log=log, **local_options,
             )
-            if excerpt.rejection_code:
-                raise spine.GlueJobError(excerpt.rejection_code, "none", "Recording was rejected")
             excerpts.append(excerpt)
             spine._heartbeat(conn, job, log, stage=f"local-excerpt-{side.lower()}")
 
