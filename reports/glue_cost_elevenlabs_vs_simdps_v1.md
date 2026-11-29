@@ -30,7 +30,7 @@ both Junction-bearing items; `boundary_settings` Intro `beats = 8` and Outro `be
 enabled with a selected take. Paid fill length comes only from `generation_duration_ms(beats,
 to_tempo_bpm, boundary)` (`delivery/render-worker/src/sow_render_worker/glue_descriptor.py:164-176`,
 half-up milliseconds, 3 s floor on Junctions). Uploaded context is `min(12, arranged)` per side,
-with Intro sending only side B and Outro only side A (`quote.ts:286-305`). Credits are
+with Intro sending only side B and Outro only side A (`quote.ts:299-305`). Credits are
 `180 × uploaded_sides + round(15 × fill_seconds)` (`quote.ts:140-144,286-340`).
 
 |Transition|Beats @ BPM|`generation_duration_ms`|Fill s|Upload sides × s|Credits|USD @ Creator|
@@ -72,7 +72,12 @@ Measured takes:
 |---|---|---|---|---|---|---|---|
 |Modal|`j1-beats-8` (7.240 s fill)|NVIDIA L4|8.824|30.792|31.180|86.040|`lab/poc-scripts/output/simdps-glue/cost-2026-11-29-modal/index.json`|
 |Modal|`j2-beats-8` (6.877 s fill)|NVIDIA L4|8.824|25.201|25.438|38.944|same run (same container, warm)|
-|RunPod|production-duration take (3 s floor), endpoint `ry7hkdvvq7cvj7`|NVIDIA L4|9.055|18.694|22.607|50.380|`lab/poc-scripts/README-inpaint-poc.md:415` (secondary source, 2026-11-25)|
+|RunPod|production-duration take (3 s floor), endpoint `ry7hkdvvq7cvj7`|NVIDIA L4|9.055|18.694|22.607|50.380|`lab/poc-scripts/README-inpaint-poc.md:415` — secondary source, 2026-11-25, image `sha256:23fbb0f5…` (pre-`f56d7206`)|
+
+The Modal pair is one cold start plus one warm take on the same container, so the warm take's
+38.944 s wall is the measured burst per take and the 47.1 s gap to j1's 86.040 s wall is the
+container start. `model_load_seconds` is a per-container constant in both handlers, so the warm take
+still reports the original 8.824 s; it is counted once per job, never again per warm take.
 
 `processing_seconds` **contains** `sampling_seconds`: both handlers start the clock before decode and
 take `processing = monotonic() - started` around the sampling block
@@ -100,17 +105,21 @@ figure and the tails are billing models, not invoices. RunPod's 16 GB class sens
 
 Four Glue Takes for one Songset:
 
-|Provider / mode|4-take burst USD|Per-take USD|Ratio vs ElevenLabs uncached|
+Ratio column is one direction throughout: ElevenLabs-uncached USD ÷ this row's USD, so **higher
+means cheaper**.
+
+|Provider / mode|4-take burst USD|Per-take USD|ElevenLabs uncached ÷ this row|
 |---|---|---|---|
 |ElevenLabs, uncached|`1506 × 0.0001818182 = $0.2738`|$0.0685|1.00×|
-|ElevenLabs, cached excerpts|`426 × 0.0001818182 = $0.0775`|$0.0194|0.28×|
-|SimDPS on RunPod|`109.483 × 0.000208333 = $0.0228`|$0.0057|0.083× (12.0× cheaper)|
-|SimDPS on Modal|`182.060 × 0.000222 = $0.0404`|$0.0101|0.148× (6.8× cheaper)|
+|ElevenLabs, cached excerpts|`426 × 0.0001818182 = $0.0775`|$0.0194|`0.273818 / 0.077455 = 3.54×`|
+|SimDPS on RunPod|`109.483 × 0.000208333 = $0.0228`|$0.0057|`0.273818 / 0.022809 = 12.00×`|
+|SimDPS on Modal|`182.060 × 0.000222 = $0.0404`|$0.0101|`0.273818 / 0.040417 = 6.77×`|
 
-Independent Glue Jobs (each pays its own cold start): RunPod `$0.0347` per four jobs, Modal
-`$0.0863`. Modal's independent shape is roughly ElevenLabs-with-cache parity and about a third of
-ElevenLabs uncached. The GPU advantage is largest when a Songset's four Glue Jobs run back to back
-on one warm worker.
+Independent Glue Jobs (each pays its own cold start): RunPod `$0.0347` per four jobs
+(`0.273818 / 0.034718 = 7.89×` cheaper than ElevenLabs uncached), Modal `$0.0863`
+(`0.273818 / 0.086254 = 3.17×`). Modal's independent shape is close to ElevenLabs-with-cache parity
+(`0.0775`) and about a third of ElevenLabs uncached. The GPU advantage is largest when a Songset's
+four Glue Jobs run back to back on one warm worker.
 
 ## 5. Observed production falls-through
 
@@ -149,10 +158,12 @@ denied), and the ElevenLabs key lacks `user_read`, so credits spent on the two
 
 ## 6. 500 Glue Jobs per month
 
-Per-Glue-Job figures are the 4-take values divided by 4. GPU-only modes assume every Glue Job is
-served by that provider with `min_workers = 0`, so each pays a cold start; the cascade mode is
-RunPod first with the listed fraction of Glue Jobs falling through to ElevenLabs after a GPU
-failure.
+Per-Glue-Job figures are this Songset's four-job mix divided by 4 — the mean of 291 / 469 / 463 /
+283 credits = 376.5 credits. Intro and Outro are single-side and cheaper; a Junction-only workload
+averages 466 credits (469 and 463) per Glue Job, i.e. `466 × 500 × 0.0001818182 = $42.36` a month
+uncached, not $34.23. GPU-only modes assume every Glue Job is served by that provider with
+`min_workers = 0`, so each pays a cold start; the cascade mode is RunPod first with the listed
+fraction of Glue Jobs falling through to ElevenLabs after a GPU failure.
 
 |Mode|Monthly credits|Monthly USD|
 |---|---|---|
@@ -189,7 +200,7 @@ Formulas, applied verbatim:
 ElevenLabs  credits = 180 × uploaded_sides + round(15 × fill_seconds)   # quote.ts:140-144,286-340
             usd     = credits × 0.0001818182                             # Creator, $22/121k
 
-RunPod      cold_job_s = model_load + processing + 10        # 10 s idleTimeout (endpoint config)
+RunPod      cold_job_s = model_load + processing + 10        # claimed 10 s idleTimeout; unconfirmed (§7)
             burst4_s   = model_load + 4 × processing + 10    # one warm worker serves 4 takes
             usd        = s × 0.000208333                     # $0.75/hr, 24 GB class
 
@@ -210,14 +221,27 @@ Limits:
   `delivery/simdps-worker/modal_app.py` sets no `scaledown_window`, so the default applies; the POC
   app's 120 s is POC-only and is not used.
 - The RunPod row is a secondary source (2026-11-25, same endpoint and L4, production-duration
-  toggle, image digest `sha256:23fbb0f5…`). The 2026-11-29 metered attempt produced no timings: both
-  runs (`cost-2026-11-29-runpod`, `cost-2026-11-29-runpod-b`) failed all takes with "RunPod finished
-  without verified audio" and "Could not stage RunPod inputs". The scratch bucket `sow-simdps` is
-  readable and writable from this host (head/put/get/delete probe passed), and production Glue Jobs
-  on the same endpoint succeeded when staging into the catalog bucket (`edbe5c10` winner `runpod`),
-  so the failure is on the endpoint's staged-object contract, not host R2 credentials. The endpoint
-  also would not scale to zero: `/health` reported `ready = 2` across 90 s of quiet, so the
-  metered run could not have paid a cold start anyway.
+  toggle, image digest `sha256:23fbb0f5…`, i.e. pre-`f56d7206`). No fresh RunPod timing was
+  obtainable on 2026-11-29. Both metered runs (`cost-2026-11-29-runpod`, `cost-2026-11-29-runpod-b`)
+  failed every take, and a direct fixture invocation returned exit 23 in 8.02 s. A manual `POST /run`
+  plus `status/{id}` poll on the same montage surfaced the worker's own mask: `SimDPS job failed
+  (ValueError)` with `executionTime` 227 ms — the job dies inside `validate()`
+  (`delivery/simdps-worker/handler.py:63-110`) before any sampling, so this is a rejected contract,
+  not slow or broken inference. Re-signing at `X-Amz-Expires=600` (the pre-`f56d7206` window) also
+  failed, in 10.5 s. Host-side R2 is fine: `head_bucket`, `put_object`, `get_object` and
+  `delete_object` on the scratch bucket `sow-simdps` all pass. The remaining difference is that
+  every POC attempt stages into `sow-simdps` while the endpoint's worker is deployed against the
+  catalog bucket — the same endpoint returned a verified RunPod result for production Glue Job
+  `edbe5c10` on 2026-11-27, staged into `stream-of-worship`. Confirming that needs an endpoint
+  reconfiguration (or an image roll) that is a deployment action, not a cost measurement, so it is
+  left open here rather than debugged; the report keeps the recorded on-endpoint figure.
+- The RunPod cold-start model is **modeled**, not observed. `/health` held `workers.ready = 2` with
+  `workers.idle = 2` across ~40 minutes of quiet, which contradicts an `idleTimeout`-driven scale to
+  zero; `rest.runpod.io/v1/endpoints/{id}` is unreachable from this host (curl HTTP 000), so
+  `workersMin` and `idleTimeout` cannot be confirmed. If the endpoint holds a minimum of one worker,
+  the first take of any burst is warm and the per-job GPU cost is closer to the burst/per-take
+  figure than to `cold_job_s`, and 500 jobs/month would be priced partly by uptime rather than per
+  job.
 - Modal measurement provenance: `sow-simdps-poc` had `Tasks: "0"` before the run; the first take
   paid a real cold load (8.824 s) and both takes report `NVIDIA L4`, exactly 319,284 and 303,276
   fill frames at 44.1 kHz — the production geometry. Reproduce with
@@ -248,3 +272,14 @@ fields, no `index.json` because both 2026-11-29 runs failed:
 Failed runs, for the record: `cost-2026-11-29-runpod` (j1 `RunPod finished without verified audio`,
 j2 `Could not stage RunPod inputs`) and `cost-2026-11-29-runpod-b` (both junctions `RunPod finished
 without verified audio`); neither wrote a `model` object.
+
+RunPod diagnostic submission, `status/{id}` reply for the j2 montage (seed 0, `a_frames` 529200,
+`fill_frames` 303276):
+
+```
+{"status": "FAILED", "delayTime": 103, "executionTime": 227, "output": null,
+ "error": "{\"error_type\": \"<class 'RuntimeError'>\", \"error_message\": \"SimDPS job failed (ValueError)\", \"error_traceback\": \"... File \\\"/worker/handler.py\\\", line 205, in handler ...\"}"}
+```
+
+`executionTime` 227 ms places the failure in contract validation, not inference; the worker masks the
+underlying `ValueError` (`handler.py:205` raises `from None`).
