@@ -375,3 +375,36 @@ def test_runpod_fixture_errors_are_sanitized(tmp_path, monkeypatch, returncode, 
             tmp_path / "montage.flac", np.zeros((10, 2)), 1, 2, 0, 4, 86, "incoming_mix"
         )
     assert "api-key" not in str(exc.value) and "https://" not in str(exc.value)
+
+
+def test_runpod_production_bucket_skips_scratch_requirement(runpod_env):
+    assert not os.environ.get("SIMDPS_POC_R2_BUCKET")
+    simdps.load_configuration("runpod", True)
+    assert os.environ["SOW_R2_BUCKET"] == "catalog"
+    assert not os.environ.get("SIMDPS_POC_R2_BUCKET")
+
+
+def test_runpod_inpaint_sets_catalog_flag(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_run(command, *, env, **kwargs):
+        seen.append(env)
+        return subprocess.CompletedProcess(command, 21)
+
+    monkeypatch.setenv("SIMDPS_POC_ALLOW_CATALOG", "1")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="write access"):
+        simdps.runpod_inpaint(
+            tmp_path / "montage.flac", np.zeros((10, 2)), 1, 2, 0, 4, 86, "incoming_mix",
+            allow_production_bucket=True,
+        )
+    with pytest.raises(RuntimeError, match="write access"):
+        simdps.runpod_inpaint(
+            tmp_path / "montage.flac", np.zeros((10, 2)), 1, 2, 0, 4, 86, "incoming_mix"
+        )
+    assert [env.get("SIMDPS_POC_ALLOW_CATALOG") for env in seen] == ["1", None]
+
+
+def test_allow_production_bucket_requires_runpod():
+    with pytest.raises(SystemExit):
+        simdps.parse_args(["--provider", "modal", "--allow-production-bucket"])
