@@ -89,26 +89,64 @@ function setRating(cell, field, value) {
   if (revealed) renderSummary();
 }
 
-function focusTime(audio, seconds) {
-  if (audio.readyState === 0) {
-    audio.addEventListener("loadedmetadata", () => { audio.currentTime = seconds; }, { once: true });
+const localSources = new WeakMap();
+
+function loaded(audio) {
+  return new Promise((resolve, reject) => {
+    audio.addEventListener("loadedmetadata", () => resolve(), { once: true });
+    audio.addEventListener("error", () => reject(new Error("the take did not decode")), { once: true });
     audio.load();
-  } else {
+  });
+}
+
+async function focusTime(audio, cell, seconds) {
+  // Seek directly whenever the loaded take is already seekable to the target, which is the
+  // one-request path on a server that answers Range requests.
+  if (audio.seekable.length && audio.seekable.end(0) >= seconds) {
     audio.currentTime = seconds;
+    return;
   }
+  // Otherwise the server sent the whole file as 200 without range support, and Chrome treats
+  // that stream as seekable only at offset 0, dropping every later offset. Re-read the take as
+  // a blob, which is seekable across its full duration, instead of loading the element first.
+  if (!localSources.has(audio)) {
+    localSources.set(audio, (async () => {
+      const response = await fetch(cell.audio);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const url = URL.createObjectURL(await response.blob());
+      audio.src = url;
+      try {
+        await loaded(audio);
+      } catch (error) {
+        URL.revokeObjectURL(url);
+        throw error;
+      }
+      return url;
+    })().catch(error => { localSources.delete(audio); throw error; }));
+  }
+  await localSources.get(audio);
+  audio.currentTime = Math.min(seconds, Math.max(0, audio.duration - 0.05));
 }
 
 function audioControls(cell) {
   const wrapper = el("div");
   const audio = el("audio");
   audio.controls = true;
-  audio.preload = "metadata";
+  // preload="none" keeps the src for the native controls but defers the fetch until play,
+  // a marker click, or explicit load(): the server sends whole files, so any eager fetch is
+  // a multi-megabyte download per take.
+  audio.preload = "none";
   audio.src = cell.audio;
   audio.setAttribute("aria-label", "Take " + cell.letter);
   audio.addEventListener("play", () => {
     if (activeAudio && activeAudio !== audio) activeAudio.pause();
     activeAudio = audio;
   });
+  const failure = el("p", undefined, "status");
+  const fail = message => { failure.textContent = message; failure.hidden = false; };
+  failure.hidden = true;
+  audio.addEventListener("error", () => fail("This take could not be loaded. Press play to retry, or reload the page."));
+  audio.addEventListener("loadedmetadata", () => { failure.textContent = ""; failure.hidden = true; });
   const timeline = el("div", undefined, "timeline");
   timeline.setAttribute("aria-hidden", "true");
   const segments = [cell.start, cell.end - cell.start, 0].map((length, index) => {
@@ -124,10 +162,12 @@ function audioControls(cell) {
   for (const [label, seconds] of [["Generated start", cell.start], ["Generated end", cell.end]]) {
     const marker = el("button", `${label} ${seconds.toFixed(3)} s`);
     marker.type = "button";
-    marker.addEventListener("click", () => focusTime(audio, seconds));
+    marker.addEventListener("click", () => {
+      focusTime(audio, cell, seconds).catch(() => fail("This take could not be loaded. Press play to retry, or reload the page."));
+    });
     markers.append(marker);
   }
-  wrapper.append(audio, timeline, markers);
+  wrapper.append(audio, timeline, markers, failure);
   return wrapper;
 }
 
