@@ -198,7 +198,7 @@ export function BoundaryRow({
       role="listitem"
       tabIndex={-1}
       data-testid={rowId}
-      className="scroll-mt-24 border-border/50 transition-colors hover:border-border"
+      className="scroll-mt-24 gap-0 border-border/50 py-0 transition-colors hover:border-border"
     >
       <CardContent className="p-1">
         <GlueVersionList

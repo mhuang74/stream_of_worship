@@ -673,27 +673,32 @@ export function GlueVersionList({
             </p>
           ) : (
             <>
-              <div
-                role="radiogroup"
-                aria-label={t("glue.beatsLabel")}
-                className="flex items-center gap-1"
-              >
-                {GLUE_BEAT_CHOICES.map((choice) => (
-                  <label key={choice} className="flex-1">
-                    <input
-                      className="peer sr-only"
-                      type="radio"
-                      name={contentId}
-                      checked={beats === choice}
-                      data-testid={`glue-beats-${choice}`}
-                      disabled={generateRegionDisabled}
-                      onChange={() => setBeats(choice)}
-                    />
-                    <span className="flex h-7 items-center justify-center rounded-md border px-1 text-[11px] tabular-nums peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-60">
-                      {t("glue.beatsOption").replace("{beats}", String(choice))}
-                    </span>
-                  </label>
-                ))}
+              <div className="flex items-center gap-1">
+                <div
+                  role="radiogroup"
+                  aria-label={t("glue.beatsLabel")}
+                  className="flex flex-1 items-center gap-1"
+                >
+                  {GLUE_BEAT_CHOICES.map((choice) => (
+                    <label key={choice} className="flex-1">
+                      <input
+                        className="peer sr-only"
+                        type="radio"
+                        name={contentId}
+                        checked={beats === choice}
+                        data-testid={`glue-beats-${choice}`}
+                        disabled={generateRegionDisabled}
+                        onChange={() => setBeats(choice)}
+                      />
+                      <span className="flex h-7 items-center justify-center rounded-md border px-1 text-[11px] tabular-nums peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-60">
+                        {t("glue.beatsOption").replace("{beats}", String(choice))}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <Help label={t("glue.slots.generationHelp")}>
+                  {`${t("glue.slots.modeCopy")} ${t("glue.slots.leavePage")}`}
+                </Help>
               </div>
 
               {currentQuote === null && !generateRegionDisabled && (quoteError || quoteLoading) && (
@@ -772,9 +777,6 @@ export function GlueVersionList({
               )}
             </>
           )}
-          <Help label={t("glue.slots.generationHelp")}>
-            {`${t("glue.slots.modeCopy")} ${t("glue.slots.leavePage")}`}
-          </Help>
         </div>
 
         {actionError !== null && (
