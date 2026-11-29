@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { useLocale } from "@/hooks/useLocale";
 import { useConnectivity } from "@/hooks/useConnectivity";
 import { useOfflineRedirect } from "@/hooks/useOfflineRedirect";
+import { useActiveGlueRefresh } from "@/hooks/useActiveGlueRefresh";
 import { sanitizeFilename, fetchSignedUrlAndDownload } from "@/lib/download";
 import { buildSongsetsUrl, saveSongsetListState } from "@/lib/songset-list-state";
 import { removeOfflineSongset, listOfflineRecords } from "@/lib/offline/offline-index";
@@ -36,6 +37,7 @@ interface ApiSongset {
   renderErrorMessage: string | null;
   failedAt: string | null;
   themes: string[];
+  glueCounts: { active: number; ready: number; failed: number };
 }
 
 interface ApiResponse {
@@ -85,6 +87,7 @@ function transformSongsets(songsets: ApiSongset[]): Songset[] {
     renderErrorMessage: songset.renderErrorMessage,
     failedAt: songset.failedAt ? new Date(songset.failedAt) : null,
     themes: songset.themes ?? [],
+    glueCounts: songset.glueCounts ?? { active: 0, ready: 0, failed: 0 },
     isOfflineAvailable: false,
     isArtifactsStale: songset.renderState === "stale",
   }));
@@ -95,6 +98,7 @@ interface SongsetsClientProps {
   currentPage: number;
   pageSize: number;
   initialSearch: string;
+  enableGlueVersions?: boolean;
 }
 
 export function SongsetsClient({
@@ -102,6 +106,7 @@ export function SongsetsClient({
   currentPage,
   pageSize,
   initialSearch,
+  enableGlueVersions = false,
 }: SongsetsClientProps) {
   const router = useRouter();
   const { t } = useLocale();
@@ -126,57 +131,65 @@ export function SongsetsClient({
     id: string; name: string; durationSeconds: number | null;
   } | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadSongsets() {
-      try {
+  const loadSongsets = useCallback(async (signal: AbortSignal, background = false) => {
+    try {
+      if (!background) {
         setIsLoading(true);
         setError(null);
+      }
 
-        const offset = (page - 1) * pageSize;
-        const params = new URLSearchParams({
-          limit: String(pageSize),
-          offset: String(offset),
-        });
-        if (committedSearch.trim()) {
-          params.set("search", committedSearch.trim());
+      const offset = (page - 1) * pageSize;
+      const params = new URLSearchParams({
+        limit: String(pageSize),
+        offset: String(offset),
+      });
+      if (committedSearch.trim()) {
+        params.set("search", committedSearch.trim());
+      }
+
+      const response = await fetch(`/api/songsets?${params}`, { signal, cache: "no-store" });
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          throw new Error(t("songsets.error.signIn"));
         }
+        throw new Error(t("songsets.error.loadFailed"));
+      }
 
-        const response = await fetch(`/api/songsets?${params}`);
+      const data: ApiResponse = await response.json();
 
-        if (!response.ok) {
-          if (response.status === 401) {
-            throw new Error(t("songsets.error.signIn"));
-          }
-          throw new Error(t("songsets.error.loadFailed"));
-        }
+      const rows = await transformSongsetsWithOffline(data.songsets);
 
-        const data: ApiResponse = await response.json();
+      if (signal.aborted) return;
 
-        const rows = await transformSongsetsWithOffline(data.songsets);
-
-        if (cancelled) return;
-
-        setSongsets(rows);
-        setTotal(data.total);
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : t("songsets.error.loadFailed"));
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
+      setSongsets(rows);
+      setTotal(data.total);
+    } catch (err) {
+      if (!signal.aborted && !background) {
+        setError(err instanceof Error ? err.message : t("songsets.error.loadFailed"));
+      }
+    } finally {
+      if (!signal.aborted && !background) {
+        setIsLoading(false);
       }
     }
+  }, [page, committedSearch, pageSize, t]);
 
-    loadSongsets();
+  useEffect(() => {
+    const controller = new AbortController();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- show loading as soon as the current page request starts
+    void loadSongsets(controller.signal);
+    return () => controller.abort();
+  }, [loadSongsets, refreshKey]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [page, committedSearch, pageSize, refreshKey, t]);
+  const refreshActiveGlue = useCallback(
+    (signal: AbortSignal) => loadSongsets(signal, true),
+    [loadSongsets]
+  );
+  useActiveGlueRefresh(
+    enableGlueVersions && !isLoading && songsets.some((songset) => (songset.glueCounts?.active ?? 0) > 0),
+    refreshActiveGlue
+  );
 
   useEffect(() => {
     router.replace(buildSongsetsUrl(page, committedSearch));
@@ -506,6 +519,7 @@ export function SongsetsClient({
 
       <SongsetList
         songsets={songsets}
+        showGlueCounts={enableGlueVersions}
         isLoading={isLoading}
         error={error}
         onCreateSongset={handleCreateSongset}

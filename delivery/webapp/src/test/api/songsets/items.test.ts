@@ -4,9 +4,9 @@ import { auth } from "@/lib/auth";
 import {
   addSongsetItem,
   updateSongsetItem,
-  deleteSongsetItem,
   SongsetRenderValidationError,
 } from "@/lib/db/songsets";
+import { deleteSongsetItemWithGlue } from "@/lib/glue/cleanup";
 import { NextRequest } from "next/server";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -22,7 +22,6 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/db/songsets", () => ({
   addSongsetItem: vi.fn(),
   updateSongsetItem: vi.fn(),
-  deleteSongsetItem: vi.fn(),
   // The route classifies these error types before its generic 500 path.
   GlueSelectionError: class GlueSelectionError extends Error {
     constructor(
@@ -43,6 +42,7 @@ vi.mock("@/lib/db/songsets", () => ({
     }
   },
 }));
+vi.mock("@/lib/glue/cleanup", () => ({ deleteSongsetItemWithGlue: vi.fn() }));
 
 function createMockRequest(url: string, options?: RequestInit): NextRequest {
   const request = new Request(url, options) as unknown as NextRequest;
@@ -444,7 +444,7 @@ describe("DELETE /api/songsets/[id]/items", () => {
       user: { id: 1 },
     } as any);
 
-    vi.mocked(deleteSongsetItem).mockResolvedValue(true);
+    vi.mocked(deleteSongsetItemWithGlue).mockResolvedValue(true);
 
     const request = createMockRequest(
       "http://localhost:3000/api/songsets/songset-1/items?itemId=item-1",
@@ -482,7 +482,7 @@ describe("DELETE /api/songsets/[id]/items", () => {
       user: { id: 1 },
     } as any);
 
-    vi.mocked(deleteSongsetItem).mockResolvedValue(false);
+    vi.mocked(deleteSongsetItemWithGlue).mockResolvedValue(false);
 
     const request = createMockRequest(
       "http://localhost:3000/api/songsets/songset-1/items?itemId=item-1",
@@ -502,7 +502,7 @@ describe("DELETE /api/songsets/[id]/items", () => {
       user: { id: 1 },
     } as any);
 
-    vi.mocked(deleteSongsetItem).mockRejectedValue(new Error("Database error"));
+    vi.mocked(deleteSongsetItemWithGlue).mockRejectedValue(new Error("Database error"));
 
     const request = createMockRequest(
       "http://localhost:3000/api/songsets/songset-1/items?itemId=item-1",

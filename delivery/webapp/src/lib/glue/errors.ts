@@ -13,6 +13,12 @@ export const GLUE_ERROR_CODES = [
   "GLUE_STALE_SNAPSHOT",
   "GLUE_INPUTS_CHANGED",
   "GLUE_ACTIVE_JOB",
+  "GLUE_SLOTS_FULL",
+  "GLUE_IN_FLIGHT_LIMIT",
+  "GLUE_VERSION_IN_USE",
+  "GLUE_SNAPSHOT_COPY_FAILED",
+  "GLUE_SNAPSHOT_METADATA_MISSING",
+  "GLUE_DELETE_FAILED",
   "GLUE_RETRY_PAID",
   "GLUE_RETRY_PROCESSING_FREE",
   "GLUE_NOT_READY",
@@ -51,6 +57,12 @@ const GLUE_ERROR_MESSAGE_KEYS: Record<GlueErrorCode, string> = {
   GLUE_STALE_SNAPSHOT: "glue.error.staleSnapshot",
   GLUE_INPUTS_CHANGED: "glue.error.inputsChanged",
   GLUE_ACTIVE_JOB: "glue.error.activeJob",
+  GLUE_SLOTS_FULL: "glue.error.slotsFull",
+  GLUE_IN_FLIGHT_LIMIT: "glue.error.inFlightLimit",
+  GLUE_VERSION_IN_USE: "glue.error.versionInUse",
+  GLUE_SNAPSHOT_COPY_FAILED: "glue.error.snapshotCopyFailed",
+  GLUE_SNAPSHOT_METADATA_MISSING: "glue.error.snapshotMetadataMissing",
+  GLUE_DELETE_FAILED: "glue.error.deleteFailed",
   GLUE_RETRY_PAID: "glue.error.retryPaid",
   GLUE_RETRY_PROCESSING_FREE: "glue.error.retryProcessingFree",
   GLUE_NOT_READY: "glue.error.notReady",
@@ -85,6 +97,12 @@ const GLUE_ERROR_HTTP_STATUS: Record<GlueErrorCode, number> = {
   GLUE_STALE_SNAPSHOT: 409,
   GLUE_INPUTS_CHANGED: 409,
   GLUE_ACTIVE_JOB: 409,
+  GLUE_SLOTS_FULL: 409,
+  GLUE_IN_FLIGHT_LIMIT: 429,
+  GLUE_VERSION_IN_USE: 409,
+  GLUE_SNAPSHOT_COPY_FAILED: 503,
+  GLUE_SNAPSHOT_METADATA_MISSING: 409,
+  GLUE_DELETE_FAILED: 502,
   GLUE_RETRY_PAID: 409,
   GLUE_RETRY_PROCESSING_FREE: 409,
   GLUE_NOT_READY: 409,
@@ -114,11 +132,19 @@ export class GlueJobRequestError extends Error {
   readonly jobId?: string;
   readonly providerStatus?: number;
   readonly detail?: string;
+  readonly used?: number;
+  readonly limit?: number;
 
   constructor(
     code: GlueErrorCode,
     message?: string,
-    extra: { jobId?: string; providerStatus?: number; detail?: string } = {}
+    extra: {
+      jobId?: string;
+      providerStatus?: number;
+      detail?: string;
+      used?: number;
+      limit?: number;
+    } = {}
   ) {
     super(message ?? code);
     this.name = "GlueJobRequestError";
@@ -127,6 +153,8 @@ export class GlueJobRequestError extends Error {
     this.jobId = extra.jobId;
     this.providerStatus = extra.providerStatus;
     this.detail = extra.detail === undefined ? undefined : sanitizeGlueError(extra.detail);
+    this.used = extra.used;
+    this.limit = extra.limit;
   }
 }
 

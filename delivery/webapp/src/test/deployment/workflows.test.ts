@@ -177,20 +177,24 @@ describe("Deploy workflow", () => {
     );
   });
 
-  it("migrate-db triggers Vercel deploy via hook", () => {
+  it("triggers Vercel after migrations and applicable workers are deployed", () => {
     const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
     const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
-    const steps = jobs["migrate-db"].steps as Array<{ run?: string; name?: string }>;
+    const webapp = jobs["deploy-webapp"];
+    expect(webapp.needs).toEqual(["migrate-db", "deploy-render-worker", "deploy-glue-worker"]);
+    expect(webapp.if).toContain("needs.migrate-db.result == 'success'");
+    expect(webapp.if).toContain("needs.deploy-glue-worker.result == 'success'");
+    const steps = webapp.steps as Array<{ run?: string; name?: string }>;
     const deployStep = steps.find(
       (s) => s.run?.includes("curl") && s.run?.includes("VERCEL_DEPLOY_HOOK_URL"),
     );
     expect(deployStep).toBeDefined();
   });
 
-  it("migrate-db references VERCEL_DEPLOY_HOOK_URL secret", () => {
+  it("deploy-webapp references VERCEL_DEPLOY_HOOK_URL secret", () => {
     const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
     const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
-    const steps = jobs["migrate-db"].steps as Array<Record<string, unknown>>;
+    const steps = jobs["deploy-webapp"].steps as Array<Record<string, unknown>>;
     const raw = JSON.stringify(steps);
     expect(raw).toContain("secrets.VERCEL_DEPLOY_HOOK_URL");
   });

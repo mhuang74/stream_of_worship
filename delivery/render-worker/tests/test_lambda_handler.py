@@ -357,3 +357,133 @@ class TestGlueRouting:
         result = handler(event, None)
 
         assert result["batchItemFailures"][0]["itemIdentifier"] == "msg-unknown"
+
+
+class TestGluePollRouting:
+    @patch("sow_render_worker.lambda_handler.get_glue_job")
+    @patch("sow_render_worker.lambda_handler.execute_glue_job")
+    def test_poll_mode_is_accepted(self, mock_glue, mock_get_job):
+        mock_get_job.return_value.songset_id = "ss_001"
+        record = _make_kind_record("glue.generate")
+        body = json.loads(record["body"])
+        record["body"] = json.dumps({**body, "mode": "poll"})
+        conn = MagicMock()
+        context = MagicMock()
+
+        _process_record(record, MagicMock(), conn, context)
+
+        mock_glue.assert_called_once_with(
+            "job_glue_1", 42, conn, lambda_context=context, mode="poll"
+        )
+
+
+class TestGlueSweep:
+    def _job(self, **overrides):
+        from types import SimpleNamespace
+
+        values = {
+            "id": "job-1",
+            "user_id": 42,
+            "songset_id": "ss_001",
+            "provider_contacted": True,
+            "raw_response_r2_key": None,
+            "raw_response_sha256": None,
+            "raw_response_bytes": None,
+            "provider_context_json": {"v": 4, "mode": "standard", "attempts": []},
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    @patch("sow_render_worker.lambda_handler.boto3.client")
+    @patch("sow_render_worker.lambda_handler.select_due_glue_jobs")
+    @patch("sow_render_worker.lambda_handler.get_connection")
+    @patch("sow_render_worker.lambda_handler.load_config")
+    def test_direct_event_runs_sweep_and_sends_each_delivery_mode(
+        self, mock_config, mock_connection, mock_due, mock_boto, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("SOW_GLUE_SQS_QUEUE_URL", "https://sqs.example/glue")
+        conn = MagicMock()
+        conn.cursor.return_value.__enter__.return_value.fetchone.return_value = (True,)
+        mock_connection.return_value = conn
+        jobs = [
+            self._job(id="queued", provider_contacted=False, provider_context_json=None),
+            self._job(
+                id="raw",
+                raw_response_r2_key="glues/raw.pcm",
+                raw_response_sha256="e" * 64,
+                raw_response_bytes=128,
+            ),
+            self._job(id="polled"),
+        ]
+        mock_due.return_value = (jobs, 2, 1)
+        sqs = MagicMock()
+        mock_boto.return_value = sqs
+
+        result = handler({"kind": "glue.sweep"}, None)
+
+        body = json.loads(result["body"])
+        assert body == {"message": "sweep complete", "queued": 3, "repaired": 2, "stalled": 1}
+        modes = [
+            json.loads(call.kwargs["MessageBody"])["mode"]
+            for call in sqs.send_message.call_args_list
+        ]
+        assert modes == ["generate", "staging", "poll"]
+        assert all(
+            json.loads(call.kwargs["MessageBody"])["songsetId"] == "ss_001"
+            for call in sqs.send_message.call_args_list
+        )
+        statements = [
+            call.args[0]
+            for call in conn.cursor.return_value.__enter__.return_value.execute.call_args_list
+        ]
+        assert "pg_try_advisory_xact_lock" in statements[1]
+        conn.commit.assert_called()
+        texts = [record.getMessage() for record in caplog.records]
+        assert "glue.provider.queued" in texts
+        assert "glue.job.recovered" in texts
+        assert "glue.job.stalled" in texts
+        assert "glue.provider.fallback" not in texts
+
+    @patch("sow_render_worker.lambda_handler.boto3.client")
+    @patch("sow_render_worker.lambda_handler.select_due_glue_jobs")
+    @patch("sow_render_worker.lambda_handler.get_connection")
+    @patch("sow_render_worker.lambda_handler.load_config")
+    def test_quiet_sweep_emits_no_metric_events(
+        self, mock_config, mock_connection, mock_due, mock_boto, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("SOW_GLUE_SQS_QUEUE_URL", "https://sqs.example/glue")
+        conn = MagicMock()
+        conn.cursor.return_value.__enter__.return_value.fetchone.return_value = (True,)
+        mock_connection.return_value = conn
+        mock_due.return_value = ([], 0, 0)
+
+        handler({"kind": "glue.sweep"}, None)
+
+        texts = [record.getMessage() for record in caplog.records]
+        for event in (
+            "glue.provider.queued",
+            "glue.provider.poll",
+            "glue.provider.fallback",
+            "glue.job.recovered",
+            "glue.job.stalled",
+        ):
+            assert event not in texts
+
+    @patch("sow_render_worker.lambda_handler.boto3.client")
+    @patch("sow_render_worker.lambda_handler.select_due_glue_jobs")
+    @patch("sow_render_worker.lambda_handler.get_connection")
+    @patch("sow_render_worker.lambda_handler.load_config")
+    def test_second_sweep_exits_when_lock_is_held(
+        self, mock_config, mock_connection, mock_due, mock_boto, monkeypatch
+    ):
+        monkeypatch.setenv("SOW_GLUE_SQS_QUEUE_URL", "https://sqs.example/glue")
+        conn = MagicMock()
+        conn.cursor.return_value.__enter__.return_value.fetchone.return_value = (False,)
+        mock_connection.return_value = conn
+
+        result = handler({"kind": "glue.sweep"}, None)
+
+        assert result["statusCode"] == 200
+        assert json.loads(result["body"])["message"] == "sweep busy"
+        mock_due.assert_not_called()
+        mock_boto.assert_not_called()

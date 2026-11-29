@@ -11,9 +11,27 @@ import {
   type GlueResolverItem,
 } from "@/lib/glue/quote";
 import { buildGlueExcerptKey } from "@/lib/glue/excerpt-key";
+import { isStandardConfigured } from "@/lib/glue/modes";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
+
+it("enables Standard via the webapp flag and Glue queue", () => {
+  try {
+    vi.stubEnv("MODAL_TOKEN_ID", undefined);
+    vi.stubEnv("RUNPOD_ENDPOINT_ID", undefined);
+    vi.stubEnv("SOW_GLUE_STANDARD_ENABLED", "1");
+    vi.stubEnv("SOW_GLUE_SQS_QUEUE_URL", "https://example.test/queue");
+    expect(isStandardConfigured()).toBe(true);
+    vi.stubEnv("SOW_GLUE_SQS_QUEUE_URL", undefined);
+    expect(isStandardConfigured()).toBe(false);
+    vi.stubEnv("SOW_GLUE_SQS_QUEUE_URL", "https://example.test/queue");
+    vi.stubEnv("SOW_GLUE_STANDARD_ENABLED", "0");
+    expect(isStandardConfigured()).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 function item(overrides: Partial<GlueResolverItem> = {}): GlueResolverItem {
   return {

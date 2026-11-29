@@ -42,7 +42,7 @@ def test_worker_checks_current_direction_arrangement_and_settings(target):
     }
     job = SimpleNamespace(
         target=target, from_item_id="song", expected_from_updated_at=stamp,
-        boundary_revision="saved",
+        descriptor_json=json.dumps({"beats": 8}),
     )
     rebuilt = _rebuild_junction([item], job)
     assert rebuilt.descriptor["target"] == target
@@ -55,9 +55,11 @@ def test_worker_checks_current_direction_arrangement_and_settings(target):
         _rebuild_junction(moved, job)
     with pytest.raises(_StaleJunction):
         _rebuild_junction([{**item, "arrangement_steps": None}], job)
+    # Boundary enable/beats/revision and item timestamps are not worker guards.
     item["boundary_settings"][target]["revision"] = "edited"
-    with pytest.raises(_StaleJunction):
-        _rebuild_junction([item], job)
+    item["boundary_settings"][target]["enabled"] = False
+    item["updated_at"] = stamp.replace(year=2027)
+    assert _rebuild_junction([item], job).canonical_json == rebuilt.canonical_json
 
 
 def pcm(seconds, amplitude, frequency):

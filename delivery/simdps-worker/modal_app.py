@@ -5,6 +5,15 @@ import re
 
 import modal
 
+# Shared SimDPS execution budget. Keep in step with the RunPod
+# executionTimeout and the derived staleness window:
+#   STALE_SECONDS = PROVIDER_SECONDS + RUNPOD_STARTUP_SECONDS + 300
+#   PRESIGN_SECONDS = 3600 > the RunPod 3_060_000 ms TTL and STALE_SECONDS
+EXECUTION_SECONDS = 300
+PROVIDER_SECONDS = 1800
+RUNPOD_STARTUP_SECONDS = 600
+STALE_SECONDS = PROVIDER_SECONDS + RUNPOD_STARTUP_SECONDS + 300  # 2700
+
 try:
     startup_timeout_seconds = int(os.environ.get("SIMDPS_STARTUP_TIMEOUT_SECONDS", "300"))
 except ValueError:
@@ -40,7 +49,7 @@ app = modal.App("sow-glue-simdps")
     gpu="L4",
     min_containers=0,
     max_containers=2,
-    timeout=180,
+    timeout=EXECUTION_SECONDS,
     startup_timeout=startup_timeout_seconds,
     retries=0,
     secrets=[modal.Secret.from_name("sow-glue-simdps-r2")],
@@ -49,6 +58,13 @@ class GlueSampler:
     @modal.enter()
     def load(self):
         from handler import configured_handler, load_sampler
+        from simdps_audio import STALE_SECONDS as image_stale_seconds
+
+        if image_stale_seconds != STALE_SECONDS:
+            raise RuntimeError(
+                "SimDPS image STALE_SECONDS is "
+                f"{image_stale_seconds}, expected derived {STALE_SECONDS}"
+            )
 
         self.handle = configured_handler(*load_sampler())
 

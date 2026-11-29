@@ -6,7 +6,7 @@ import pytest
 
 from sow_render_worker.asset_fetcher import GlueDownloadError
 from sow_render_worker.audio_engine import GlueClip, SongsetItem
-from sow_render_worker.db import GlueTake, RenderJob
+from sow_render_worker.db import RenderJob
 from sow_render_worker.pipeline import (
     GLUE_NOT_READY,
     GLUE_STALE_SNAPSHOT,
@@ -15,7 +15,8 @@ from sow_render_worker.pipeline import (
 )
 
 SHA256 = "b" * 64
-DESCRIPTOR_KEY = "a" * 64
+TAKE_ID = "take-1"
+RENDER_KEY = f"renders/job-1/glue/{TAKE_ID}.wav"
 UPDATED_AT = datetime(2026, 11, 22, 10, 0, 0, tzinfo=timezone.utc)
 UPDATED_AT_ISO = UPDATED_AT.isoformat()
 
@@ -63,36 +64,22 @@ def _job(**overrides) -> RenderJob:
     return RenderJob(**defaults)
 
 
-def _take(**overrides) -> GlueTake:
-    defaults = {
-        "id": "take-1",
-        "user_id": 42,
-        "descriptor_key": DESCRIPTOR_KEY,
-        "descriptor_json": "{}",
-        "ordinal": 1,
-        "seed": 7,
-        "status": "ready",
-        "r2_key": f"glues/42/{DESCRIPTOR_KEY}/take-take-1.wav",
-        "seconds": 2.786,
-        "metrics_json": json.dumps(
-            {"audioSha256": SHA256, "audioBytes": 1000}, sort_keys=True
-        ),
-        "reasons_json": "[]",
-    }
-    defaults.update(overrides)
-    return GlueTake(**defaults)
-
-
-def _entry(take: GlueTake, *, from_item_id: str = "item-1",
-           to_item_id: str = "item-2", **overrides) -> dict:
+def _entry(
+    *,
+    take_id: str = TAKE_ID,
+    from_item_id: str = "item-1",
+    to_item_id: str = "item-2",
+    **overrides,
+) -> dict:
     entry = {
         "from_item_id": from_item_id,
         "to_item_id": to_item_id,
-        "take_id": take.id,
-        "descriptor_key": take.descriptor_key,
-        "r2_key": take.r2_key,
-        "seconds": take.seconds,
+        "take_id": take_id,
+        "descriptor_key": "a" * 64,
+        "r2_key": f"renders/job-1/glue/{take_id}.wav",
+        "seconds": 2.786,
         "sha256": SHA256,
+        "audio_bytes": 1000,
         "from_updated_at": UPDATED_AT_ISO,
         "to_updated_at": UPDATED_AT_ISO,
     }
@@ -106,17 +93,13 @@ def _fetcher(path: str = "/tmp/cache/glue.wav") -> MagicMock:
     return fetcher
 
 
-def _load(*, transitions, takes, items=None, fetcher=None, job=None):
+def _load(*, transitions, items=None, fetcher=None, job=None):
     if items is None:
         items = [_item("item-1", 0), _item("item-2", 1), _item("item-3", 2)]
     fetcher = fetcher or _fetcher()
-    take_map = {take.id: take for take in takes}
     with patch(
         "sow_render_worker.pipeline.get_render_glue_transitions",
         return_value=transitions,
-    ), patch(
-        "sow_render_worker.pipeline.get_glue_take_by_id",
-        side_effect=lambda conn, take_id, user_id: take_map.get(take_id),
     ):
         clips = load_render_glue_clips(
             MagicMock(), job or _job(), items, fetcher
@@ -126,12 +109,12 @@ def _load(*, transitions, takes, items=None, fetcher=None, job=None):
 
 class TestNoSnapshot:
     def test_null_snapshot_yields_no_clips(self):
-        clips, fetcher = _load(transitions=None, takes=[])
+        clips, fetcher = _load(transitions=None)
         assert clips == {}
         fetcher.download_glue.assert_not_called()
 
     def test_empty_snapshot_yields_no_clips(self):
-        clips, fetcher = _load(transitions=[], takes=[])
+        clips, fetcher = _load(transitions=[])
         assert clips == {}
         fetcher.download_glue.assert_not_called()
 
@@ -147,24 +130,16 @@ class TestNoSnapshot:
 
 
 class TestValidSnapshot:
-    def test_downloads_verified_metadata_and_preserves_snapshot_order(self):
-        first = _take(id="take-1")
-        second = _take(
-            id="take-2",
-            ordinal=2,
-            r2_key=f"glues/42/{DESCRIPTOR_KEY}/take-take-2.wav",
-            seconds=3.5,
-        )
+    def test_downloads_the_render_owned_copy_and_preserves_snapshot_order(self):
         entries = [
-            _entry(second, from_item_id="item-2", to_item_id="item-3"),
-            _entry(first),
+            _entry(take_id="take-2", from_item_id="item-2", to_item_id="item-3",
+                   seconds=3.5),
+            _entry(),
         ]
-        fetcher = _fetcher("/tmp/cache/glue.wav")
+        fetcher = _fetcher()
         fetcher.download_glue.side_effect = ["/tmp/cache/take-2.wav", "/tmp/cache/take-1.wav"]
 
-        clips, fetcher = _load(
-            transitions=entries, takes=[first, second], fetcher=fetcher
-        )
+        clips, fetcher = _load(transitions=entries, fetcher=fetcher)
 
         assert list(clips) == ["item-3", "item-2"]
         assert clips["item-2"] == GlueClip(
@@ -176,37 +151,36 @@ class TestValidSnapshot:
         assert clips["item-3"].seconds == 3.5
 
         calls = fetcher.download_glue.call_args_list
-        assert calls[0].args[0] == second.r2_key
-        assert calls[1].args[0] == first.r2_key
+        assert calls[0].args[0] == "renders/job-1/glue/take-2.wav"
+        assert calls[1].args[0] == RENDER_KEY
         for call in calls:
-            assert call.kwargs["expected_bytes"] is None
+            assert call.kwargs["expected_bytes"] == 1000
             assert call.kwargs["expected_sha256"] == SHA256
             assert call.kwargs["job_id"] == "job-1"
             assert call.kwargs["take_id"] in {"take-1", "take-2"}
             assert call.kwargs["cache_key"].startswith("glue-take-")
 
-    def test_accepts_audio_sha256_and_audio_bytes_aliases(self):
-        take = _take()
-        entry = _entry(take)
-        entry.pop("sha256")
-        entry["audio_sha256"] = SHA256
-        entry["audio_bytes"] = 1000
+    def test_renders_without_any_live_take_row(self):
+        # The snapshot is self-contained: take_id is audit identity only, so a
+        # purged/deleted library row never affects this render.
+        clips, _ = _load(
+            transitions=[_entry(take_id="already-purged")],
+        )
+        assert clips["item-2"].take_id == "already-purged"
 
-        clips, fetcher = _load(transitions=[entry], takes=[take])
+    def test_legacy_entry_without_audio_bytes_still_verifies_sha256(self):
+        entry = _entry()
+        del entry["audio_bytes"]
+
+        clips, fetcher = _load(transitions=[entry])
 
         assert clips["item-2"].checksum == SHA256
-        assert fetcher.download_glue.call_args.kwargs["expected_bytes"] == 1000
+        assert fetcher.download_glue.call_args.kwargs["expected_bytes"] is None
         assert fetcher.download_glue.call_args.kwargs["expected_sha256"] == SHA256
 
-    def test_seconds_within_one_microsecond_are_accepted(self):
-        take = _take(seconds=2.7860000001)
-        clips, _ = _load(transitions=[_entry(take)], takes=[take])
-        assert clips["item-2"].seconds == pytest.approx(2.786)
-
     def test_logs_one_loaded_event_per_clip(self, caplog):
-        take = _take()
         with caplog.at_level("INFO", logger="sow_render_worker.pipeline"):
-            _load(transitions=[_entry(take)], takes=[take])
+            _load(transitions=[_entry()])
         events = [
             json.loads(record.getMessage())
             for record in caplog.records
@@ -228,12 +202,7 @@ class TestSnapshotItemIdentity:
     def _assert_stale(self, entry, *, detail, items=None):
         fetcher = _fetcher()
         with pytest.raises(GlueSnapshotError) as excinfo:
-            _load(
-                transitions=[entry],
-                takes=[_take()],
-                items=items,
-                fetcher=fetcher,
-            )
+            _load(transitions=[entry], items=items, fetcher=fetcher)
         error = excinfo.value
         assert error.code == GLUE_STALE_SNAPSHOT
         assert detail in error.detail
@@ -242,80 +211,69 @@ class TestSnapshotItemIdentity:
         return error
 
     def test_matching_timestamps_render(self):
-        take = _take()
         fetcher = _fetcher()
-        clips, _ = _load(transitions=[_entry(take)], takes=[take], fetcher=fetcher)
+        clips, _ = _load(transitions=[_entry()], fetcher=fetcher)
         assert clips["item-2"].take_id == "take-1"
         fetcher.download_glue.assert_called_once()
 
     def test_timestamps_within_one_microsecond_are_accepted(self):
-        take = _take()
         items = [
             _item("item-1", 0, updated_at=UPDATED_AT + timedelta(microseconds=1)),
             _item("item-2", 1, updated_at=UPDATED_AT + timedelta(microseconds=1)),
             _item("item-3", 2),
         ]
-        clips, _ = _load(transitions=[_entry(take)], takes=[take], items=items)
+        clips, _ = _load(transitions=[_entry()], items=items)
         assert clips["item-2"].take_id == "take-1"
 
     def test_zulu_timestamp_is_accepted(self):
-        take = _take()
         zulu = UPDATED_AT.strftime("%Y-%m-%dT%H:%M:%SZ")
         clips, _ = _load(
-            transitions=[_entry(take, from_updated_at=zulu, to_updated_at=zulu)],
-            takes=[take],
+            transitions=[_entry(from_updated_at=zulu, to_updated_at=zulu)],
         )
         assert clips["item-2"].take_id == "take-1"
 
     def test_legacy_millisecond_snapshot_matches_a_postgres_timestamp(self):
-        take = _take()
         actual = UPDATED_AT + timedelta(microseconds=99)
         clips, _ = _load(
-            transitions=[_entry(take, from_updated_at=UPDATED_AT.isoformat(timespec="milliseconds"))],
-            takes=[take],
+            transitions=[_entry(from_updated_at=UPDATED_AT.isoformat(timespec="milliseconds"))],
             items=[_item("item-1", 0, updated_at=actual), _item("item-2", 1)],
         )
-        assert clips["item-2"].take_id == take.id
+        assert clips["item-2"].take_id == "take-1"
 
     def test_from_item_updated_after_snapshot_is_stale(self):
-        take = _take()
         moved = (UPDATED_AT + timedelta(seconds=1)).isoformat()
         self._assert_stale(
-            _entry(take, from_updated_at=moved),
+            _entry(from_updated_at=moved),
             detail="from item changed since the snapshot (from_updated_at mismatch)",
         )
 
     def test_to_item_updated_after_snapshot_is_stale(self):
-        take = _take()
         moved = (UPDATED_AT + timedelta(seconds=1)).isoformat()
         self._assert_stale(
-            _entry(take, to_updated_at=moved),
+            _entry(to_updated_at=moved),
             detail="to item changed since the snapshot (to_updated_at mismatch)",
         )
 
     def test_microsecond_beyond_tolerance_is_stale(self):
-        take = _take()
         items = [
             _item("item-1", 0, updated_at=UPDATED_AT + timedelta(microseconds=2)),
             _item("item-2", 1),
             _item("item-3", 2),
         ]
         self._assert_stale(
-            _entry(take),
+            _entry(),
             detail="from item changed since the snapshot",
             items=items,
         )
 
     def test_malformed_from_timestamp_is_stale(self):
-        take = _take()
         self._assert_stale(
-            _entry(take, from_updated_at="not-a-timestamp"),
+            _entry(from_updated_at="not-a-timestamp"),
             detail="from item identity is unverifiable (from_updated_at missing or invalid)",
         )
 
     def test_missing_to_timestamp_is_stale(self):
-        take = _take()
-        entry = _entry(take)
+        entry = _entry()
         del entry["to_updated_at"]
         self._assert_stale(
             entry,
@@ -323,24 +281,22 @@ class TestSnapshotItemIdentity:
         )
 
     def test_legacy_item_without_updated_at_is_stale(self):
-        take = _take()
         items = [
             _item("item-1", 0, updated_at=None),
             _item("item-2", 1),
             _item("item-3", 2),
         ]
         self._assert_stale(
-            _entry(take),
+            _entry(),
             detail="from item identity is unverifiable",
             items=items,
         )
 
     def test_stale_failure_logs_stable_code(self, caplog):
-        take = _take()
         moved = (UPDATED_AT + timedelta(seconds=1)).isoformat()
         with caplog.at_level("INFO", logger="sow_render_worker.pipeline"):
             self._assert_stale(
-                _entry(take, from_updated_at=moved),
+                _entry(from_updated_at=moved),
                 detail="from item changed since the snapshot",
             )
         events = [
@@ -353,128 +309,79 @@ class TestSnapshotItemIdentity:
 
 
 class TestSnapshotValidationFailures:
-    def _assert_failure(self, transitions, takes, *, detail, junction="item-1 -> item-2",
-                        takes_call=True):
+    def _assert_failure(self, entry, *, detail, junction="item-1 -> item-2"):
         fetcher = _fetcher()
         with pytest.raises(GlueSnapshotError) as excinfo:
-            _load(transitions=transitions, takes=takes, fetcher=fetcher)
+            _load(transitions=[entry], fetcher=fetcher)
         error = excinfo.value
         assert error.code == GLUE_NOT_READY
         assert detail in error.detail
         assert junction in str(error)
-        if takes_call:
-            fetcher.download_glue.assert_not_called()
+        fetcher.download_glue.assert_not_called()
         return error
 
-    def test_missing_take(self):
-        take = _take()
-        self._assert_failure([_entry(take)], [], detail="take is missing")
+    def test_missing_checksum_is_malformed(self):
+        entry = _entry()
+        del entry["sha256"]
+        self._assert_failure(entry, detail="snapshot entry 0 is malformed")
 
-    def test_foreign_owner_take(self):
-        take = _take()
-        foreign = _take(user_id=99)
-        # get_glue_take_by_id is owner-scoped in SQL; a defensive fake returns a
-        # foreign row so the worker guard is exercised too.
-        self._assert_failure([_entry(take)], [foreign], detail="belongs to another user")
-
-    def test_non_ready_take(self):
-        take = _take(status="failed")
-        self._assert_failure([_entry(take)], [take], detail="not ready")
-
-    def test_descriptor_mismatch(self):
-        take = _take()
+    def test_empty_checksum_is_malformed(self):
         self._assert_failure(
-            [_entry(take, descriptor_key="f" * 64)],
-            [take],
-            detail="descriptor key mismatch",
+            _entry(sha256=""), detail="snapshot entry 0 is malformed"
         )
 
-    def test_r2_key_mismatch(self):
-        take = _take()
+    def test_malformed_byte_length_is_malformed(self):
         self._assert_failure(
-            [_entry(take, r2_key="glues/42/other.wav")],
-            [take],
-            detail="staged object key mismatch",
+            _entry(audio_bytes=0), detail="snapshot entry 0 is malformed"
         )
 
-    def test_seconds_mismatch(self):
-        take = _take()
+    def test_boolean_byte_length_is_malformed(self):
         self._assert_failure(
-            [_entry(take, seconds=2.8)], [take], detail="staged duration mismatch"
+            _entry(audio_bytes=True), detail="snapshot entry 0 is malformed"
         )
 
-    def test_take_without_duration_fails(self):
-        take = _take(seconds=None)
+    def test_missing_seconds_is_malformed(self):
+        entry = _entry()
+        del entry["seconds"]
+        self._assert_failure(entry, detail="snapshot entry 0 is malformed")
+
+    def test_non_positive_seconds_is_malformed(self):
         self._assert_failure(
-            [_entry(take, seconds=2.786)],
-            [take],
-            detail="staged duration mismatch",
+            _entry(seconds=0), detail="snapshot entry 0 is malformed"
         )
+
+    def test_missing_r2_key_is_malformed(self):
+        entry = _entry()
+        del entry["r2_key"]
+        self._assert_failure(entry, detail="snapshot entry 0 is malformed")
 
     def test_non_adjacent_junction(self):
-        take = _take()
         self._assert_failure(
-            [_entry(take, to_item_id="item-3")],
-            [take],
+            _entry(to_item_id="item-3"),
             detail="not adjacent",
             junction="item-1 -> item-3",
         )
 
     def test_unknown_item_junction(self):
-        take = _take()
         self._assert_failure(
-            [_entry(take, to_item_id="missing")],
-            [take],
+            _entry(to_item_id="missing"),
             detail="not adjacent",
             junction="item-1 -> missing",
         )
 
     def test_duplicate_junction(self):
-        take = _take()
-        entry = _entry(take)
-        self._assert_failure(
-            [entry, dict(entry)], [take], detail="duplicated", takes_call=False
-        )
-
-    def test_checksum_mismatch_against_take_row(self):
-        take = _take()
-        self._assert_failure(
-            [_entry(take, sha256="c" * 64)],
-            [take],
-            detail="staged checksum mismatch",
-        )
-
-    def test_malformed_snapshot_checksum(self):
-        take = _take()
-        self._assert_failure(
-            [_entry(take, sha256=123)], [take], detail="checksum is malformed"
-        )
-
-    def test_byte_length_mismatch_against_take_row(self):
-        take = _take()
-        self._assert_failure(
-            [_entry(take, audio_bytes=999)],
-            [take],
-            detail="byte length mismatch",
-        )
-
-    def test_malformed_entry(self):
-        take = _take()
-        entry = _entry(take)
-        del entry["r2_key"]
-        self._assert_failure([entry], [take], detail="snapshot entry 0 is malformed")
-
-    def test_missing_seconds_is_malformed(self):
-        take = _take()
-        entry = _entry(take)
-        del entry["seconds"]
-        self._assert_failure([entry], [take], detail="snapshot entry 0 is malformed")
+        entry = _entry()
+        fetcher = _fetcher()
+        with pytest.raises(GlueSnapshotError) as excinfo:
+            _load(transitions=[entry, dict(entry)], fetcher=fetcher)
+        assert "duplicated" in excinfo.value.detail
 
     def test_logs_failed_event_with_stable_code(self, caplog):
-        take = _take(status="failed")
+        entry = _entry()
+        del entry["sha256"]
         with caplog.at_level("INFO", logger="sow_render_worker.pipeline"):
             with pytest.raises(GlueSnapshotError):
-                _load(transitions=[_entry(take)], takes=[take])
+                _load(transitions=[entry])
         events = [
             json.loads(record.getMessage())
             for record in caplog.records
@@ -494,21 +401,18 @@ class TestSnapshotValidationFailures:
 
 class TestDownloadFailure:
     def test_download_failure_is_visible_and_names_the_junction(self):
-        take = _take()
         fetcher = _fetcher()
         fetcher.download_glue.side_effect = GlueDownloadError(
             "Glue audio checksum mismatch for glue-take-1.wav"
         )
         with pytest.raises(GlueSnapshotError) as excinfo:
-            _load(transitions=[_entry(take)], takes=[take], fetcher=fetcher)
+            _load(transitions=[_entry()], fetcher=fetcher)
         error = excinfo.value
         assert error.code == "GLUE_AUDIO_UNAVAILABLE"
         assert "AI transition item-1 -> item-2" in str(error)
         assert "audio download failed" in error.detail
 
     def test_download_failure_does_not_return_partial_clips(self):
-        first = _take()
-        second = _take(id="take-2", ordinal=2)
         fetcher = _fetcher()
         fetcher.download_glue.side_effect = [
             "/tmp/cache/take-1.wav",
@@ -516,7 +420,13 @@ class TestDownloadFailure:
         ]
         with pytest.raises(GlueSnapshotError):
             _load(
-                transitions=[_entry(first), _entry(second, to_item_id="item-3")],
-                takes=[first, second],
+                transitions=[
+                    _entry(),
+                    _entry(
+                        take_id="take-2",
+                        from_item_id="item-2",
+                        to_item_id="item-3",
+                    ),
+                ],
                 fetcher=fetcher,
             )

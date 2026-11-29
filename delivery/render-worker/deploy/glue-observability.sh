@@ -8,6 +8,7 @@ FUNCTION_NAME="sow-glue-worker-standard"
 LOG_GROUP="/aws/lambda/${FUNCTION_NAME}"
 QUEUE_NAME="sow-glue-jobs"
 DLQ_NAME="sow-glue-jobs-dlq"
+SWEEP_RULE_NAME="${GLUE_SWEEP_RULE_NAME:-sow-glue-sweep}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -87,6 +88,18 @@ put_alarm() {
         "${ALARM_ACTIONS[@]}" >/dev/null
 }
 
+put_metric_filter() {
+    local filter_name="$1"
+    local pattern="$2"
+    local metric_name="$3"
+
+    info "Metric filter: $filter_name -> SOW/Glue/$metric_name"
+    aws_cmd logs put-metric-filter --log-group-name "$LOG_GROUP" \
+        --filter-name "$filter_name" \
+        --filter-pattern "%${pattern}%" \
+        --metric-transformations "metricName=${metric_name},metricNamespace=SOW/Glue,metricValue=1"
+}
+
 check_prerequisites
 ensure_log_group
 aws_cmd logs put-retention-policy --log-group-name "$LOG_GROUP" --retention-in-days 14
@@ -97,6 +110,26 @@ put_alarm sow-glue-queue-age ApproximateAgeOfOldestMessage AWS/SQS Maximum 60 2 
     GreaterThanThreshold "Name=QueueName,Value=${QUEUE_NAME}" "Check Glue queue backlog."
 put_alarm sow-glue-lambda-errors Errors AWS/Lambda Sum 60 1 0 \
     GreaterThanThreshold "Name=FunctionName,Value=${FUNCTION_NAME}" "Inspect Glue Lambda errors."
+
+# Structured Glue event names in the Lambda JSON log message. The sweep emits
+# each aggregate only when nonzero; CloudWatch never queries Postgres.
+put_metric_filter sow-glue-provider-queued 'glue\.provider\.queued' GlueProviderQueued
+put_metric_filter sow-glue-provider-poll 'glue\.provider\.poll' GlueProviderPoll
+put_metric_filter sow-glue-provider-fallback 'glue\.provider\.fallback' GlueProviderFallback
+put_metric_filter sow-glue-job-recovered 'glue\.job\.recovered' GlueJobRecovered
+put_metric_filter sow-glue-job-stalled 'glue\.job\.stalled' GlueJobStalled
+
+put_alarm sow-glue-job-stalled GlueJobStalled SOW/Glue Sum 300 1 0 \
+    GreaterThanThreshold "" "A Glue job is overdue by >10 min or has a heartbeat stale for >20 min."
+put_alarm sow-glue-provider-fallback GlueProviderFallback SOW/Glue Sum 300 1 0 \
+    GreaterThanThreshold "" "Glue advanced or failed over to another provider; inspect the attempt route."
+put_alarm sow-glue-job-recovered GlueJobRecovered SOW/Glue Sum 300 1 0 \
+    GreaterThanThreshold "" "The sweep recovered a stranded Glue job; check for a dispatch or claim crash."
+
+# A scheduler invocation that EventBridge could not deliver leaves every due
+# job waiting for the next manual sweep, so alarm on it directly.
+put_alarm sow-glue-sweep-failed FailedInvocations AWS/Events Sum 60 1 0 \
+    GreaterThanThreshold "Name=RuleName,Value=${SWEEP_RULE_NAME}" "The Glue sweep rule failed to invoke the Lambda; due jobs are not being recovered."
 
 
 if [[ "${GLUE_RUNPOD_ALERTS:-0}" == 1 ]]; then

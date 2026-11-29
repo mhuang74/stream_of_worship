@@ -159,6 +159,8 @@ class FakeStore:
         self.read_errors = read_errors
         self.reads = 0
         self.puts: list[tuple[str, bytes]] = []
+        self.copies: list[tuple[str, str, int]] = []
+        self.objects: dict[str, bytes] = {}
 
     def read_raw(self, job):
         self.reads += 1
@@ -169,6 +171,19 @@ class FakeStore:
 
     def put_take(self, key, wav_bytes):
         self.puts.append((key, wav_bytes))
+        self.objects.setdefault(key, wav_bytes)
+
+    def copy_object(self, source_key, destination_key, *, expected_bytes):
+        assert len(self.objects[source_key]) == expected_bytes
+        self.copies.append((source_key, destination_key, expected_bytes))
+        self.objects.setdefault(destination_key, self.objects[source_key])
+
+    def head_size(self, key):
+        value = self.objects.get(key)
+        return None if value is None else len(value)
+
+    def delete_object(self, key):
+        self.objects.pop(key, None)
 
 
 class FakeConn:
@@ -209,12 +224,20 @@ def harness(monkeypatch):
         inserted: list[dict] = []
         selected: list[dict] = []
         finished: list[dict] = []
+        failed: list[dict] = []
+        consumed: list[tuple[str, int]] = []
+        notices: list[dict] = []
 
         def current(_conn, job_id, user_id):
             return state.get("current")
 
         def read_items(_conn, _songset_id):
             return state["items"]
+
+        def current_inputs(_conn, _job):
+            if state.get("stale"):
+                raise spine._StaleJunction("Descriptor changed")
+            return SimpleNamespace(canonical_json=_job.descriptor_json)
 
         def insert(_conn, **kwargs):
             inserted.append(kwargs)
@@ -237,6 +260,18 @@ def harness(monkeypatch):
             )
             return SimpleNamespace(id=job_id)
 
+        def fail_job(_conn, job_id, user_id, **kwargs):
+            failed.append({"job_id": job_id, **kwargs})
+            return SimpleNamespace(id=job_id)
+
+        def consume(_conn, job_id, user_id):
+            consumed.append((job_id, user_id))
+            return True
+
+        def notice(_conn, **kwargs):
+            notices.append(kwargs)
+            return True
+
         state.update(
             current=job,
             items=items,
@@ -245,14 +280,23 @@ def harness(monkeypatch):
             inserted=inserted,
             selected=selected,
             finished=finished,
+            failed=failed,
+            consumed=consumed,
+            notices=notices,
             events=[],
         )
         monkeypatch.setattr(glue_staging, "get_glue_job", current)
+        monkeypatch.setattr(glue_staging, "get_glue_job_for_update", current)
         monkeypatch.setattr(glue_staging, "read_songset_items_for_glue", read_items)
+        monkeypatch.setattr(spine, "current_inputs", current_inputs)
         monkeypatch.setattr(glue_staging, "insert_glue_take_if_absent", insert)
-        monkeypatch.setattr(glue_staging, "select_glue_take_for_junction", select)
         monkeypatch.setattr(glue_staging, "finish_glue_job_ready", finish)
+        monkeypatch.setattr(glue_staging, "finish_glue_job", fail_job)
+        monkeypatch.setattr(glue_staging, "consume_glue_reservation", consume)
+        monkeypatch.setattr(glue_staging, "insert_glue_notification", notice)
+        monkeypatch.setattr(glue_staging, "prune_glue_notifications", lambda *a, **k: 0)
         monkeypatch.setattr(spine, "heartbeat_glue_job", lambda *a, **k: True)
+        monkeypatch.setattr(spine, "_release_unconsumed_reservation", lambda *a, **k: True)
         monkeypatch.setattr(spine, "_sleep", lambda _seconds: None)
         return state
 
@@ -506,7 +550,7 @@ class TestPrepareStagedTake:
 
 
 class TestFinalizeStaging:
-    def test_compose_success_stages_a_ready_take_and_selects_it(self, harness):
+    def test_compose_success_stages_a_ready_take_with_one_notice(self, harness):
         raw = _response_bytes()
         store = FakeStore(raw)
         state = harness(_job(), _items(), store)
@@ -519,6 +563,7 @@ class TestFinalizeStaging:
         insert = state["inserted"][0]
         assert insert["take_id"] == "99999999-8888-4777-8666-555555555555"
         assert insert["status"] == "ready"
+        assert insert["audio_bytes"] == len(store.puts[0][1])
         assert insert["seconds"] == pytest.approx(GENERATION_SECONDS, abs=1e-6)
         assert insert["r2_key"] == (
             "glues/42/" + "d" * 64 + "/take-99999999-8888-4777-8666-555555555555.wav"
@@ -527,15 +572,29 @@ class TestFinalizeStaging:
         assert metrics["status"] == "ok"
         assert len(metrics["audioSha256"]) == 64
         assert len(store.puts) == 1
-        assert store.puts[0][0] == insert["r2_key"]
+        assert store.puts[0][0] == (
+            "glue-simdps-tmp/staged/42/jobs/11111111-2222-3333-4444-555555555555/"
+            "99999999-8888-4777-8666-555555555555.wav"
+        )
+        assert store.copies == [
+            (store.puts[0][0], insert["r2_key"], len(store.puts[0][1]))
+        ]
         assert hashlib.sha256(store.puts[0][1]).hexdigest() == metrics["audioSha256"]
-        assert len(state["selected"]) == 1
-        assert state["selected"][0]["descriptor_key"] == "d" * 64
+        assert state["selected"] == []
+        assert state["consumed"] == [(state["current"].id, state["current"].user_id)]
+        assert state["notices"] == [
+            {
+                "job_id": state["current"].id,
+                "user_id": state["current"].user_id,
+                "songset_id": state["current"].songset_id,
+                "kind": "ready",
+            }
+        ]
         assert state["finished"] == [
             {
                 "job_id": state["current"].id,
                 "resulting_take_id": insert["take_id"],
-                "active_take_id": insert["take_id"],
+                "active_take_id": None,
             }
         ]
         events = [event for event, _fields in state["events"]]
@@ -555,7 +614,8 @@ class TestFinalizeStaging:
         assert store.reads == 1
         assert len(state["inserted"]) == 1
         assert len(state["finished"]) == 1
-        assert state["finished"][0]["active_take_id"] == state["inserted"][0]["take_id"]
+        assert state["finished"][0]["active_take_id"] is None
+        assert len(state["notices"]) == 1
         assert state["conn"].commits == 1
 
     def test_transient_r2_read_error_is_retried_within_the_free_policy(self, harness):
@@ -613,6 +673,7 @@ class TestFinalizeStaging:
         monkeypatch.setattr(spine, "finish_glue_job", finish)
         monkeypatch.setattr(spine, "get_glue_job", lambda *a, **k: None)
         monkeypatch.setattr(spine, "_release_unconsumed_reservation", lambda *a, **k: False)
+        monkeypatch.setattr(spine, "insert_glue_notification", lambda *a, **k: True)
         spine._handle_failure(
             FakeConn(),
             state["current"],
@@ -644,6 +705,7 @@ class TestFinalizeStaging:
                 wav_bytes=raw,
             ),
             wav_sha256="e" * 64,
+            store=store,
             log=_log(state),
         )
 
@@ -653,17 +715,48 @@ class TestFinalizeStaging:
         events = [event for event, _fields in state["events"]]
         assert "glue.staging.replay" in events
 
-    def test_descriptor_drift_retains_take_but_leaves_it_unselected(self, harness):
+    def test_descriptor_drift_fails_free_without_a_ready_take(self, harness):
         raw = _response_bytes()
         store = FakeStore(raw)
         drifted = datetime(2026, 11, 22, 11, 0, tzinfo=timezone.utc)
         state = harness(_job(), _items(updated_at=drifted), store)
+        state["stale"] = True
 
         finalize_staging(state["conn"], _job(), _log(state), r2_store=store)
 
-        assert len(state["inserted"]) == 1
+        assert state["inserted"] == []
         assert state["selected"] == []
-        assert state["finished"][0]["resulting_take_id"] == state["inserted"][0]["take_id"]
-        assert state["finished"][0]["active_take_id"] is None
+        assert state["consumed"] == []
+        assert state["finished"] == []
+        assert state["failed"][0]["phase"] == "failed"
+        assert state["failed"][0]["retry_kind"] == "free"
+        assert state["notices"][0]["kind"] == "failed"
         events = [event for event, _fields in state["events"]]
         assert "glue.staging.stale" in events
+
+    def test_cancelled_job_creates_no_ready_take_or_notice(self, harness):
+        raw = _response_bytes()
+        store = FakeStore(raw)
+        job = _job(phase="cancelled", active=False)
+        state = harness(job, _items(), store)
+
+        recorded = glue_staging.record_staged_take(
+            state["conn"],
+            job,
+            prepared=SimpleNamespace(
+                seconds=GENERATION_SECONDS,
+                status="ok",
+                reasons=(),
+                metrics={"status": "ok"},
+                wav_bytes=raw,
+            ),
+            wav_sha256="e" * 64,
+            store=store,
+            log=_log(state),
+        )
+
+        assert recorded is False
+        assert state["inserted"] == []
+        assert state["consumed"] == []
+        assert state["notices"] == []
+        assert state["finished"] == []

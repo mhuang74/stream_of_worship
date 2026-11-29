@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { resolveUserLocale } from "@/lib/i18n/server";
+import { isGlueVersionUiEnabled } from "@/lib/glue/rollout";
 import {
   getDashboardStats,
   getRecentSongsets,
@@ -31,6 +32,7 @@ export default async function HomePage() {
 
   return (
     <HomePageClient
+      enableGlueVersions={isGlueVersionUiEnabled()}
       locale={locale}
       userName={session.user.name}
       stats={stats}

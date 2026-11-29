@@ -20,6 +20,8 @@ DLQ_NAME="${QUEUE_NAME}-dlq"
 LOG_GROUP="/aws/lambda/${FUNCTION_NAME}"
 QUEUE_URL="https://sqs.${AWS_REGION}.amazonaws.com/${ACCOUNT_ID}/${QUEUE_NAME}"
 DLQ_URL="https://sqs.${AWS_REGION}.amazonaws.com/${ACCOUNT_ID}/${DLQ_NAME}"
+SWEEP_RULE_NAME="${GLUE_SWEEP_RULE_NAME:-sow-glue-sweep}"
+SWEEP_POLICY_NAME="${GLUE_SWEEP_POLICY_NAME:-sow-glue-sweep-queue}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -118,7 +120,7 @@ for name, default in (
     ("SOW_GLUE_ELEVENLABS_SECONDS", "60"),
     ("SOW_GLUE_MODAL_HEDGE_SECONDS", "180"),
     ("SOW_GLUE_SIMDPS_SECONDS", "300"),
-    ("SOW_GLUE_MODAL_ENVIRONMENT", "main"),
+    ("SOW_GLUE_MODAL_ENVIRONMENT", "glue-production"),
 ):
     variables[name] = os.environ.get(name, default)
 elevenlabs = int(variables["SOW_GLUE_ELEVENLABS_SECONDS"])
@@ -285,8 +287,102 @@ create_event_source_mapping() {
     }
 }
 
+# ── Sweep queue permissions + EventBridge rule ─────────────────────────────
+# The sweep runs inside the Lambda and enqueues due work on the existing Glue
+# queue. AWSLambdaSQSQueueExecutionRole covers consume-only actions, so add an
+# inline policy scoped to this queue for the two send-side actions.
+ensure_lambda_queue_permissions() {
+    local queue_arn policy_json
+    queue_arn=$(aws_cmd sqs get-queue-attributes \
+        --queue-url "$QUEUE_URL" \
+        --attribute-names QueueArn \
+        --query 'Attributes.QueueArn' \
+        --output text)
+    policy_json=$(python3 - "$queue_arn" <<'PY'
+import json
+import sys
+
+print(json.dumps({
+    "Version": "2012-10-17",
+    "Statement": [{
+        "Effect": "Allow",
+        "Action": ["sqs:SendMessage", "sqs:GetQueueUrl"],
+        "Resource": sys.argv[1],
+    }],
+}, separators=(",", ":")))
+PY
+)
+    info "Ensuring Lambda queue send permission: $QUEUE_NAME"
+    aws_cmd iam put-role-policy \
+        --role-name "$ROLE_NAME" \
+        --policy-name "$SWEEP_POLICY_NAME" \
+        --policy-document "$policy_json" >/dev/null
+}
+
+create_or_update_sweep_rule() {
+    local function_arn rule_arn targets input state add_output
+    function_arn="arn:aws:lambda:${AWS_REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
+    rule_arn="arn:aws:events:${AWS_REGION}:${ACCOUNT_ID}:rule/${SWEEP_RULE_NAME}"
+
+    info "Ensuring EventBridge sweep rule: $SWEEP_RULE_NAME (rate 1 minute)"
+    aws_cmd events put-rule \
+        --name "$SWEEP_RULE_NAME" \
+        --schedule-expression "rate(1 minute)" \
+        --state ENABLED \
+        --description "Recover due Glue jobs with kind=glue.sweep." >/dev/null
+
+    # Least privilege: only this rule may invoke this function. Re-running the
+    # script leaves the existing statement in place.
+    if ! add_output=$(aws_cmd lambda add-permission \
+        --function-name "$FUNCTION_NAME" \
+        --statement-id "${SWEEP_RULE_NAME}-invoke" \
+        --action lambda:InvokeFunction \
+        --principal events.amazonaws.com \
+        --source-arn "$rule_arn" 2>&1); then
+        if [[ "$add_output" != *ResourceConflictException* ]]; then
+            error "Could not grant EventBridge invoke permission: $add_output"
+            exit 1
+        fi
+    fi
+
+    targets=$(python3 - "$function_arn" <<'PY'
+import json
+import sys
+
+print(json.dumps([{
+    "Id": "glue-sweep",
+    "Arn": sys.argv[1],
+    "Input": json.dumps({"kind": "glue.sweep"}, separators=(",", ":")),
+}], separators=(",", ":")))
+PY
+)
+    aws_cmd events put-targets --rule "$SWEEP_RULE_NAME" --targets "$targets" >/dev/null
+    aws_cmd events tag-resource --resource-arn "$rule_arn" --tags Key=project,Value=Glue >/dev/null
+
+    input=$(aws_cmd events list-targets-by-rule \
+        --rule "$SWEEP_RULE_NAME" \
+        --query "Targets[?Id=='glue-sweep'].Input | [0]" \
+        --output text)
+    python3 - "$input" <<'PY'
+import json
+import sys
+
+target = json.loads(sys.argv[1])
+if target.get("kind") != "glue.sweep":
+    raise SystemExit(f"Sweep target input is {target!r}, expected kind=glue.sweep")
+PY
+    state=$(aws_cmd events describe-rule --name "$SWEEP_RULE_NAME" --query State --output text)
+    [[ "$state" == "ENABLED" ]] || {
+        error "Sweep rule $SWEEP_RULE_NAME is not ENABLED."
+        exit 1
+    }
+    info "Sweep rule ready: $SWEEP_RULE_NAME -> $FUNCTION_NAME {kind:glue.sweep}"
+}
+
 check_prerequisites
 create_sqs_queues
 create_or_update_lambda
+ensure_lambda_queue_permissions
 create_event_source_mapping
-info "$FUNCTION_NAME ready. New queue mappings are disabled."
+create_or_update_sweep_rule
+info "$FUNCTION_NAME ready. New queue mappings are disabled; the sweep rule is enabled."

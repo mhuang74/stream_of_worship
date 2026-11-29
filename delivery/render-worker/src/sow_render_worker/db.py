@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from uuid import uuid4
 
 import psycopg2
 import psycopg2.extras
@@ -141,9 +142,12 @@ class GlueJob:
     active: bool
     dispatch_state: str
     attempt_id: str
-    pending_take_id: str
+    pending_take_id: Optional[str]
     take_ordinal: int
     seed: int
+    mode: str = "standard"
+    version_number: Optional[int] = None
+    next_poll_at: Optional[datetime] = None
     expected_from_updated_at: Optional[datetime] = None
     expected_to_updated_at: Optional[datetime] = None
     dispatch_attempt: int = 0
@@ -187,6 +191,7 @@ class GlueTake:
     metrics_json: str = "{}"
     reasons_json: str = "[]"
     error_code: Optional[str] = None
+    audio_bytes: Optional[int] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -218,15 +223,18 @@ def _row_to_glue_job(row: dict[str, Any]) -> GlueJob:
         to_item_id=row["to_item_id"] or row["boundary_item_id"],
         target=row.get("target", "junction"),
         boundary_revision=row.get("boundary_revision"),
+        mode=row.get("mode") or "standard",
+        version_number=row.get("version_number"),
+        next_poll_at=row.get("next_poll_at"),
         client_request_id=_uuid_str(row["client_request_id"]) or "",
-        take_mode=row["take_mode"],
+        take_mode=row.get("take_mode") or "new-take",
         descriptor_key=row["descriptor_key"],
         descriptor_json=row["descriptor_json"],
         phase=row["phase"],
         active=row["active"],
         dispatch_state=row["dispatch_state"],
         attempt_id=_uuid_str(row["attempt_id"]) or "",
-        pending_take_id=_uuid_str(row["pending_take_id"]) or "",
+        pending_take_id=_uuid_str(row["pending_take_id"]),
         take_ordinal=row["take_ordinal"],
         seed=row["seed"],
         expected_from_updated_at=row.get("expected_from_updated_at"),
@@ -271,6 +279,7 @@ def _row_to_glue_take(row: dict[str, Any]) -> GlueTake:
         metrics_json=row.get("metrics_json") or "{}",
         reasons_json=row.get("reasons_json") or "[]",
         error_code=row.get("error_code"),
+        audio_bytes=row.get("audio_bytes"),
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
     )
@@ -726,6 +735,26 @@ def get_glue_job(
     return _row_to_glue_job(row)
 
 
+def get_glue_job_for_update(
+    conn: psycopg2.extensions.connection,
+    job_id: str,
+    user_id: int,
+) -> Optional[GlueJob]:
+    """Lock the owner and job in the same order as webapp audio deletion."""
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute('SELECT id FROM "user" WHERE id = %s FOR UPDATE', (user_id,))
+        if cur.fetchone() is None:
+            return None
+        cur.execute(
+            "SELECT * FROM glue_jobs WHERE id = %s AND user_id = %s FOR UPDATE",
+            (job_id, user_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    return _row_to_glue_job(row)
+
+
 def claim_glue_job(
     conn: psycopg2.extensions.connection,
     job_id: str,
@@ -798,6 +827,7 @@ GLUE_JOB_MUTABLE_FIELDS = frozenset(
         "error_code",
         "error_detail",
         "heartbeat_at",
+        "next_poll_at",
         "started_at",
         "finished_at",
     }
@@ -898,13 +928,7 @@ _BOUNDARY_SNAPSHOT_GUARD = """
         LEFT JOIN recordings r ON r.hash_prefix = si.recording_hash_prefix
         WHERE ss.id = glue_jobs.songset_id AND ss.user_id = glue_jobs.user_id
         AND si.id = glue_jobs.boundary_item_id
-        AND si.updated_at = glue_jobs.expected_from_updated_at
         AND r.deleted_at IS NULL
-        AND ss.boundary_settings->glue_jobs.target->>'enabled' = 'true'
-        AND ss.boundary_settings->glue_jobs.target->>'beats' =
-            glue_jobs.descriptor_json::jsonb->>'beats'
-        AND (ss.boundary_settings->glue_jobs.target->>'revision')
-            IS NOT DISTINCT FROM glue_jobs.boundary_revision
         AND NOT EXISTS (
             SELECT 1 FROM songset_items neighbor
             LEFT JOIN recordings nr ON nr.hash_prefix = neighbor.recording_hash_prefix
@@ -922,8 +946,6 @@ _GLUE_SNAPSHOT_GUARD = f"""
         FROM songset_items a JOIN songset_items b ON b.songset_id = a.songset_id
         WHERE a.id = glue_jobs.from_item_id AND b.id = glue_jobs.to_item_id
         AND a.songset_id = glue_jobs.songset_id
-        AND a.updated_at = glue_jobs.expected_from_updated_at
-        AND b.updated_at = glue_jobs.expected_to_updated_at
         AND a.position < b.position
         AND NOT EXISTS (
             SELECT 1 FROM songset_items between_items
@@ -944,13 +966,16 @@ def record_provider_contact(
     *,
     claim_heartbeat: datetime | None = None,
     verify_junction: bool = False,
+    next_poll_at: datetime | None = None,
 ) -> bool:
-    """Consume the reservation and record contact in one compare-and-set.
+    """Record durable provider intent in one compare-and-set.
 
-    This is the competing transition against cancellation: it succeeds only
-    while ``provider_contacted`` is false and the job is not cancelled. Returns
-    False when cancellation (or another worker attempt) won, in which case no
-    reservation was consumed and the caller must not send a provider request.
+    Quota is *not* consumed here: the reservation stays ``reserved`` until the
+    take becomes ready, so a provider failure after contact is free. The CAS is
+    the competing transition against cancellation and a second worker: it
+    succeeds only while ``provider_contacted`` is false and the job is not
+    cancelled. Returns False when cancellation (or another attempt) won, in
+    which case the caller must not send a provider request.
     """
     job_phase = _GLUE_PROVIDER_JOB_PHASE.get(provider_phase)
     if job_phase is None:
@@ -964,26 +989,23 @@ def record_provider_contact(
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "UPDATE glue_jobs SET "
-                "provider_contacted = true, paid_reservation_state = %s, "
-                "phase = %s, provider_phase = %s, updated_at = %s, provider_context_json = %s "
+                "provider_contacted = true, "
+                "phase = %s, provider_phase = %s, updated_at = %s, "
+                "provider_context_json = %s, "
+                "next_poll_at = COALESCE(%s::timestamptz, next_poll_at) "
                 "WHERE id = %s AND user_id = %s "
                 "AND provider_contacted = false AND phase = 'preparing' AND active "
                 "AND (%s::timestamptz IS NULL OR heartbeat_at = %s) "
                 f"{snapshot_guard} RETURNING id",
-                ("consumed", job_phase, provider_phase, now,
+                (job_phase, provider_phase, now,
                  psycopg2.extras.Json(provider_context) if provider_context else None,
+                 next_poll_at,
                  job_id, user_id, claim_heartbeat, claim_heartbeat),
             )
             row = cur.fetchone()
         if not row:
             conn.rollback()
             return False
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE glue_paid_attempts SET state = %s, consumed_at = %s "
-                "WHERE glue_job_id = %s AND user_id = %s",
-                ("consumed", now, job_id, user_id),
-            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -993,34 +1015,212 @@ def record_provider_contact(
     return True
 
 
-def update_glue_cascade(conn, job, route, *, submission_phase=None, raw=None):
-    """Persist an attempt or outcome under the current delivery lease."""
+def save_glue_route(
+    conn: psycopg2.extensions.connection,
+    job: GlueJob,
+    route: dict[str, Any],
+    *,
+    expected_heartbeat: datetime | None = None,
+    next_poll_at: datetime | None = None,
+    heartbeat_null: bool = False,
+    raw: tuple[str, str, int] | None = None,
+    provider_status: int | None = None,
+    phase: str | None = None,
+) -> bool:
+    """Persist v4 route progress under the delivery's heartbeat lease.
+
+    One UPDATE carries the optional idle schedule, so callers never need a
+    second write between a provider response and returning to the scheduler.
+    """
     now = datetime.now(timezone.utc)
-    updates = ["provider_context_json = %s", "heartbeat_at = %s", "updated_at = %s"]
-    params = [psycopg2.extras.Json(route), now, now]
-    if submission_phase:
-        updates.extend(["phase = %s", "provider_phase = %s"])
-        params.extend([_GLUE_PROVIDER_JOB_PHASE[submission_phase], submission_phase])
-    if raw:
+    updates = ["provider_context_json = %s", "updated_at = %s"]
+    params: list[Any] = [psycopg2.extras.Json(route), now]
+    if next_poll_at is not None:
+        updates.append("next_poll_at = %s")
+        params.append(next_poll_at)
+    if heartbeat_null:
+        updates.append("heartbeat_at = NULL")
+    if raw is not None:
         updates.extend([
-            "phase = 'storing-response'", "raw_response_r2_key = %s",
-            "raw_response_sha256 = %s", "raw_response_bytes = %s",
+            "phase = 'storing-response'",
+            "raw_response_r2_key = %s",
+            "raw_response_sha256 = %s",
+            "raw_response_bytes = %s",
         ])
         params.extend(raw)
-    params.extend([job.id, job.user_id, job.heartbeat_at])
-    guard = _GLUE_SNAPSHOT_GUARD if submission_phase else ""
-    with conn.cursor() as cur:
+    elif phase is not None:
+        updates.append("phase = %s")
+        params.append(phase)
+    if provider_status is not None:
+        updates.append("provider_status = %s")
+        params.append(provider_status)
+    params.extend([job.id, job.user_id, expected_heartbeat])
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
-            f"UPDATE glue_jobs SET {', '.join(updates)} WHERE id = %s AND user_id = %s "
-            "AND active AND provider_contacted AND phase IN ('uploading', 'composing') "
-            "AND heartbeat_at = %s AND provider_context_json->>'provider' = 'cascade' "
-            f"AND provider_context_json->>'version' IN ('2', '3') {guard} RETURNING id",
+            f"UPDATE glue_jobs SET {', '.join(updates)} "
+            "WHERE id = %s AND user_id = %s AND active "
+            "AND heartbeat_at IS NOT DISTINCT FROM %s::timestamptz "
+            "RETURNING heartbeat_at, next_poll_at",
             params,
         )
-        if cur.fetchone() is None:
-            return False
-    job.heartbeat_at = now
+        row = cur.fetchone()
+    if row is None:
+        return False
+    job.heartbeat_at = row["heartbeat_at"]
+    job.next_poll_at = row["next_poll_at"]
+    job.provider_context_json = route
+    if raw is not None:
+        job.phase = "storing-response"
+        job.raw_response_r2_key, job.raw_response_sha256, job.raw_response_bytes = raw
+    elif phase is not None:
+        job.phase = phase
+    if provider_status is not None:
+        job.provider_status = provider_status
     return True
+
+
+def claim_glue_job_for_poll(
+    conn: psycopg2.extensions.connection,
+    job_id: str,
+    user_id: int,
+) -> tuple[Optional[GlueJob], bool]:
+    """Claim one due scheduled poll in a single UPDATE.
+
+    An idle between-poll row has ``heartbeat_at IS NULL`` and a future
+    ``next_poll_at``. Only the owner of the due slot may claim it; a duplicate
+    delivery, a future-due idle row, a fresh running owner, and a terminal row
+    all return without side effects.
+    """
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(seconds=GLUE_CLAIM_STALE_SECONDS)
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "UPDATE glue_jobs SET heartbeat_at = %s, next_poll_at = NULL, updated_at = %s "
+            "WHERE id = %s AND user_id = %s AND active "
+            "AND next_poll_at IS NOT NULL AND next_poll_at <= %s "
+            "AND (heartbeat_at IS NULL OR heartbeat_at < %s) "
+            "RETURNING *",
+            (now, now, job_id, user_id, now, stale_before),
+        )
+        row = cur.fetchone()
+        if row:
+            return _row_to_glue_job(row), True
+        cur.execute(
+            "SELECT * FROM glue_jobs WHERE id = %s AND user_id = %s",
+            (job_id, user_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None, False
+    return _row_to_glue_job(row), False
+
+
+def select_due_glue_jobs(
+    conn: psycopg2.extensions.connection,
+    limit: int = 100,
+) -> tuple[list[GlueJob], int, int]:
+    """Repair stranded schedules, then read due ids ordered by due time.
+
+    Runs inside the caller's short transaction. The sweeper commits this read
+    before sending any SQS message, so no database lock is held across I/O.
+    Returns ``(jobs, repaired, stalled)`` where ``stalled`` counts every active
+    job whose due time is more than 10 minutes overdue or whose heartbeat is
+    more than 20 minutes stale.
+    """
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(seconds=GLUE_CLAIM_STALE_SECONDS)
+    stalled_due_before = now - timedelta(seconds=600)
+    stalled_heartbeat_before = now - timedelta(seconds=1200)
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "UPDATE glue_jobs SET next_poll_at = %s, updated_at = %s "
+            "WHERE active AND next_poll_at IS NULL "
+            "AND (phase = 'queued' OR heartbeat_at IS NULL OR heartbeat_at < %s) "
+            "RETURNING id, heartbeat_at",
+            (now, now, stale_before),
+        )
+        repaired_rows = cur.fetchall()
+        repaired = len(repaired_rows)
+        cur.execute(
+            "SELECT * FROM glue_jobs WHERE active "
+            "AND next_poll_at IS NOT NULL AND next_poll_at <= %s "
+            "AND (phase = 'queued' OR heartbeat_at IS NULL OR heartbeat_at < %s) "
+            "ORDER BY next_poll_at ASC, created_at ASC, id ASC LIMIT %s",
+            (now, stale_before, int(limit)),
+        )
+        rows = cur.fetchall()
+        cur.execute(
+            "SELECT count(*) AS count FROM glue_jobs WHERE active AND ("
+            "(next_poll_at IS NOT NULL AND next_poll_at < %s) "
+            "OR (heartbeat_at IS NOT NULL AND heartbeat_at < %s))",
+            (stalled_due_before, stalled_heartbeat_before),
+        )
+        stalled_row = cur.fetchone()
+    jobs = [_row_to_glue_job(row) for row in rows]
+    return jobs, repaired, int((stalled_row or {}).get("count") or 0)
+
+
+def consume_glue_reservation(
+    conn: psycopg2.extensions.connection,
+    job_id: str,
+    user_id: int,
+) -> bool:
+    """Consume the still-reserved attempt exactly once when a take is ready."""
+    now = datetime.now(timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE glue_paid_attempts SET state = %s, consumed_at = %s "
+            "WHERE glue_job_id = %s AND user_id = %s AND state = %s "
+            "RETURNING id",
+            ("consumed", now, job_id, user_id, "reserved"),
+        )
+        consumed = cur.fetchone() is not None
+        cur.execute(
+            "UPDATE glue_jobs SET paid_reservation_state = %s, updated_at = %s "
+            "WHERE id = %s AND user_id = %s AND paid_reservation_state = %s",
+            ("consumed", now, job_id, user_id, "reserved"),
+        )
+    return consumed
+
+
+def insert_glue_notification(
+    conn: psycopg2.extensions.connection,
+    *,
+    job_id: str,
+    user_id: int,
+    songset_id: str,
+    kind: str,
+) -> bool:
+    """Insert the one ephemeral completion notice for a job (idempotent)."""
+    if kind not in ("ready", "failed"):
+        raise ValueError(f"Unknown Glue notification kind: {kind!r}")
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            "INSERT INTO glue_notifications (id, job_id, user_id, songset_id, kind) "
+            "VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (job_id) DO NOTHING RETURNING id",
+            (str(uuid4()), job_id, user_id, songset_id, kind),
+        )
+        return cur.fetchone() is not None
+
+
+def prune_glue_notifications(
+    conn: psycopg2.extensions.connection,
+    user_id: int,
+    limit: int = 50,
+) -> int:
+    """Keep only the newest ``limit`` unread notices for one user."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM glue_notifications WHERE id IN ("
+            "SELECT id FROM glue_notifications WHERE user_id = %s "
+            "ORDER BY created_at DESC, id DESC OFFSET %s"
+            ")",
+            (user_id, int(limit)),
+        )
+        return cur.rowcount
 
 
 def update_runpod_contact(
@@ -1154,7 +1354,8 @@ def finish_glue_job(
         cur.execute(
             "UPDATE glue_jobs SET "
             "phase = %s, active = %s, error_code = %s, error_detail = %s, "
-            "retry_kind = %s, finished_at = %s, updated_at = %s "
+            "retry_kind = %s, finished_at = %s, updated_at = %s, "
+            "next_poll_at = NULL, heartbeat_at = NULL "
             "WHERE id = %s AND user_id = %s AND active "
             "AND (%s::boolean IS NULL OR provider_contacted = %s) "
             "AND (%s::timestamptz IS NULL OR heartbeat_at = %s) "
@@ -1320,6 +1521,7 @@ def insert_glue_take_if_absent(
     raw_response_bytes: Optional[int],
     metrics_json: str,
     reasons_json: str,
+    audio_bytes: Optional[int] = None,
 ) -> tuple[GlueTake, bool]:
     """Insert the immutable take row once; a replay returns the stored row.
 
@@ -1332,8 +1534,8 @@ def insert_glue_take_if_absent(
             "INSERT INTO glue_takes ("
             "id, user_id, descriptor_key, descriptor_json, ordinal, seed, status, "
             "r2_key, seconds, raw_response_r2_key, raw_response_sha256, raw_response_bytes, "
-            "metrics_json, reasons_json"
-            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "metrics_json, reasons_json, audio_bytes"
+            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (id) DO NOTHING "
             "RETURNING *",
             (
@@ -1351,6 +1553,7 @@ def insert_glue_take_if_absent(
                 raw_response_bytes,
                 metrics_json,
                 reasons_json,
+                audio_bytes,
             ),
         )
         row = cur.fetchone()
@@ -1370,16 +1573,17 @@ def finish_glue_job_ready(
     user_id: int,
     *,
     resulting_take_id: str,
-    active_take_id: Optional[str],
+    active_take_id: Optional[str] = None,
 ) -> Optional[GlueJob]:
-    """Move a staging job to ready, preserving any concurrent terminal phase."""
+    """Move a staging job to ready without touching the user's selection."""
     now = datetime.now(timezone.utc)
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             "UPDATE glue_jobs SET "
             "phase = %s, active = %s, resulting_take_id = %s, active_take_id = %s, "
+            "pending_take_id = NULL, "
             "error_code = NULL, error_detail = NULL, retry_kind = NULL, "
-            "finished_at = %s, updated_at = %s "
+            "finished_at = %s, updated_at = %s, next_poll_at = NULL, heartbeat_at = NULL "
             "WHERE id = %s AND user_id = %s AND phase = ANY(%s) "
             "RETURNING *",
             (

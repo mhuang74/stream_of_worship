@@ -92,7 +92,10 @@ describe("PATCH /api/songsets/[id]/items AI-transition selection", () => {
   it("returns 401 when not authenticated", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValue(null);
     const response = await PATCH(
-      patchRequest({ itemId: "item-a", glueEnabled: true }),
+      patchRequest({
+        itemId: "item-a",
+        glueActiveTakeId: "6b7f9c34-1c2b-4c4d-8a3a-1b2c3d4e5f60",
+      }),
       params
     );
     expect(response.status).toBe(401);
@@ -112,7 +115,10 @@ describe("PATCH /api/songsets/[id]/items AI-transition selection", () => {
     vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
     mockUpdate.mockResolvedValue(null);
     const response = await PATCH(
-      patchRequest({ itemId: "item-a", glueEnabled: true }),
+      patchRequest({
+        itemId: "item-a",
+        glueActiveTakeId: "6b7f9c34-1c2b-4c4d-8a3a-1b2c3d4e5f60",
+      }),
       params
     );
     expect(response.status).toBe(404);
@@ -158,8 +164,6 @@ describe("PATCH /api/songsets/[id]/items AI-transition selection", () => {
     mockUpdate.mockResolvedValue(DETAIL as never);
     const body = {
       itemId: "item-a",
-      glueEnabled: true,
-      glueBeats: 8,
       glueActiveTakeId: "6b7f9c34-1c2b-4c4d-8a3a-1b2c3d4e5f60",
     };
     const response = await PATCH(patchRequest(body), params);

@@ -5,12 +5,7 @@ import { GET } from "@/app/api/songsets/[id]/glue-quote/route";
 import { auth } from "@/lib/auth";
 import { getGlueQuote, GlueQuoteError } from "@/lib/glue/quote";
 
-// The route only needs the quote contract; the DB-backed loader is its own
-// concern (quote.test.ts covers the pure values).
-vi.mock("@/lib/auth", () => ({
-  auth: { api: { getSession: vi.fn() } },
-}));
-
+vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
 vi.mock("@/lib/glue/quote", () => {
   class MockGlueQuoteError extends Error {
     readonly code: string;
@@ -26,123 +21,80 @@ vi.mock("@/lib/glue/quote", () => {
 });
 
 const mockGetGlueQuote = vi.mocked(getGlueQuote);
+const params = { params: Promise.resolve({ id: "songset-1" }) };
 
-function createMockRequest(url: string): NextRequest {
-  const request = new Request(url) as unknown as NextRequest;
-  Object.defineProperty(request, "nextUrl", { value: new URL(url), writable: false });
-  return request;
+function request(query: string): NextRequest {
+  const url = `http://localhost:3000/api/songsets/songset-1/glue-quote${query}`;
+  const req = new Request(url) as unknown as NextRequest;
+  Object.defineProperty(req, "nextUrl", { value: new URL(url), writable: false });
+  return req;
 }
 
 const QUOTE = {
+  target: "junction",
   descriptorKey: "a".repeat(64),
   fromItemId: "item-a",
   toItemId: "item-b",
-  expectedFromUpdatedAt: "2026-11-22T10:00:00.000Z",
-  expectedToUpdatedAt: "2026-11-22T10:01:00.000Z",
-  uncachedSides: [{ side: "A", seconds: 12, credits: 180 }],
-  generationSeconds: 3,
-  uploadCredits: 180,
-  generationCredits: 45,
-  estimatedNewCredits: 225,
-  blockedSides: [],
-  quotaLimit: 5,
-  quotaUsed: 2,
-  quotaRemaining: 3,
-  quotaResetAt: "2026-11-23T09:15:00.000Z",
+  beats: 4,
+  seconds: 8,
+  fast: { available: true, reason: null, remaining: 2, limit: 2, resetAt: null },
+  standard: {
+    available: true,
+    reason: null,
+    remaining: 9,
+    limit: 10,
+    resetAt: null,
+  },
 };
 
-const params = { params: { id: "songset-1" } };
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 7 } } as never);
+});
 
 describe("GET /api/songsets/[id]/glue-quote", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("returns 401 when not authenticated", async () => {
+  it("requires a session", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValue(null);
-    const response = await GET(
-      createMockRequest(
-        "http://localhost:3000/api/songsets/songset-1/glue-quote?fromItemId=item-a"
-      ),
-      params
-    );
+    const response = await GET(request("?fromItemId=item-a&beats=4"), params);
     expect(response.status).toBe(401);
     expect(mockGetGlueQuote).not.toHaveBeenCalled();
   });
 
-  it("rejects a request without fromItemId", async () => {
-    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
-    const response = await GET(
-      createMockRequest("http://localhost:3000/api/songsets/songset-1/glue-quote"),
-      params
-    );
-    expect(response.status).toBe(400);
-    expect((await response.json()).code).toBe("GLUE_INVALID_REQUEST");
-  });
-
-  it("rejects an unknown takeMode", async () => {
-    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
-    const response = await GET(
-      createMockRequest(
-        "http://localhost:3000/api/songsets/songset-1/glue-quote?fromItemId=item-a&takeMode=bogus"
-      ),
-      params
-    );
-    expect(response.status).toBe(400);
+  it("requires fromItemId, a target, and a valid beats length", async () => {
+    for (const query of [
+      "?beats=4",
+      "?fromItemId=item-a",
+      "?fromItemId=item-a&beats=3",
+    ]) {
+      const response = await GET(request(query), params);
+      expect(response.status).toBe(400);
+      expect((await response.json()).code).toBe("GLUE_INVALID_REQUEST");
+    }
+    expect(mockGetGlueQuote).not.toHaveBeenCalled();
   });
 
   it("returns 404 for an unknown or unowned Songset item", async () => {
-    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
     mockGetGlueQuote.mockResolvedValue(null);
-    const response = await GET(
-      createMockRequest(
-        "http://localhost:3000/api/songsets/songset-1/glue-quote?fromItemId=item-a"
-      ),
-      params
-    );
+    const response = await GET(request("?fromItemId=item-a&beats=4"), params);
     expect(response.status).toBe(404);
   });
 
-  it("returns the stable code and status from a validation failure", async () => {
-    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
-    mockGetGlueQuote.mockRejectedValue(
-      new GlueQuoteError("GLUE_NOT_ENABLED", 409, "Generated Transition is not enabled.")
-    );
-    const response = await GET(
-      createMockRequest(
-        "http://localhost:3000/api/songsets/songset-1/glue-quote?fromItemId=item-a"
-      ),
-      params
-    );
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      code: "GLUE_NOT_ENABLED",
-      message: "Generated Transition is not enabled.",
-    });
+  it("maps quote validation codes and statuses verbatim", async () => {
+    for (const [code, status] of [
+      ["GLUE_INPUTS_CHANGED", 409],
+      ["GLUE_DURATION_TOO_LONG", 422],
+    ] as const) {
+      mockGetGlueQuote.mockRejectedValue(new GlueQuoteError(code, status, code));
+      const response = await GET(request("?fromItemId=item-a&beats=4"), params);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ code, message: code });
+    }
   });
 
-  it("maps a duration-too-long failure to 422", async () => {
-    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as never);
-    mockGetGlueQuote.mockRejectedValue(
-      new GlueQuoteError("GLUE_DURATION_TOO_LONG", 422, "Too long.")
-    );
+  it("passes owner, item, target, and beats and returns the per-mode quote verbatim", async () => {
+    mockGetGlueQuote.mockResolvedValue(QUOTE as never);
     const response = await GET(
-      createMockRequest(
-        "http://localhost:3000/api/songsets/songset-1/glue-quote?fromItemId=item-a"
-      ),
-      params
-    );
-    expect(response.status).toBe(422);
-    expect((await response.json()).code).toBe("GLUE_DURATION_TOO_LONG");
-  });
-
-  it("passes owner, item, and takeMode to the quote and returns it verbatim", async () => {
-    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 7 } } as never);
-    mockGetGlueQuote.mockResolvedValue(QUOTE);
-    const response = await GET(
-      createMockRequest(
-        "http://localhost:3000/api/songsets/songset-1/glue-quote?fromItemId=item-a&takeMode=new-take"
-      ),
+      request("?fromItemId=item-a&target=junction&beats=4"),
       params
     );
     expect(response.status).toBe(200);
@@ -151,7 +103,18 @@ describe("GET /api/songsets/[id]/glue-quote", () => {
       songsetId: "songset-1",
       userId: 7,
       fromItemId: "item-a",
-      takeMode: "new-take",
+      target: "junction",
+      beats: 4,
     });
+  });
+
+  it("refuses Intro/Outro quoting while boundaries are disabled", async () => {
+    process.env.SOW_SONGSET_BOUNDARIES_ENABLED = "0";
+    const response = await GET(
+      request("?fromItemId=item-a&target=intro&beats=4"),
+      params
+    );
+    expect(response.status).toBe(409);
+    expect(mockGetGlueQuote).not.toHaveBeenCalled();
   });
 });

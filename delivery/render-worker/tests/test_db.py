@@ -1220,28 +1220,21 @@ class TestHeartbeatGlueJob:
 
 
 class TestRecordProviderContact:
-    def test_success_consumes_reservation(self):
+    def test_success_records_contact_without_consuming_quota(self):
         conn, cursor = _make_mock_conn(fetchone_result={"id": "j1"})
         assert record_provider_contact(conn, "j1", 42, "compose") is True
 
         job_sql, job_params = cursor.execute.call_args_list[0][0]
         assert "provider_contacted = true" in job_sql
-        assert "paid_reservation_state = %s" in job_sql
+        assert "paid_reservation_state" not in job_sql
         assert "phase = %s" in job_sql
         assert "provider_phase = %s" in job_sql
         assert "provider_contacted = false" in job_sql
         assert "phase = 'preparing'" in job_sql
         assert "AND active" in job_sql
-        assert job_params[0] == "consumed"
-        assert job_params[1] == "composing"
-        assert job_params[2] == "compose"
-        assert job_params[-1] is None
-
-        attempt_sql, attempt_params = cursor.execute.call_args_list[1][0]
-        assert "UPDATE glue_paid_attempts" in attempt_sql
-        assert "state = %s" in attempt_sql
-        assert "consumed_at = %s" in attempt_sql
-        assert attempt_params[0] == "consumed"
+        assert job_params[0] == "composing"
+        assert job_params[1] == "compose"
+        assert cursor.execute.call_count == 1
         conn.commit.assert_called_once()
         conn.rollback.assert_not_called()
 
@@ -1249,7 +1242,9 @@ class TestRecordProviderContact:
         for provider_phase in ("upload-a", "upload-b"):
             conn, cursor = _make_mock_conn(fetchone_result={"id": "j1"})
             assert record_provider_contact(conn, "j1", 42, provider_phase) is True
-            assert cursor.execute.call_args_list[0][0][1][1] == "uploading"
+            params = cursor.execute.call_args_list[0][0][1]
+            assert params[0] == "uploading"
+            assert params[1] == provider_phase
 
     def test_cas_loser_consumes_nothing(self):
         conn, cursor = _make_mock_conn(fetchone_result=None)
@@ -1787,3 +1782,77 @@ class TestSelectGlueTakeForJunction:
         conn.commit.assert_not_called()
         conn.rollback.assert_not_called()
         assert conn.autocommit is False
+
+
+class TestGlueScheduledClaim:
+    def test_poll_claim_requires_due_slot_and_null_or_stale_heartbeat(self):
+        from sow_render_worker.db import claim_glue_job_for_poll
+
+        row = _make_glue_job_row(phase="composing", next_poll_at=datetime.now(timezone.utc))
+        conn, cursor = _make_mock_conn(fetchone_result=row)
+        job, claimed = claim_glue_job_for_poll(conn, row["id"], 42)
+        assert claimed is True
+        assert job is not None
+        sql, params = cursor.execute.call_args_list[0].args
+        assert "next_poll_at = NULL" in sql
+        assert "next_poll_at <= %s" in sql
+        assert "heartbeat_at IS NULL OR heartbeat_at < %s" in sql
+        assert "active" in sql
+
+    def test_poll_claim_duplicate_is_not_due(self):
+        from sow_render_worker.db import claim_glue_job_for_poll
+
+        row = _make_glue_job_row(phase="composing", heartbeat_at=datetime.now(timezone.utc))
+        conn, cursor = _make_mock_conn(fetchone_result=None)
+        cursor.fetchone.side_effect = [None, row]
+        job, claimed = claim_glue_job_for_poll(conn, row["id"], 42)
+        assert claimed is False
+        assert job is not None
+
+    def test_sweep_repairs_unscheduled_active_jobs_and_counts_stalled(self):
+        from sow_render_worker.db import select_due_glue_jobs
+
+        now = datetime.now(timezone.utc)
+        stale = now - timedelta(minutes=21)
+        overdue = now - timedelta(minutes=11)
+        repaired_row = {"id": "repaired", "heartbeat_at": stale}
+        due_row = _make_glue_job_row(
+            id="due", phase="composing", next_poll_at=overdue, heartbeat_at=None
+        )
+        conn, cursor = _make_mock_conn()
+        cursor.fetchall.side_effect = [[repaired_row], [due_row]]
+        cursor.fetchone.return_value = {"count": 2}
+
+        jobs, repaired, stalled = select_due_glue_jobs(conn, limit=100)
+
+        assert [job.id for job in jobs] == ["due"]
+        assert repaired == 1
+        assert stalled == 2
+        repair_sql = cursor.execute.call_args_list[0].args[0]
+        assert "next_poll_at IS NULL" in repair_sql
+        assert "heartbeat_at < %s" in repair_sql
+        select_sql = cursor.execute.call_args_list[1].args[0]
+        assert "ORDER BY next_poll_at ASC" in select_sql
+        assert "LIMIT %s" in select_sql
+        stalled_sql = cursor.execute.call_args_list[2].args[0]
+        assert "next_poll_at < %s" in stalled_sql
+        assert "heartbeat_at < %s" in stalled_sql
+
+    def test_ready_finalization_consumes_and_notices_once(self):
+        from sow_render_worker.db import consume_glue_reservation, insert_glue_notification
+
+        conn, cursor = _make_mock_conn()
+        cursor.fetchone.side_effect = [("attempt",), ("job",), ("notice",)]
+        assert consume_glue_reservation(conn, "job", 42) is True
+        consume_sql = cursor.execute.call_args_list[0].args[0]
+        assert "state = %s" in consume_sql
+        assert "state = %s" in consume_sql
+        assert cursor.execute.call_args_list[1].args[1][0] == "consumed"
+
+        cursor.execute.reset_mock()
+        cursor.fetchone.side_effect = [None]
+        assert insert_glue_notification(
+            conn, job_id="job", user_id=42, songset_id="ss", kind="ready"
+        ) is False
+        notice_sql = cursor.execute.call_args.args[0]
+        assert "ON CONFLICT (job_id) DO NOTHING" in notice_sql

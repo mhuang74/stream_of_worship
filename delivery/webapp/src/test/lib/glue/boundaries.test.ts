@@ -85,35 +85,6 @@ describe("Songset boundaries", () => {
       .toMatchObject([{ side: "A", seconds: 12 }]);
   });
 
-  it("recovers a matching paid take for free and rejects a changed quote before reserving", async () => {
-    const first = { ...item("a"), boundarySettings: config };
-    const inputs = getGlueTargetItems([first], "intro")!;
-    const derivation = deriveGlueTarget("intro", inputs.from, inputs.to);
-    if (!derivation.ok) throw new Error("Expected eligible Intro");
-    const createJobAtomically = vi.fn();
-    const selectBoundaryTake = vi.fn().mockResolvedValue("saved");
-    const deps = createGlueJobDeps({
-      loadItems: vi.fn().mockResolvedValue(new Map([["set", [first]]])),
-      repository: {
-        ...createGlueJobDeps().repository,
-        findJobByClientRequestId: vi.fn().mockResolvedValue(null),
-        selectNewestReadyTakeId: vi.fn().mockResolvedValue("paid"),
-        createJobAtomically,
-      },
-      selectBoundaryTake,
-    });
-    const request = {
-      songsetId: "set", userId: 1, target: "intro", fromItemId: "a", clientRequestId: "request",
-      expectedFromUpdatedAt: at, expectedToUpdatedAt: at, takeMode: "initial",
-      expectedDescriptorKey: derivation.descriptorKey,
-    } as const;
-    expect(await createGlueJob(request, deps)).toEqual({ kind: "ready", takeId: "paid", cached: true });
-    expect(selectBoundaryTake).toHaveBeenCalledWith("set", 1, "intro", { takeId: "paid" }, derivation.descriptorKey);
-    await expect(createGlueJob({ ...request, expectedDescriptorKey: "stale" }, deps))
-      .rejects.toMatchObject({ code: "GLUE_STALE_SNAPSHOT" });
-    expect(createJobAtomically).not.toHaveBeenCalled();
-  });
-
   it("places both takes outside the single Song's recorded span and counts visuals only in video", () => {
     const timeline = buildArrangementTimeline([{
       itemId: "a", recordingHashPrefix: "abc", arrangementSteps: saved, recordingDurationSeconds: 12,

@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import { POST } from "@/app/api/render-jobs/route";
 import { auth } from "@/lib/auth";
-import { createRenderJob, failRenderJob } from "@/lib/render/job-manager";
+import {
+  createRenderJob,
+  deleteRenderGlueArtifacts,
+  failRenderJob,
+} from "@/lib/render/job-manager";
 import { NextRequest } from "next/server";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -18,6 +22,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/render/job-manager", () => ({
   createRenderJob: vi.fn(),
   failRenderJob: vi.fn().mockResolvedValue(null),
+  deleteRenderGlueArtifacts: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/render/dispatcher", () => ({
@@ -250,6 +255,11 @@ describe("POST /api/render-jobs", () => {
     };
 
     vi.mocked(createRenderJob).mockResolvedValue(mockJob);
+    vi.mocked(failRenderJob).mockResolvedValueOnce({
+      ...mockJob,
+      status: "failed",
+      errorMessage: "Failed to dispatch render job to worker",
+    } as any);
     mockDispatchToRenderWorker.mockRejectedValueOnce(new Error("Worker service error"));
 
     const request = createMockRequest("http://localhost:3000/api/render-jobs", {
@@ -262,6 +272,54 @@ describe("POST /api/render-jobs", () => {
     const data = await response.json();
     expect(data.error).toBe("Failed to dispatch render job");
     expect(failRenderJob).toHaveBeenCalledWith("job-1", 1, "Failed to dispatch render job to worker");
+    expect(deleteRenderGlueArtifacts).toHaveBeenCalledWith("job-1");
+  });
+
+  it("keeps glue copies when dispatch failed after the worker claimed the job", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue({
+      user: { id: 1 },
+    } as any);
+
+    const mockJob = {
+      id: "job-1",
+      songsetId: "songset-1",
+      userId: 1,
+      status: "queued",
+      phase: "preparing",
+      phaseIndex: 0,
+      totalPhases: 5,
+      elapsedSeconds: 0,
+      errorMessage: null,
+      estimatedTotalSeconds: null,
+      totalDurationSeconds: null,
+      startedAt: null,
+      template: "midnight",
+      resolution: "720p",
+      audioEnabled: true,
+      videoEnabled: true,
+      fontSizePreset: "M",
+      includeTitleCard: false,
+      titleCardDurationSeconds: null,
+      mp3R2Key: null,
+      mp4R2Key: null,
+      chaptersR2Key: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      completedAt: null,
+    };
+
+    vi.mocked(createRenderJob).mockResolvedValue(mockJob);
+    vi.mocked(failRenderJob).mockResolvedValueOnce(null);
+    mockDispatchToRenderWorker.mockRejectedValueOnce(new Error("timeout"));
+
+    const request = createMockRequest("http://localhost:3000/api/render-jobs", {
+      method: "POST",
+      body: JSON.stringify({ songsetId: "songset-1" }),
+    });
+    const response = await POST(request);
+
+    expect(response.status).toBe(500);
+    expect(deleteRenderGlueArtifacts).not.toHaveBeenCalled();
   });
 
   it("returns 400 when songsetId is missing", async () => {

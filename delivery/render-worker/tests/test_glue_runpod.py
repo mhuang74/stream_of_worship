@@ -154,7 +154,7 @@ def test_lambda_presigning_matches_the_gpu_worker_put_contract(worker_handler):
         ),
     )
     request = provider.sign_request(r2, prefix, route, inputs, window_seconds=300)
-    assert request["policy"] == {"executionTimeout": 180000, "ttl": 540000}
+    assert request["policy"] == {"executionTimeout": 300000, "ttl": 3060000}
     assert worker_handler.validate(request["input"], host, "private") == (
         264600,
         132300,
@@ -581,12 +581,9 @@ def test_prepare_audio_names_the_largest_supported_window(tmp_path, monkeypatch)
     ) == (None, "unsupported-window supportedBeats=8")
 
 
-@pytest.mark.parametrize(
-    ("window", "ttl"),
-    [(0, 330000), (120, 360000), (180, 420000), (300, 540000)],
-)
-def test_ttl_covers_queue_time_without_raising_execution(window, ttl):
+@pytest.mark.parametrize("window", [0, 120, 180, 300])
+def test_ttl_covers_queue_time_without_raising_execution(window):
     assert provider.policy_for_window(window) == {
-        "executionTimeout": 180000,
-        "ttl": ttl,
+        "executionTimeout": 300000,
+        "ttl": 3060000,
     }

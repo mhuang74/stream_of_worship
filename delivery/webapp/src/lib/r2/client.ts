@@ -2,6 +2,9 @@ import {
   S3Client,
   GetObjectCommand,
   HeadObjectCommand,
+  CopyObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -125,6 +128,109 @@ export class R2Client {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Copy one object inside the configured bucket. Used to freeze
+   * render-owned Glue audio and to promote staged WAVs.
+   */
+  async copyObject(sourceKey: string, destinationKey: string): Promise<void> {
+    await this.client.send(
+      new CopyObjectCommand({
+        Bucket: this.bucketName,
+        CopySource: `${this.bucketName}/${sourceKey}`,
+        Key: destinationKey,
+      })
+    );
+  }
+
+  /**
+   * Head an object and return its byte length and ETag. Returns null when the
+   * object does not exist. An ETag is opaque (multipart ETags are not MD5).
+   */
+  async headObject(
+    key: string
+  ): Promise<{ contentLength: number | null; eTag: string | null } | null> {
+    try {
+      const result = await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucketName, Key: key })
+      );
+      return {
+        contentLength: result.ContentLength ?? null,
+        eTag: result.ETag?.replace(/"/g, "") ?? null,
+      };
+    } catch (error) {
+      if (error && typeof error === "object" && "name" in error && error.name === "NotFound") {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Delete many objects idempotently. Null/empty keys are ignored. A delete is
+   * reported as failed when the request throws or any per-key error is
+   * returned, even if the HTTP request itself succeeded.
+   */
+  async deleteObjects(keys: ReadonlyArray<string | null | undefined>): Promise<void> {
+    const unique = [...new Set(keys.filter((key): key is string => Boolean(key)))];
+    if (unique.length === 0) return;
+    for (let start = 0; start < unique.length; start += 1000) {
+      const batch = unique.slice(start, start + 1000);
+      const result = await this.client.send(
+        new DeleteObjectsCommand({
+          Bucket: this.bucketName,
+          Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: false },
+        })
+      );
+      if (result.Errors && result.Errors.length > 0) {
+        throw new Error(
+          `R2 delete failed for ${result.Errors.length} object(s): ${result.Errors.map(
+            (entry) => `${entry.Key ?? "?"}:${entry.Code ?? "unknown"}`
+          ).join(", ")}`
+        );
+      }
+    }
+  }
+
+  /**
+   * List every object key under an exact prefix (paginated). Callers pass a
+   * trailing slash so sibling prefixes cannot match.
+   */
+  async listObjects(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let continuationToken: string | undefined;
+    do {
+      const result = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        })
+      );
+      for (const entry of result.Contents ?? []) {
+        if (entry.Key && entry.Key.startsWith(prefix)) keys.push(entry.Key);
+      }
+      continuationToken = result.IsTruncated ? result.NextContinuationToken : undefined;
+    } while (continuationToken);
+    return keys;
+  }
+
+  /**
+   * Delete every object under an exact prefix. Used for render-owned Glue
+   * snapshot copies (`renders/{jobId}/glue/`); never touches output artifacts.
+   */
+  async deleteObjectsByPrefix(prefix: string): Promise<void> {
+    await this.deleteObjects(await this.listObjects(prefix));
+  }
+
+  /**
+   * Delete the frozen Glue snapshot copies for one Render. Successful Render
+   * outputs (`output.mp3`, `output.mp4`, `chapters.json`) are not under this
+   * prefix and are never removed here.
+   */
+  async deleteRenderGlueArtifacts(renderJobId: string): Promise<void> {
+    await this.deleteObjectsByPrefix(`renders/${renderJobId}/glue/`);
   }
 
   /**

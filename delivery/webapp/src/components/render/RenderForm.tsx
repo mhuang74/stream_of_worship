@@ -38,8 +38,6 @@ import {
 import { formatDuration } from "@/lib/format"
 import { useLocale } from "@/hooks/useLocale"
 import { optionKey, type TranslationKey } from "@/lib/i18n/messages"
-import { resumeGlueJobRequest } from "@/lib/glue/client"
-import { songsetBoundaryRowId } from "@/lib/glue/boundary-types"
 import { glueStaleMessage } from "@/lib/glue/stale-copy"
 import type {
   GlueRenderPreflight,
@@ -99,41 +97,8 @@ export interface PreviousRenderJobData {
 // reaches the UI; unknown codes fall back to a generic unavailable message.
 const GLUE_PREFLIGHT_REASON_KEYS: Readonly<Record<string, TranslationKey>> = {
   GLUE_NOT_READY: "render.gluePreflight.reason.notReady",
-  GLUE_ACTIVE_JOB: "render.gluePreflight.reason.activeJob",
   GLUE_STALE_SNAPSHOT: "render.gluePreflight.reason.staleSnapshot",
-  GLUE_QUOTA_EXHAUSTED: "render.gluePreflight.reason.quotaExhausted",
-  GLUE_DAILY_LIMIT: "render.gluePreflight.reason.quotaExhausted",
-  GLUE_TEMPO_UNAVAILABLE: "render.gluePreflight.reason.tempoUnavailable",
-  GLUE_NOT_ANALYZED: "render.gluePreflight.reason.notAnalyzed",
-  GLUE_ARRANGEMENT_INVALID: "render.gluePreflight.reason.arrangementInvalid",
   GLUE_UNSAVED_DRAFT: "render.gluePreflight.reason.unsavedDraft",
-  GLUE_WORKER_FAILED: "render.gluePreflight.reason.workerFailed",
-  GLUE_RETRY_PAID: "render.gluePreflight.reason.retryPaid",
-  GLUE_RETRY_PROCESSING_FREE: "render.gluePreflight.reason.retryFree",
-  GLUE_PROVIDER_UNKNOWN: "render.gluePreflight.reason.providerUnknown",
-  GLUE_PROVIDER_ENTITLEMENT: "render.gluePreflight.reason.entitlement",
-  GLUE_PROVIDER_PLAN: "render.gluePreflight.reason.plan",
-  GLUE_COPYRIGHT_REJECTED: "render.gluePreflight.reason.copyright",
-  GLUE_EXCERPT_TOO_SHORT: "render.gluePreflight.reason.tooShort",
-  GLUE_AUDIO_UNAVAILABLE: "render.gluePreflight.reason.audioUnavailable",
-  GLUE_JUNCTION_AUDIO_UNAVAILABLE: "render.gluePreflight.reason.junctionAudioUnavailable",
-  GLUE_EXECUTION_DEADLINE: "render.gluePreflight.reason.executionDeadline",
-  GLUE_DISPATCH_FAILED: "render.gluePreflight.reason.dispatchFailed",
-  GLUE_INPUTS_CHANGED: "render.gluePreflight.reason.inputsChanged",
-  GLUE_NOT_CONFIGURED: "render.gluePreflight.reason.notConfigured",
-}
-
-const GLUE_PREFLIGHT_PHASE_KEYS: Readonly<Record<string, TranslationKey>> = {
-  queued: "glue.state.queued",
-  preparing: "glue.state.preparing",
-  uploading: "glue.state.uploading",
-  composing: "glue.state.composing",
-  "storing-response": "glue.state.storing-response",
-  staging: "glue.state.staging",
-  ready: "glue.state.ready",
-  failed: "glue.state.failed",
-  cancelled: "glue.state.failed",
-  "dispatch-failed": "glue.state.failed",
 }
 
 function formatDurationSafe(seconds: number | null | undefined): string {
@@ -203,27 +168,8 @@ export function RenderForm({
   const glueBlocked = (gluePreflight?.glues.length ?? 0) > 0
 
   const editorHref = (glue: GlueRenderPreflightGlue) => glue.target
-    ? `/songsets/${songsetId}#${songsetBoundaryRowId(glue.target)}`
+    ? `/songsets/${songsetId}?glueTarget=${glue.target}`
     : `/songsets/${songsetId}?glueItem=${encodeURIComponent(glue.fromItemId)}`
-
-  const retryGlue = async (glue: GlueRenderPreflightGlue) => {
-    if (!glue.jobId) return
-    const key = glue.target ?? `${glue.fromItemId}:${glue.toItemId}`
-    setGlueErrorKey(null)
-    setBusyGlueKey(key)
-    try {
-      const result = await resumeGlueJobRequest(glue.jobId)
-      if (!result.ok) {
-        setGlueErrorKey("render.gluePreflight.retryFailed")
-        return
-      }
-      onGluePreflightChanged?.()
-    } catch {
-      setGlueErrorKey("render.gluePreflight.retryFailed")
-    } finally {
-      setBusyGlueKey(null)
-    }
-  }
 
   const disableGlue = async (glue: GlueRenderPreflightGlue) => {
     setDisableTarget(null)
@@ -234,9 +180,11 @@ export function RenderForm({
       const response = await fetch(`/api/songsets/${songsetId}${glue.target ? "" : "/items"}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(glue.target
-          ? { boundary: { target: glue.target, enabled: false } }
-          : { itemId: glue.fromItemId, glueEnabled: false }),
+        body: JSON.stringify(
+          glue.target
+            ? { boundary: { target: glue.target, takeId: null } }
+            : { itemId: glue.fromItemId, glueActiveTakeId: null }
+        ),
       })
       if (!response.ok) {
         setGlueErrorKey("render.gluePreflight.disableFailed")
@@ -289,9 +237,6 @@ export function RenderForm({
                 {gluePreflight.glues.map((glue) => {
                   const key = glue.target ?? `${glue.fromItemId}:${glue.toItemId}`
                   const busy = busyGlueKey === key
-                  const phaseLabel = glue.jobPhase
-                    ? t(GLUE_PREFLIGHT_PHASE_KEYS[glue.jobPhase] ?? "glue.state.failed")
-                    : null
                   return (
                     <li
                       key={key}
@@ -317,36 +262,7 @@ export function RenderForm({
                                 "render.gluePreflight.reason.unknown"
                             )}
                       </p>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        {phaseLabel && (
-                          <span data-testid="render-glue-preflight-phase">
-                            {t("render.gluePreflight.phaseLabel")} {phaseLabel}
-                          </span>
-                        )}
-                        {glue.jobId && (
-                          <span data-testid="render-glue-preflight-job">
-                            {t("render.gluePreflight.jobLabel")} {glue.jobId}
-                          </span>
-                        )}
-                      </div>
                       <div className="flex flex-wrap items-center gap-3 text-sm">
-                        {glue.retryKind === "free" && glue.jobId ? (
-                          <button
-                            type="button"
-                            className="font-medium text-primary underline-offset-4 hover:underline disabled:opacity-50"
-                            onClick={() => void retryGlue(glue)}
-                            disabled={busy}
-                          >
-                            {t("render.gluePreflight.retryFree")}
-                          </button>
-                        ) : (
-                          <Link
-                            href={editorHref(glue)}
-                            className="font-medium text-primary underline-offset-4 hover:underline"
-                          >
-                            {t("render.gluePreflight.retryPaid")}
-                          </Link>
-                        )}
                         <Link
                           href={editorHref(glue)}
                           className="font-medium text-primary underline-offset-4 hover:underline"

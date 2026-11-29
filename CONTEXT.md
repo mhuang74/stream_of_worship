@@ -40,8 +40,8 @@ _Avoid_: voice, perspective, address
 ### Songset & Transitions
 
 **Songset Item**:
-One occurrence of a Song inside a Songset, with its own position, Transition settings, and Song Arrangement. The same Song may occupy several Songset Items; the per-Songset cap counts Items, not distinct Songs.
-_Avoid_: entry, slot, row, duplicate song
+One occurrence of a Song inside a Songset, with its own position, Recording choice, outgoing Transition settings, and optional Song Arrangement. The same Song may occupy several Items, each counting toward the Songset cap. The Item owns the Junction to its next visible Item.
+_Avoid_: entry, row, track, clip
 
 **Songset**:
 An ordered list of Songset Items a user curates and renders into a seamless audio/video deliverable.
@@ -51,10 +51,6 @@ _Avoid_: 詩歌集 (old mechanical zh-Hant UI term; replaced by 敬拜歌單 per
 **Transition**:
 The changeover between adjacent songs in a Songset, controlled by five parameters: gapBeats, crossfadeEnabled, crossfadeDurationSeconds, keyShiftSemitones, and tempoRatio.
 _Avoid_: crossfade, segue, bridge
-
-**Songset Item**:
-One Song's place in a Songset, owning its position, Recording choice, Transition parameters on the outgoing side, and optional Song Arrangement. Items are ordered by position; an item's successor is the next visible item, and an item is the only owner of the Junction that leaves it. Duplication copies an item's Glue settings but re-resolves its take against the copied Junction's descriptor.
-_Avoid_: entry, track, clip, slot
 
 **Junction**:
 The boundary owned by an outgoing Songset Item and its next visible incoming Item. A Junction is addressed by the outgoing item's id; the last item has no Junction. Only an effective Glue changes a Junction's ordinary gap and crossfade.
@@ -73,11 +69,30 @@ A worker-built canonical 12 s (or shorter when the side is shorter) arranged aud
 _Avoid_: clip, sample, snippet
 
 **Glue Take**:
-One immutable generated-and-staged audio result for a Glue Descriptor, carrying an ordinal and the seed used for its paid attempt, and either `ready` with a staged WAV or `failed`. Takes are retained when their descriptor goes stale so earlier takes can be restored for free; a take is effective only while its stored descriptor still matches.
-_Avoid_: generation, version, attempt (a job may fail before producing a take)
+The immutable audio result of a Glue Job. The user can listen to a stale take or delete its saved audio.
+_Avoid_: generation, attempt
 
 **Glue Job**:
-One confirmed request to generate a Glue Take for a saved Junction, Songset Intro, or Songset Outro. A Glue Job has one quota reservation, one seed, and at most one resulting Glue Take.
+One confirmed request to generate a Glue Take for a Junction, Songset Intro, or Songset Outro. A Glue Job has one generation mode, one quota reservation, one seed, and at most one resulting Glue Take. The allowance is consumed when a take becomes ready.
+
+**Glue Slot**:
+One of up to three places for an active generation or a retained ready Generated Transition Version at one Junction, Songset Intro, or Songset Outro. Failed or cancelled requests are dismissible history outside that limit.
+_Avoid in UI_: slot
+
+**Generated Transition Version**:
+An active generation or ready Glue Take at one Junction, Songset Intro, or Songset Outro. A ready version has its own length in beats and becomes the selection when the user chooses **Use**.
+
+**In-use Version**:
+The version selected for Audition and Render. It must match the current songs and arrangement to render. **Turn off** clears the selection and retains the version.
+
+**Fast Generation**:
+Generation through ElevenLabs. A failed request leaves the Fast allowance available.
+
+**Standard Generation**:
+Generation through Modal, with RunPod as a fallback. Each service receives at most one submission per request.
+
+**Glue Completion Notice**:
+An unread notice of a ready or failed generation that links to the affected target. Opening it clears the notice. The version or failure remains available at the target.
 
 **Songset Intro**:
 An optional generated instrumental immediately before the first Song Arrangement in a Songset. The Songset owns the setting and suspends it when its first item has no valid saved arrangement.

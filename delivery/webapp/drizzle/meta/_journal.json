@@ -232,6 +232,13 @@
       "when": 1795885032240,
       "tag": "0032_rename_video_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795958009007,
+      "tag": "0033_async_glue_slots_expand",
+      "breakpoints": true
     }
   ]
 }

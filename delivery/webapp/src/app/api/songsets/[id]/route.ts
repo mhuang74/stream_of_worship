@@ -1,19 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { getSongsetEditorData, updateSongset, deleteSongset } from "@/lib/db/songsets";
+import { getSongsetEditorData, updateSongset } from "@/lib/db/songsets";
+import { deleteSongsetWithGlue } from "@/lib/glue/cleanup";
+import { GlueJobRequestError } from "@/lib/glue/errors";
 import { z } from "zod";
 
 const updateSongsetSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   description: z.string().max(1000).optional(),
-  boundary: z.object({
-    target: z.enum(["intro", "outro"]),
-    enabled: z.boolean().optional(),
-    beats: z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)]).optional(),
-    takeId: z.string().uuid().optional(),
-  }).strict().refine(({ enabled, beats, takeId }) =>
-    takeId ? enabled === undefined && beats === undefined : enabled !== undefined || beats !== undefined
-  ).optional(),
+  boundary: z
+    .object({
+      target: z.enum(["intro", "outro"]),
+      takeId: z.string().uuid().nullable(),
+    })
+    .strict()
+    .optional(),
 });
 
 export async function GET(
@@ -78,7 +79,10 @@ export async function PATCH(
     const { id } = await params;
     if (parsed.data.boundary) {
       const { target, ...patch } = parsed.data.boundary;
-      if (process.env.SOW_SONGSET_BOUNDARIES_ENABLED !== "1" && patch.enabled !== false) {
+      if (
+        process.env.SOW_SONGSET_BOUNDARIES_ENABLED !== "1" &&
+        patch.takeId !== null
+      ) {
         return NextResponse.json({ code: "GLUE_NOT_CONFIGURED" }, { status: 409 });
       }
       const { updateSongsetBoundary } = await import("@/lib/glue/boundaries");
@@ -124,7 +128,7 @@ export async function DELETE(
     }
 
     const { id } = await params;
-    const deleted = await deleteSongset(id, Number(session.user.id));
+    const deleted = await deleteSongsetWithGlue(id, Number(session.user.id));
 
     if (!deleted) {
       return NextResponse.json({ error: "Songset not found" }, { status: 404 });
@@ -132,6 +136,12 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof GlueJobRequestError) {
+      return NextResponse.json(
+        { code: error.code, message: error.message },
+        { status: error.status }
+      );
+    }
     console.error("Error deleting songset:", error);
     return NextResponse.json(
       { error: "Failed to delete songset" },

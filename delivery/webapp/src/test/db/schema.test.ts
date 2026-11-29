@@ -447,7 +447,8 @@ describe("schema: glue_jobs structure", () => {
         "from_item_id",
         "to_item_id",
         "client_request_id",
-        "take_mode",
+        "mode",
+        "version_number",
         "descriptor_key",
         "descriptor_json",
         "expected_from_updated_at",
@@ -475,6 +476,8 @@ describe("schema: glue_jobs structure", () => {
         "error_code",
         "error_detail",
         "heartbeat_at",
+        "next_poll_at",
+        "dismissed_at",
         "created_at",
         "started_at",
         "updated_at",
@@ -483,11 +486,10 @@ describe("schema: glue_jobs structure", () => {
     );
   });
 
-  it("makes allocated take identity + attempt id non-null", () => {
+  it("requires attempt identity and clears pending take identity after linking", () => {
     for (const column of [
       glueJobs.clientRequestId,
       glueJobs.attemptId,
-      glueJobs.pendingTakeId,
       glueJobs.takeOrdinal,
       glueJobs.seed,
       glueJobs.expectedFromUpdatedAt,
@@ -498,6 +500,7 @@ describe("schema: glue_jobs structure", () => {
     ]) {
       expect(column.notNull).toBe(true);
     }
+    expect(glueJobs.pendingTakeId.notNull).toBe(false);
   });
 
   it("has job defaults", () => {
@@ -719,5 +722,63 @@ describe("migration 0028: hand-written glue invariants", () => {
 
   it("adds the beats check literal", () => {
     expect(sql).toContain("CHECK (glue_beats IN (2,4,8,16))");
+  });
+});
+
+describe("migration 0033: async Generated Transition slots", () => {
+  const drizzleDir = path.resolve(__dirname, "../../../drizzle");
+  const readMigration = (prefix: string) => {
+    const file = readdirSync(drizzleDir).find(
+      (name) => name.startsWith(prefix) && name.endsWith(".sql")
+    );
+    expect(file).toBeDefined();
+    return readFileSync(path.join(drizzleDir, file!), "utf-8");
+  };
+  const expand = readMigration("0033_");
+
+  it("ships the expansion migration with a journal entry and snapshot", () => {
+    const journal = JSON.parse(
+      readFileSync(path.join(drizzleDir, "meta/_journal.json"), "utf-8")
+    );
+    expect(journal.entries).toContainEqual(
+      expect.objectContaining({ idx: 33, tag: "0033_async_glue_slots_expand" })
+    );
+    expect(() => readFileSync(path.join(drizzleDir, "meta/0033_snapshot.json"), "utf-8")).not.toThrow();
+  });
+
+  it("adds the mode, version, polling, and dismissal contract during expansion", () => {
+    expect(expand).toContain(`ADD COLUMN "mode" text DEFAULT 'standard' NOT NULL`);
+    expect(expand).toContain(`ADD COLUMN "version_number" integer`);
+    expect(expand).toContain(`ADD COLUMN "next_poll_at" timestamp with time zone`);
+    expect(expand).toContain(`ADD COLUMN "dismissed_at" timestamp with time zone`);
+    expect(expand).toContain(`ADD COLUMN "purged_at" timestamp with time zone`);
+    expect(expand).toContain(`ADD COLUMN "audio_bytes" bigint`);
+    expect(expand).toContain(`glue_jobs_mode_check`);
+    expect(expand).toContain(`glue_paid_attempts_mode_check`);
+  });
+
+  it("creates unread notices with cascading source FKs", () => {
+    expect(expand).toContain(`CREATE TABLE "glue_notifications"`);
+    expect(expand).toContain(`UNIQUE("job_id")`);
+    expect(expand).toContain(`CHECK ("glue_notifications"."kind" IN ('ready', 'failed'))`);
+    for (const column of ["job_id", "user_id", "songset_id"]) {
+      expect(expand).toContain(
+        `"glue_notifications_${column}_`
+      );
+    }
+    expect(expand).toContain(`ON DELETE cascade`);
+    expect(expand).toContain(`idx_glue_notifications_user_created`);
+  });
+
+  it("allows Intro/Outro boundaries with a nullable SET NULL item", () => {
+    expect(expand).toContain(
+      `FOREIGN KEY ("boundary_item_id") REFERENCES "public"."songset_items"("id") ON DELETE set null`
+    );
+    expect(expand).toContain(`"glue_jobs"."target" IN ('intro', 'outro')`);
+  });
+
+  it("indexes version allocation and polling due time", () => {
+    expect(expand).toContain(`CREATE UNIQUE INDEX "uq_glue_jobs_version"`);
+    expect(expand).toContain(`idx_glue_jobs_poll_due`);
   });
 });

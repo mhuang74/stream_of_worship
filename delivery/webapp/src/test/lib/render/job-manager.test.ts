@@ -126,6 +126,8 @@ function mockCreateTransaction(rows: unknown[][] = [[]]) {
       innerJoin: vi.fn().mockReturnThis(),
       where: vi.fn().mockReturnThis(),
       orderBy: vi.fn().mockImplementation(async () => rows[call++] ?? []),
+      // The per-user admission lock row used by the render snapshot.
+      for: vi.fn().mockResolvedValue([{ id: 1 }]),
     };
     const tx = {
       select: vi.fn(() => chain),

@@ -4,16 +4,19 @@ import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { getGlueQuote, GlueQuoteError } from "@/lib/glue/quote";
 
-// Credits and quota are per-saved-state facts for the same URL (a beat change
-// keeps `fromItemId`), so no cache layer may answer a later request with the
-// previous beat count's numbers.
+// Target identity and generation length are explicit query facts; quota is a
+// per-mode snapshot (spec: specs/async_ai_transition_with_slots_v2.md §4).
 export const dynamic = "force-dynamic";
 
-const querySchema = z.object({
-  target: z.enum(["junction", "intro", "outro"]).optional(),
-  fromItemId: z.string().min(1).optional(),
-  takeMode: z.enum(["initial", "new-take"]).default("initial"),
-}).refine((query) => query.target === "intro" || query.target === "outro" || query.fromItemId);
+const beatsSchema = z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)]);
+
+const querySchema = z
+  .object({
+    target: z.enum(["junction", "intro", "outro"]).default("junction"),
+    fromItemId: z.string().min(1),
+    beats: beatsSchema,
+  })
+  .strict();
 
 export async function GET(
   request: NextRequest,
@@ -25,41 +28,47 @@ export async function GET(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const search = request.nextUrl.searchParams;
     const parsed = querySchema.safeParse({
-      fromItemId: request.nextUrl.searchParams.get("fromItemId") ?? undefined,
-      target: request.nextUrl.searchParams.get("target") ?? undefined,
-      takeMode: request.nextUrl.searchParams.get("takeMode") ?? undefined,
+      fromItemId: search.get("fromItemId") ?? undefined,
+      target: search.get("target") ?? undefined,
+      beats: search.get("beats") === null ? undefined : Number(search.get("beats")),
     });
     if (!parsed.success) {
       return NextResponse.json(
-        { code: "GLUE_INVALID_REQUEST", message: "Invalid quote request", details: parsed.error.issues },
+        {
+          code: "GLUE_INVALID_REQUEST",
+          message: "Invalid quote request",
+          details: parsed.error.issues,
+        },
         { status: 400 }
       );
     }
 
     const { id } = await params;
-    if ((parsed.data.target === "intro" || parsed.data.target === "outro") &&
-        process.env.SOW_SONGSET_BOUNDARIES_ENABLED !== "1") {
+    if (
+      (parsed.data.target === "intro" || parsed.data.target === "outro") &&
+      process.env.SOW_SONGSET_BOUNDARIES_ENABLED !== "1"
+    ) {
       return NextResponse.json({ code: "GLUE_NOT_CONFIGURED" }, { status: 409 });
     }
     const quote = await getGlueQuote({
       songsetId: id,
       userId: Number(session.user.id),
       fromItemId: parsed.data.fromItemId,
-      ...(parsed.data.target ? { target: parsed.data.target } : {}),
-      takeMode: parsed.data.takeMode,
+      target: parsed.data.target,
+      beats: parsed.data.beats,
     });
     if (quote === null) {
-      return NextResponse.json(
-        { error: "Songset or item not found" },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: "Songset or item not found" }, { status: 404 });
     }
-
     return NextResponse.json(quote);
   } catch (error) {
     if (error instanceof GlueQuoteError) {
-      return NextResponse.json({ code: error.code, message: error.message }, { status: error.status });
+      return NextResponse.json(
+        { code: error.code, message: error.message },
+        { status: error.status }
+      );
     }
     console.error("Error quoting Generated Transition:", error);
     return NextResponse.json(

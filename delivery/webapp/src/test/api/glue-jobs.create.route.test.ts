@@ -45,10 +45,9 @@ function makeRequest(
 
 const BODY = {
   fromItemId: "item-a",
+  beats: 4 as const,
+  mode: "standard" as const,
   clientRequestId: "11111111-1111-4111-8111-111111111111",
-  expectedFromUpdatedAt: "2026-11-22T10:00:00.000Z",
-  expectedToUpdatedAt: "2026-11-22T10:05:00.000Z",
-  takeMode: "new-take" as const,
 };
 
 const STATUS = {
@@ -56,9 +55,13 @@ const STATUS = {
   songsetId: "songset-1",
   fromItemId: "item-a",
   toItemId: "item-b",
+  target: "junction",
+  mode: "standard",
+  beats: 4,
+  versionNumber: 1,
+  descriptorKey: "d".repeat(64),
   phase: "queued",
   active: true,
-  takeMode: "new-take",
   createdAt: "2026-11-22T10:00:00.000Z",
   startedAt: null,
   finishedAt: null,
@@ -70,7 +73,7 @@ const STATUS = {
   errorCode: null,
   errorDetail: null,
   retryKind: null,
-  quota: { limit: 5, used: 1, remaining: 4, resetAt: null },
+  quota: { limit: 10, used: 1, remaining: 9, resetAt: null },
 };
 
 describe("POST /api/songsets/[id]/glue-jobs", () => {
@@ -129,27 +132,6 @@ describe("POST /api/songsets/[id]/glue-jobs", () => {
     });
   });
 
-  it("returns the free selection as 200 ready/cached", async () => {
-    vi.mocked(createGlueJob).mockResolvedValue({
-      kind: "ready",
-      takeId: "take-1",
-      cached: true,
-    });
-    const response = await POST(
-      makeRequest("http://localhost/api/songsets/songset-1/glue-jobs", {
-        ...BODY,
-        takeMode: "initial",
-      }),
-      params
-    );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      status: "ready",
-      takeId: "take-1",
-      cached: true,
-    });
-  });
-
   it("returns a paid job as 202 with its real phase and no percent", async () => {
     vi.mocked(createGlueJob).mockResolvedValue({
       kind: "job",
@@ -161,8 +143,8 @@ describe("POST /api/songsets/[id]/glue-jobs", () => {
     );
     expect(response.status).toBe(202);
     const body = await response.json();
-    expect(body).toEqual({ jobId: "job-1", status: "queued" });
-    expect(body).not.toHaveProperty("percent");
+    expect(body).toEqual({ jobId: "job-1", status: STATUS });
+    expect(JSON.stringify(body)).not.toContain("percent");
   });
 
   it("maps a stale snapshot to 409 GLUE_STALE_SNAPSHOT", async () => {
@@ -194,6 +176,22 @@ describe("POST /api/songsets/[id]/glue-jobs", () => {
     const body = await response.json();
     expect(body.code).toBe("GLUE_DAILY_LIMIT");
     expect(body.detail).toContain("2026-11-23T09:15:00.000Z");
+  });
+
+  it("returns the Standard in-flight usage and limit as numbers", async () => {
+    vi.mocked(createGlueJob).mockRejectedValue(
+      new GlueJobRequestError("GLUE_IN_FLIGHT_LIMIT", undefined, { used: 6, limit: 6 })
+    );
+    const response = await POST(
+      makeRequest("http://localhost/api/songsets/songset-1/glue-jobs", BODY),
+      params
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({
+      code: "GLUE_IN_FLIGHT_LIMIT",
+      used: 6,
+      limit: 6,
+    });
   });
 
   it("sanitizes an unexpected failure instead of leaking it", async () => {
@@ -233,12 +231,16 @@ describe("GET /api/songsets/[id]/glue-jobs?active=1", () => {
     expect(listGlueJobsForSongset).toHaveBeenCalledWith("songset-1", 1);
   });
 
-  it("rejects a discovery request without active=1", async () => {
+  it("keeps the legacy discovery endpoint readable without a query flag", async () => {
+    vi.mocked(listGlueJobsForSongset).mockResolvedValue({
+      active: [],
+      latestByFromItemId: {},
+    });
     const response = await GET(
       makeRequest("http://localhost/api/songsets/songset-1/glue-jobs"),
       params
     );
-    expect(response.status).toBe(400);
-    expect(listGlueJobsForSongset).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(listGlueJobsForSongset).toHaveBeenCalledWith("songset-1", 1);
   });
 });

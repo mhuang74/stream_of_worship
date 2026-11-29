@@ -18,7 +18,6 @@ import {
   glueTakeSelectionError,
   resolveGlueJunctions,
   resolveSongsetBoundaries,
-  jobRowFromDb,
   takeRowFromDb,
   type GlueSelectionErrorCode,
   type GlueTakeRow,
@@ -27,10 +26,11 @@ import {
 } from "@/lib/glue/resolve";
 import { loadSongsetBoundaries } from "@/lib/glue/boundaries";
 import { hasEnabledBoundary, songsetBoundaries, withBoundaryDuration, type SongsetBoundary, type SongsetBoundarySettings } from "@/lib/glue/boundary-types";
-import { readGlueQuota } from "@/lib/glue/quota";
+import { buildGlueQuota } from "@/lib/glue/quota";
 import { logGlueEvent } from "@/lib/glue/log";
 import {
   deriveGlueJunction,
+  deriveGlueTarget,
   loadGlueItemRows,
   normalizeGlueBeats,
   type GlueJunctionDerivation,
@@ -55,8 +55,11 @@ import {
   type SongArrangement,
 } from "@/lib/arrangements";
 import { sanitizeRenderErrorMessage } from "@/lib/render/error-message";
+import { createR2ClientFromEnv } from "@/lib/r2/client";
 import { getEffectiveKey, type EffectiveKey } from "@/lib/music/effective-key";
 import { preciseTimestamp } from "@/lib/db/timestamps";
+
+type GlueTakeRecord = typeof glueTakes.$inferSelect;
 
 export type RenderState = "unrendered" | "rendering" | "fresh" | "stale" | "failed";
 
@@ -293,6 +296,81 @@ export interface SongsetListItem {
 export interface SongsetListSummary extends SongsetListItem {
   /** The last COMPLETED render produced an MP4 (audio-only renders don't). */
   lastCompletedRenderHasVideo: boolean;
+  /** Generated Transition counts for the list/dashboard at-a-glance row. */
+  glueCounts: GlueCounts;
+}
+
+export interface GlueCounts {
+  active: number;
+  ready: number;
+  failed: number;
+}
+
+const EMPTY_GLUE_COUNTS: GlueCounts = { active: 0, ready: 0, failed: 0 };
+
+/**
+ * One grouped query for the page's songsets (spec §9). Ready counts retained
+ * versions awaiting audition and excludes whichever version the target
+ * currently uses. Failed counts non-dismissed terminal history.
+ */
+async function loadGlueCountsForSongsets(
+  songsetIds: readonly string[]
+): Promise<Map<string, GlueCounts>> {
+  if (songsetIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      songsetId: glueJobs.songsetId,
+      active: sql<number>`count(*) filter (where ${glueJobs.active})::int`,
+      ready: sql<number>`count(distinct ${glueJobs.resultingTakeId}) filter (
+        where ${glueJobs.active} = false
+          and ${glueJobs.phase} = 'ready'
+          and ${glueJobs.dismissedAt} is null
+          and ${glueTakes.status} = 'ready'
+          and ${glueTakes.purgedAt} is null
+          and ${glueTakes.r2Key} is not null
+          and ${glueTakes.seconds} > 0
+          and not exists (
+            select 1 from ${songsetItems} as selected_item
+            where selected_item.songset_id = ${glueJobs.songsetId}
+              and selected_item.glue_active_take_id = ${glueJobs.resultingTakeId}
+          )
+          and not exists (
+            select 1 from ${songsets} as boundary_owner
+            cross join lateral jsonb_each(boundary_owner.boundary_settings) as boundary(target, config)
+            where boundary_owner.id = ${glueJobs.songsetId}
+              and boundary.target in ('intro', 'outro')
+              and boundary.config ->> 'enabled' = 'true'
+              and (
+                boundary.config ->> 'takeId' = ${glueJobs.resultingTakeId}::text
+                or exists (
+                  select 1
+                  from jsonb_each_text(boundary.config -> 'selections') as selection(descriptor, take_id)
+                  where selection.take_id = ${glueJobs.resultingTakeId}::text
+                )
+              )
+          )
+      )::int`,
+      failed: sql<number>`count(*) filter (
+        where ${glueJobs.active} = false
+          and ${glueJobs.dismissedAt} is null
+          and ${glueJobs.phase} in ('failed', 'dispatch-failed')
+          and (${glueTakes.status} is null or ${glueTakes.status} <> 'ready')
+      )::int`,
+    })
+    .from(glueJobs)
+    .leftJoin(glueTakes, eq(glueTakes.id, glueJobs.resultingTakeId))
+    .where(inArray(glueJobs.songsetId, [...songsetIds]))
+    .groupBy(glueJobs.songsetId);
+  return new Map(
+    rows.map((row) => [
+      row.songsetId,
+      {
+        active: Number(row.active ?? 0),
+        ready: Number(row.ready ?? 0),
+        failed: Number(row.failed ?? 0),
+      },
+    ])
+  );
 }
 
 export interface SongsetItemRecording {
@@ -809,6 +887,7 @@ export async function listSongsetSummaries(
       rows.map((row) => row.id),
       userId
     );
+    const glueCountsBySongset = await loadGlueCountsForSongsets(rows.map((row) => row.id));
 
     return {
       total: Number(countResult[0]?.count ?? 0),
@@ -856,6 +935,7 @@ export async function listSongsetSummaries(
           failedAt: renderState === "failed" ? failedAt : null,
           themes: (row.themes ?? []).filter(Boolean),
           lastCompletedRenderHasVideo: Boolean(row.lastCompletedRenderHasVideo),
+          glueCounts: glueCountsBySongset.get(row.id) ?? EMPTY_GLUE_COUNTS,
         };
       }),
     };
@@ -1164,9 +1244,7 @@ export async function getRenderPageData(
     const glueByItemId = new Map(
       glueJunctions.map((junction) => [junction.fromItemId, junction] as const)
     );
-    const gluePreflight = renderTransitions.some(
-      (junction) => junction.glueEnabled && junction.toItemId !== null
-    )
+    const gluePreflight = renderTransitions.some(glueSelectionNeedsAttention)
       ? buildGlueRenderPreflight({
           junctions: renderTransitions,
           items: visibleItems.map((item) => ({
@@ -1174,7 +1252,6 @@ export async function getRenderPageData(
             position: item.position,
             title: item.songTitle ?? null,
           })),
-          jobs: await loadGlueRenderJobFacts(id, userId),
         })
       : null;
     if (gluePreflight) reportGlueRenderPreflight(id, userId, gluePreflight);
@@ -1700,70 +1777,35 @@ async function loadNewestReadyGlueTake(
   return take ? takeRowFromDb(take) : null;
 }
 
-/**
- * Validate a PATCH's Generated Transition selection against the saved Junction before
- * the write. Selection is free: no job, quota, or provider involvement. The
- * caller's expected item timestamp is returned so the transaction can reject a
- * concurrent item change (`GLUE_INPUTS_CHANGED`).
- */
-async function validateGlueSelectionForPatch(args: {
-  songsetId: string;
-  userId: number;
-  itemId: string;
-  patch: { glueEnabled?: boolean; glueBeats?: GlueBeats; glueActiveTakeId?: string | null };
-}): Promise<{ selectedTakeId: string | null; expectedUpdatedAt: string } | null> {
-  const itemRows =
-    (await loadGlueItemRows([args.songsetId], args.userId)).get(args.songsetId) ?? [];
-  const index = itemRows.findIndex((item) => item.itemId === args.itemId);
-  if (index === -1) return null;
-  const item = itemRows[index];
-  const to = itemRows[index + 1] ?? null;
-
-  if (to === null) {
-    throw new GlueSelectionError(
-      "GLUE_NO_SUCCESSOR",
-      "The last Song has no next Song to transition into."
-    );
-  }
-
-  // Validate against the beats this PATCH will persist: a length change must
-  // re-select, not leave the previous take stale.
-  const derivation: GlueJunctionDerivation = deriveGlueJunction(
-    { ...item, glueBeats: args.patch.glueBeats ?? item.glueBeats },
-    to
-  );
-  const explicitTakeId =
-    args.patch.glueActiveTakeId === undefined ? undefined : args.patch.glueActiveTakeId;
-
-  if (explicitTakeId !== undefined) {
-    const take = explicitTakeId === null ? null : await loadGlueTakeById(explicitTakeId);
-    if (explicitTakeId === null) {
-      return { selectedTakeId: null, expectedUpdatedAt: item.updatedAt };
+function glueTakeBeatsAndChecksum(take: GlueTakeRecord): {
+  beats: GlueBeats;
+  audioSha256: string | null;
+} {
+  let beats: GlueBeats = 4;
+  let audioSha256: string | null = null;
+  try {
+    const descriptor: unknown = JSON.parse(take.descriptorJson);
+    if (typeof descriptor === "object" && descriptor !== null && "beats" in descriptor) {
+      const value = descriptor.beats;
+      if (value === 2 || value === 4 || value === 8 || value === 16) beats = value;
     }
-    const code = glueTakeSelectionError({
-      glueEnabled: args.patch.glueEnabled ?? item.glueEnabled,
-      hasSuccessor: true,
-      derivation,
-      take,
-      ownerUserId: args.userId,
-    });
-    if (code) {
-      throw new GlueSelectionError(
-        code,
-        code === "GLUE_STALE_SNAPSHOT"
-          ? "This Generated Transition belongs to a different version of the Song sequence."
-          : "This Generated Transition is not available for selection."
-      );
+  } catch {
+    // malformed take descriptors fail validation below
+  }
+  try {
+    const metrics: unknown = JSON.parse(take.metricsJson);
+    if (
+      typeof metrics === "object" &&
+      metrics !== null &&
+      "audioSha256" in metrics &&
+      typeof metrics.audioSha256 === "string"
+    ) {
+      audioSha256 = metrics.audioSha256;
     }
-    return { selectedTakeId: explicitTakeId, expectedUpdatedAt: item.updatedAt };
+  } catch {
+    audioSha256 = null;
   }
-
-  if ((args.patch.glueEnabled === true || args.patch.glueBeats !== undefined) && derivation.ok) {
-    const take = await loadNewestReadyGlueTake(args.userId, derivation.descriptorKey);
-    return { selectedTakeId: take?.id ?? null, expectedUpdatedAt: item.updatedAt };
-  }
-
-  return { selectedTakeId: null, expectedUpdatedAt: item.updatedAt };
+  return { beats, audioSha256 };
 }
 
 /**
@@ -1968,57 +2010,36 @@ export async function updateSongsetItem(
     crossfadeDurationSeconds: number | null;
     keyShiftSemitones: number | null;
     tempoRatio: number | null;
-    glueEnabled: boolean;
-    glueBeats: 2 | 4 | 8 | 16;
     glueActiveTakeId: string | null;
   }>
 ): Promise<SongsetItemDetail | null> {
-  const needsSelectionValidation =
-    (patch.glueActiveTakeId !== undefined && patch.glueActiveTakeId !== null) ||
-    patch.glueEnabled === true ||
-    patch.glueBeats !== undefined;
-  const selection = needsSelectionValidation
-    ? await validateGlueSelectionForPatch({
-        songsetId,
-        userId,
-        itemId,
-        patch,
-      })
-    : null;
-  if (needsSelectionValidation && selection === null) return null;
-
   const applied = await mutationDb.transaction(async (tx) => {
-    // Serialize writes for this owned Songset: without the parent-row lock two
-    // concurrent saves can both validate against pre-mutation siblings.
-    const [ownedSongset] = await tx
-      .select({ id: songsets.id })
-      .from(songsets)
-      .where(and(eq(songsets.id, songsetId), eq(songsets.userId, userId)))
+    // The user row is the single per-user generation lock shared by creation,
+    // selection, retry, and deletion (spec §5).
+    const [owner] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
       .for("update");
-
-    if (!ownedSongset) return false;
+    if (!owner) return false;
 
     const [item] = await tx
       .select({
         id: songsetItems.id,
         recordingHashPrefix: songsetItems.recordingHashPrefix,
-        updatedAt: songsetItems.updatedAt,
+        songsetUserId: songsets.userId,
       })
       .from(songsetItems)
-      .where(and(eq(songsetItems.id, itemId), eq(songsetItems.songsetId, songsetId)))
+      .innerJoin(songsets, eq(songsets.id, songsetItems.songsetId))
+      .where(
+        and(
+          eq(songsetItems.id, itemId),
+          eq(songsetItems.songsetId, songsetId),
+          eq(songsets.userId, userId)
+        )
+      )
       .limit(1);
-
     if (!item) return false;
-
-    if (
-      selection !== null &&
-      item.updatedAt.toISOString() !== selection.expectedUpdatedAt
-    ) {
-      throw new GlueSelectionError(
-        "GLUE_INPUTS_CHANGED",
-        "The Song sequence changed while this Generated Transition was being selected."
-      );
-    }
 
     const now = new Date();
     const {
@@ -2028,14 +2049,8 @@ export async function updateSongsetItem(
       crossfadeDurationSeconds,
       keyShiftSemitones,
       tempoRatio,
-      glueEnabled,
-      glueBeats,
       glueActiveTakeId,
     } = patch;
-    // Always bump the item timestamp: render staleness compares
-    // songset_items.updated_at to the job's completion, so transition-only and
-    // recording changes must invalidate a fresh render too (pre-existing gap).
-    // Built field by field so a route payload's extra keys never reach SQL.
     const updateSet: Partial<typeof songsetItems.$inferInsert> = {
       recordingHashPrefix,
       gapBeats,
@@ -2043,18 +2058,68 @@ export async function updateSongsetItem(
       crossfadeDurationSeconds,
       keyShiftSemitones,
       tempoRatio,
-      glueEnabled,
-      glueBeats,
-      glueActiveTakeId:
-        selection !== null ? selection.selectedTakeId : glueActiveTakeId,
       updatedAt: now,
     };
-    // A changed Recording invalidates the saved arrangement (spec §2.5); the
-    // generic transition PATCH never writes arrangement data otherwise.
+
+    if (glueActiveTakeId !== undefined) {
+      if (glueActiveTakeId === null) {
+        updateSet.glueEnabled = false;
+        updateSet.glueActiveTakeId = null;
+      } else {
+        const itemRows =
+          (await loadGlueItemRows([songsetId], userId, tx)).get(songsetId) ?? [];
+        const index = itemRows.findIndex((row) => row.itemId === itemId);
+        const from = index === -1 ? undefined : itemRows[index];
+        const to = index === -1 ? null : itemRows[index + 1] ?? null;
+        if (!from || !to) {
+          throw new GlueSelectionError(
+            "GLUE_NO_SUCCESSOR",
+            "The last Song has no next Song to transition into."
+          );
+        }
+        const [take] = await tx
+          .select()
+          .from(glueTakes)
+          .where(and(eq(glueTakes.id, glueActiveTakeId), eq(glueTakes.userId, userId)))
+          .for("share");
+        if (!take) {
+          throw new GlueSelectionError(
+            "GLUE_NOT_READY",
+            "This Generated Transition is not available for selection."
+          );
+        }
+        const { beats, audioSha256 } = glueTakeBeatsAndChecksum(take);
+        if (
+          take.status !== "ready" ||
+          take.purgedAt !== null ||
+          take.r2Key === null ||
+          !((take.seconds ?? 0) > 0) ||
+          audioSha256 === null
+        ) {
+          throw new GlueSelectionError(
+            "GLUE_NOT_READY",
+            "This Generated Transition is not available for selection."
+          );
+        }
+        const derivation = deriveGlueTarget(
+          "junction",
+          { ...from, glueEnabled: true, glueBeats: beats },
+          to
+        );
+        if (!derivation.ok || derivation.descriptorJson !== take.descriptorJson) {
+          throw new GlueSelectionError(
+            "GLUE_STALE_SNAPSHOT",
+            "This Generated Transition belongs to a different version of the Song sequence."
+          );
+        }
+        updateSet.glueEnabled = true;
+        updateSet.glueBeats = beats;
+        updateSet.glueActiveTakeId = take.id;
+      }
+    }
+
     if (recordingHashPrefix !== undefined && recordingHashPrefix !== item.recordingHashPrefix) {
       if (recordingHashPrefix !== null) {
-        // Reject a dangling replacement inside the transaction so the saved
-        // arrangement is never cleared for a Recording that does not exist.
         const [replacement] = await tx
           .select({ hashPrefix: recordings.hashPrefix })
           .from(recordings)
@@ -2066,9 +2131,7 @@ export async function updateSongsetItem(
     }
 
     await tx.update(songsetItems).set(updateSet).where(eq(songsetItems.id, itemId));
-
     await tx.update(songsets).set({ updatedAt: now }).where(eq(songsets.id, songsetId));
-
     return true;
   });
 
@@ -2204,7 +2267,9 @@ export type SongsetRenderValidationCode =
   | "ARRANGEMENT_ANALYSIS_UNAVAILABLE"
   | "ARRANGEMENT_STALE"
   | "ARRANGEMENT_INVALID"
-  | "GLUE_NOT_READY";
+  | "GLUE_NOT_READY"
+  | "GLUE_SNAPSHOT_METADATA_MISSING"
+  | "GLUE_SNAPSHOT_COPY_FAILED";
 
 /**
  * One enabled-but-unavailable Glue Junction, ordered by the outgoing item's
@@ -2220,9 +2285,6 @@ export interface GlueRenderPreflightGlue {
   reasonCode: string;
   /** What changed since the selected take was made; null unless stale. */
   staleChange: GlueStaleChangeDetail | null;
-  jobId: string | null;
-  jobPhase: string | null;
-  retryKind: string | null;
 }
 
 /** Blocking render preflight payload (spec §5.5). */
@@ -2232,8 +2294,11 @@ export interface GlueRenderPreflight {
 }
 
 /**
- * Frozen render snapshot entry written to `render_jobs.glue_transitions`
- * (spec §5.5/C7). Field names and order are part of the worker contract.
+ * Frozen, self-contained render snapshot entry written to
+ * `render_jobs.glue_transitions` (spec §6). `r2_key` is the render-owned copy
+ * (`renders/{renderJobId}/glue/{takeId}.wav`), never the library take's staged
+ * key. Field names and order are part of the worker contract; `take_id` is
+ * audit identity only and `descriptor_key` is retained for audit.
  */
 export interface RenderGlueSnapshotEntry {
   target?: SongsetBoundary;
@@ -2246,6 +2311,7 @@ export interface RenderGlueSnapshotEntry {
   r2_key: string;
   seconds: number;
   sha256: string;
+  audio_bytes: number;
 }
 
 export interface RenderGluePlan {
@@ -2253,20 +2319,25 @@ export interface RenderGluePlan {
   snapshot: RenderGlueSnapshotEntry[];
 }
 
+/** Same-bucket object operations the snapshot writer needs (spec §6). */
+export interface RenderGlueSnapshotStorage {
+  headObject(
+    key: string
+  ): Promise<{ contentLength: number | null; eTag: string | null } | null>;
+  copyObject(sourceKey: string, destinationKey: string): Promise<void>;
+  deleteObjects(keys: ReadonlyArray<string | null | undefined>): Promise<void>;
+}
+
+export const GLUE_SNAPSHOT_METADATA_MISSING_MESSAGE =
+  "The selected AI transition audio is no longer available. Choose another version before rendering.";
+
+export const GLUE_SNAPSHOT_COPY_FAILED_MESSAGE =
+  "Could not freeze the selected AI transition audio. Please try again.";
+
 export interface GlueRenderItemIdentity {
   id: string;
   position: number;
   title: string | null;
-}
-
-export interface GlueRenderJobFact {
-  target?: SongsetBoundary;
-  id: string;
-  fromItemId: string;
-  phase: string;
-  retryKind: string | null;
-  errorCode: string | null;
-  createdAt: Date;
 }
 
 export const GLUE_NOT_READY_MESSAGE =
@@ -2299,70 +2370,22 @@ function analysisValidationError(code: ArrangementValidationCode): SongsetRender
 
 // --- Glue render preflight + frozen snapshot (spec §5.5) -------------------
 
-const GLUE_RENDER_ACTIVE_STATES: Readonly<Record<string, true>> = {
-  queued: true,
-  preparing: true,
-  uploading: true,
-  composing: true,
-  "storing-response": true,
-  staging: true,
-};
-
-function latestGlueJobFacts(
-  jobs: readonly GlueRenderJobFact[]
-): Map<string, GlueRenderJobFact> {
-  const latest = new Map<string, GlueRenderJobFact>();
-  for (const job of jobs) {
-    const key = job.target ?? job.fromItemId;
-    const previous = latest.get(key);
-    if (!previous || job.createdAt.getTime() >= previous.createdAt.getTime()) {
-      latest.set(key, job);
-    }
-  }
-  return latest;
+function glueRenderReasonCode(junction: ResolvedGlueJunction): string {
+  if (junction.unavailableReason === "unsaved-draft") return "GLUE_UNSAVED_DRAFT";
+  if (junction.state === "stale") return "GLUE_STALE_SNAPSHOT";
+  return "GLUE_NOT_READY";
 }
 
-/**
- * Stable machine reason for a blocked Junction. Derived from the resolved
- * Junction's `state`/`unavailableReason` (the resolver's vocabulary) plus the
- * latest `glue_jobs` row for job id/phase/retry kind; the client localizes it.
- */
-function glueRenderReasonCode(
-  junction: ResolvedGlueJunction,
-  job: GlueRenderJobFact | null
-): string {
-  if (junction.state === "failed") {
-    if (job?.errorCode) return job.errorCode;
-    if (job?.retryKind === "paid") return "GLUE_RETRY_PAID";
-    if (job?.retryKind === "free") return "GLUE_RETRY_PROCESSING_FREE";
-    return "GLUE_WORKER_FAILED";
-  }
-  if (junction.state === "stale") return "GLUE_STALE_SNAPSHOT";
-  if (GLUE_RENDER_ACTIVE_STATES[junction.state]) return "GLUE_ACTIVE_JOB";
-  switch (junction.unavailableReason) {
-    case "quota":
-      return "GLUE_QUOTA_EXHAUSTED";
-    case "no-tempo":
-      return "GLUE_TEMPO_UNAVAILABLE";
-    case "no-analysis":
-      return "GLUE_NOT_ANALYZED";
-    case "invalid-arrangement":
-      return "GLUE_ARRANGEMENT_INVALID";
-    case "unsaved-draft":
-      return "GLUE_UNSAVED_DRAFT";
-    case "active-job":
-      return "GLUE_ACTIVE_JOB";
-    default:
-      return "GLUE_NOT_READY";
-  }
+function glueSelectionNeedsAttention(junction: ResolvedGlueJunction): boolean {
+  return Boolean(junction.inUseTakeId) &&
+    junction.toItemId !== null &&
+    junction.selectedTake === null;
 }
 
 function gluePreflightEntry(
   junction: ResolvedGlueJunction,
-  identities: ReadonlyMap<string, GlueRenderItemIdentity>,
-  latestJobs: ReadonlyMap<string, GlueRenderJobFact>
+  identities: ReadonlyMap<string, GlueRenderItemIdentity>
 ): GlueRenderPreflightGlue {
-  const job = latestJobs.get(junction.target ?? junction.fromItemId) ?? null;
   const from = identities.get(junction.fromItemId);
   const to = junction.toItemId ? identities.get(junction.toItemId) : undefined;
   return {
@@ -2371,11 +2394,8 @@ function gluePreflightEntry(
     toItemId: junction.toItemId ?? "",
     fromTitle: from?.title ?? "Unknown Song",
     toTitle: to?.title ?? "Unknown Song",
-    reasonCode: glueRenderReasonCode(junction, job),
+    reasonCode: glueRenderReasonCode(junction),
     staleChange: junction.staleChange,
-    jobId: junction.activeJob?.id ?? job?.id ?? null,
-    jobPhase: junction.activeJob?.phase ?? job?.phase ?? null,
-    retryKind: job?.retryKind ?? null,
   };
 }
 
@@ -2386,7 +2406,6 @@ function gluePreflightEntry(
 export function buildGlueRenderPreflight(args: {
   junctions: readonly ResolvedGlueJunction[];
   items: readonly GlueRenderItemIdentity[];
-  jobs: readonly GlueRenderJobFact[];
 }): GlueRenderPreflight | null {
   const identities = new Map(args.items.map((item) => [item.id, item] as const));
   const order = new Map(
@@ -2394,21 +2413,15 @@ export function buildGlueRenderPreflight(args: {
       .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
       .map((item, index) => [item.id, index] as const)
   );
-  const latestJobs = latestGlueJobFacts(args.jobs);
   const glues = args.junctions
-    .filter(
-      (junction) =>
-        junction.glueEnabled &&
-        junction.toItemId !== null &&
-        !(junction.selectedTake !== null && (junction.target || junction.state === "ready"))
-    )
+    .filter(glueSelectionNeedsAttention)
     .sort(
       (a, b) =>
         (order.get(a.fromItemId) ?? Number.MAX_SAFE_INTEGER) -
           (order.get(b.fromItemId) ?? Number.MAX_SAFE_INTEGER) ||
         a.fromItemId.localeCompare(b.fromItemId)
     )
-    .map((junction) => gluePreflightEntry(junction, identities, latestJobs));
+    .map((junction) => gluePreflightEntry(junction, identities));
   return glues.length > 0 ? { code: "GLUE_NOT_READY", glues } : null;
 }
 
@@ -2463,52 +2476,39 @@ export async function loadGlueRenderItemIdentities(
   }));
 }
 
-/** Latest-first job facts (job id/phase/retry kind) per outgoing item. */
-export async function loadGlueRenderJobFacts(
-  songsetId: string,
-  userId: number
-): Promise<GlueRenderJobFact[]> {
-  const rows = await db
-    .select({
-      id: glueJobs.id,
-      fromItemId: glueJobs.fromItemId,
-      target: glueJobs.target,
-      boundaryItemId: glueJobs.boundaryItemId,
-      phase: glueJobs.phase,
-      retryKind: glueJobs.retryKind,
-      errorCode: glueJobs.errorCode,
-      createdAt: glueJobs.createdAt,
-    })
-    .from(glueJobs)
-    .where(and(eq(glueJobs.songsetId, songsetId), eq(glueJobs.userId, userId)))
-    .orderBy(asc(glueJobs.createdAt));
-  return rows.map((row) => ({
-    id: row.id,
-    ...(row.target && row.target !== "junction" ? { target: row.target } : {}),
-    fromItemId: row.fromItemId ?? row.boundaryItemId ?? "",
-    phase: row.phase,
-    retryKind: row.retryKind,
-    errorCode: row.errorCode,
-    createdAt: row.createdAt,
-  }));
-}
-
 export type GlueRenderTransaction = Parameters<
   Parameters<typeof mutationDb.transaction>[0]
 >[0];
 
 /**
- * Transactional render admission + snapshot writer (spec §5.5). Re-reads the
- * items, selected takes, and descriptor inputs inside the caller's transaction
- * so the frozen entry timestamps are exactly what the worker will re-check.
- * Returns the blocking preflight instead of throwing so the caller can log the
- * `stage: "create"` event before rejecting.
+ * Transactional render admission + snapshot writer (spec §5.5, §6). Holds the
+ * per-user row lock and `FOR SHARE` locks on every selected take while it
+ * validates the immutable take metadata, copies each staged WAV to the
+ * render-owned `renders/{renderJobId}/glue/` prefix, and writes the frozen
+ * entries. Returns the blocking preflight instead of throwing so the caller can
+ * log the `stage: "create"` event before rejecting.
  */
 export async function createRenderGlueSnapshot(
   tx: GlueRenderTransaction,
   songsetId: string,
-  userId: number
+  userId: number,
+  renderJobId: string,
+  storage?: RenderGlueSnapshotStorage
 ): Promise<RenderGluePlan> {
+  // Same per-user lock as Use/Delete/Selection: source deletion and snapshot
+  // copying cannot interleave.
+  const [owner] = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for("update");
+  if (!owner) {
+    throw new SongsetRenderValidationError(
+      "SONGSET_NOT_FOUND",
+      "Songset not found or access denied"
+    );
+  }
+
   const rows = await tx
     .select({
       id: songsetItems.id,
@@ -2538,17 +2538,58 @@ export async function createRenderGlueSnapshot(
   const visible = rows.filter((row) => !row.recordingDeletedAt);
   const settings = visible[0]?.boundarySettings;
   const enabledBoundaries = hasEnabledBoundary(settings);
-  if (!visible.some((row) => row.glueEnabled) && !enabledBoundaries) {
+  if (!visible.some((row) => row.glueActiveTakeId) && !enabledBoundaries) {
     return { preflight: null, snapshot: [] };
   }
+
+  const selectedTakeIds = new Set<string>();
+  for (const row of visible) {
+    if (row.glueActiveTakeId) selectedTakeIds.add(row.glueActiveTakeId);
+  }
+  for (const target of songsetBoundaries) {
+    const config = settings?.[target];
+    if (!config?.enabled) continue;
+    if (config.takeId) selectedTakeIds.add(config.takeId);
+    for (const takeId of Object.values(config.selections ?? {})) selectedTakeIds.add(takeId);
+  }
+
+  // Lock every selected take row before reading its checksum/length. Take
+  // deletion waits on this lock until the snapshot transaction ends.
+  const takeRows =
+    selectedTakeIds.size > 0
+      ? await tx
+          .select()
+          .from(glueTakes)
+          .where(inArray(glueTakes.id, [...selectedTakeIds]))
+          .for("share")
+      : [];
+  const takeBeatsById = new Map(
+    takeRows.map((take) => [take.id, glueTakeBeatsAndChecksum(take).beats] as const)
+  );
+
+  // Validate each selected take at its own stored beats, not at a mutable
+  // display default. A selection whose beats are stale still resolves against
+  // the take's own beats for the frozen snapshot.
+  const adjustedSettings: SongsetBoundarySettings | null | undefined = settings
+    ? (Object.fromEntries(
+        songsetBoundaries.map((target) => {
+          const config = settings[target];
+          if (!config?.takeId) return [target, config] as const;
+          const beats = takeBeatsById.get(config.takeId);
+          return [target, beats === undefined ? config : { ...config, beats }] as const;
+        })
+      ) as SongsetBoundarySettings)
+    : settings;
 
   const items: GlueResolverItem[] = visible.map((row) => ({
     itemId: row.id,
     position: row.position,
     userId,
-    boundarySettings: settings,
+    boundarySettings: adjustedSettings,
     glueEnabled: row.glueEnabled,
-    glueBeats: normalizeGlueBeats(row.glueBeats),
+    glueBeats:
+      (row.glueActiveTakeId ? takeBeatsById.get(row.glueActiveTakeId) : undefined) ??
+      normalizeGlueBeats(row.glueBeats),
     glueActiveTakeId: row.glueActiveTakeId,
     updatedAt: row.updatedAt.toISOString(),
     arrangementSteps: row.arrangementSteps,
@@ -2564,40 +2605,21 @@ export async function createRenderGlueSnapshot(
           },
   }));
 
-  const selectedTakeIds = items
-    .map((item) => item.glueActiveTakeId)
-    .filter((takeId): takeId is string => takeId !== null);
-  for (const target of songsetBoundaries) {
-    const config = settings?.[target];
-    if (!config?.enabled) continue;
-    if (config.takeId) selectedTakeIds.push(config.takeId);
-    selectedTakeIds.push(...Object.values(config.selections ?? {}));
-  }
-  const takeRows =
-    selectedTakeIds.length > 0
-      ? await tx.select().from(glueTakes).where(inArray(glueTakes.id, selectedTakeIds))
-      : [];
-  const jobRows = await tx
-    .select()
-    .from(glueJobs)
-    .where(and(eq(glueJobs.songsetId, songsetId), eq(glueJobs.userId, userId)))
-    .orderBy(asc(glueJobs.createdAt));
-
-  const quota = await readGlueQuota(userId, undefined, tx);
   const takes = takeRows.map(takeRowFromDb);
-  const jobs = jobRows.map(jobRowFromDb);
   const resolverArgs = {
     items,
     takes,
-    jobs,
-    quota,
+    jobs: [],
+    quota: buildGlueQuota({ fast: [], standard: [] }),
     cachedExcerptKeys: new Set<string>(),
     rejectedExcerptKeys: new Set<string>(),
   };
   const junctions = [
     ...resolveGlueJunctions(resolverArgs),
     ...(enabledBoundaries
-      ? resolveSongsetBoundaries(resolverArgs, settings).filter((boundary) => boundary.eligible)
+      ? resolveSongsetBoundaries(resolverArgs, adjustedSettings).filter(
+          (boundary) => boundary.eligible
+        )
       : []),
   ];
 
@@ -2606,76 +2628,143 @@ export async function createRenderGlueSnapshot(
     position: row.position,
     title: row.title ?? null,
   }));
-  const jobFacts: GlueRenderJobFact[] = jobRows.map((row) => ({
-    id: row.id,
-    ...(row.target && row.target !== "junction" ? { target: row.target } : {}),
-    fromItemId: row.fromItemId ?? row.boundaryItemId ?? "",
-    phase: row.phase,
-    retryKind: row.retryKind,
-    errorCode: row.errorCode,
-    createdAt: row.createdAt,
-  }));
-  const preflight = buildGlueRenderPreflight({
-    junctions,
-    items: identities,
-    jobs: jobFacts,
-  });
+  const preflight = buildGlueRenderPreflight({ junctions, items: identities });
   if (preflight) return { preflight, snapshot: [] };
 
-  const identityById = new Map(identities.map((item) => [item.id, item] as const));
   const rowById = new Map(visible.map((row) => [row.id, row] as const));
-  const takeById = new Map(takes.map((take) => [take.id, take] as const));
+  const resolvedTakeById = new Map(takes.map((take) => [take.id, take] as const));
   const snapshot: RenderGlueSnapshotEntry[] = [];
+  const copiedKeys: string[] = [];
+  let storageClient = storage;
+  const storageClientOrEnv = (): RenderGlueSnapshotStorage =>
+    (storageClient ??= createR2ClientFromEnv());
 
-  for (const junction of junctions) {
-    if (
-      !junction.glueEnabled ||
-      junction.toItemId === null ||
-      (!junction.target && junction.state !== "ready") ||
-      junction.selectedTake === null
-    ) {
-      continue;
+  const metadataMissing = (): SongsetRenderValidationError =>
+    new SongsetRenderValidationError(
+      "GLUE_SNAPSHOT_METADATA_MISSING",
+      GLUE_SNAPSHOT_METADATA_MISSING_MESSAGE
+    );
+
+  try {
+    for (const junction of junctions) {
+      if (junction.toItemId === null) continue;
+      const selectedTake = junction.selectedTake;
+      if (selectedTake === null) continue;
+
+      const take = resolvedTakeById.get(selectedTake.id);
+      const fromRow = rowById.get(junction.fromItemId);
+      const toRow = rowById.get(junction.toItemId);
+      if (!take || !fromRow || !toRow) throw metadataMissing();
+
+      const takeBeats = takeBeatsById.get(take.id);
+      const audioSha256 = take.audioSha256;
+      if (
+        take.userId !== userId ||
+        take.status !== "ready" ||
+        (take.purgedAt ?? null) !== null ||
+        take.r2Key === null ||
+        take.seconds === null ||
+        !(take.seconds > 0) ||
+        audioSha256 === null ||
+        takeBeats === undefined
+      ) {
+        throw metadataMissing();
+      }
+
+      // The resolver derived this selection from the take's own beats above;
+      // the stored descriptor is the immutable identity the snapshot freezes.
+      if (
+        junction.descriptorKey === null ||
+        junction.descriptorKey !== take.descriptorKey
+      ) {
+        throw metadataMissing();
+      }
+
+      let audioBytes = take.audioBytes ?? null;
+      if (audioBytes !== null) {
+        if (!Number.isInteger(audioBytes) || audioBytes <= 0) {
+          throw metadataMissing();
+        }
+      } else {
+        // Legacy ready take: backfill the immutable byte length under the same
+        // user/take locks before copying.
+        let sourceHead: { contentLength: number | null; eTag: string | null } | null;
+        try {
+          sourceHead = await storageClientOrEnv().headObject(take.r2Key);
+        } catch {
+          sourceHead = null;
+        }
+        const length = sourceHead?.contentLength ?? null;
+        if (length === null || !Number.isInteger(length) || length <= 0) {
+          throw metadataMissing();
+        }
+        await tx
+          .update(glueTakes)
+          .set({ audioBytes: length })
+          .where(and(eq(glueTakes.id, take.id), eq(glueTakes.userId, userId)));
+        audioBytes = length;
+      }
+
+      const destinationKey = `renders/${renderJobId}/glue/${take.id}.wav`;
+      // Track before the request so a timed-out copy that landed server-side is
+      // still cleaned up best-effort.
+      copiedKeys.push(destinationKey);
+      await storageClientOrEnv().copyObject(take.r2Key, destinationKey);
+
+      let destinationHead: { contentLength: number | null; eTag: string | null } | null;
+      try {
+        destinationHead = await storageClientOrEnv().headObject(destinationKey);
+      } catch {
+        destinationHead = null;
+      }
+      // ETags are opaque (multipart ETags are not SHA-256/MD5); only the byte
+      // length is authoritative here. The worker verifies full SHA-256 after
+      // download.
+      if (
+        destinationHead === null ||
+        destinationHead.contentLength === null ||
+        destinationHead.contentLength !== audioBytes
+      ) {
+        throw new Error(
+          `Glue snapshot byte length mismatch for ${destinationKey}`
+        );
+      }
+
+      snapshot.push({
+        ...(junction.target ? { target: junction.target } : {}),
+        from_item_id: junction.fromItemId,
+        from_updated_at: fromRow.updatedAtPrecise,
+        to_item_id: junction.toItemId,
+        to_updated_at: toRow.updatedAtPrecise,
+        take_id: take.id,
+        descriptor_key: take.descriptorKey,
+        r2_key: destinationKey,
+        seconds: take.seconds,
+        sha256: audioSha256,
+        audio_bytes: audioBytes,
+      });
     }
-    const selectedTake = junction.selectedTake;
-    const take = takeById.get(selectedTake.id);
-    const fromRow = rowById.get(junction.fromItemId);
-    const toRow = rowById.get(junction.toItemId);
-    const descriptorKey = junction.descriptorKey;
-    // Revalidate the immutable take row immediately before insert (spec §5.5).
-    if (
-      take === undefined ||
-      fromRow === undefined ||
-      toRow === undefined ||
-      descriptorKey === null ||
-      take.userId !== userId ||
-      take.status !== "ready" ||
-      take.r2Key === null ||
-      take.r2Key !== selectedTake.r2Key ||
-      take.descriptorKey !== descriptorKey ||
-      take.seconds === null ||
-      take.seconds <= 0 ||
-      take.audioSha256 === null
-    ) {
-      return {
-        preflight: {
-          code: "GLUE_NOT_READY",
-          glues: [gluePreflightEntry(junction, identityById, latestGlueJobFacts(jobFacts))],
-        },
-        snapshot: [],
-      };
+  } catch (error) {
+    if (copiedKeys.length > 0) {
+      try {
+        await storageClientOrEnv().deleteObjects(copiedKeys);
+      } catch (cleanupError) {
+        console.error(
+          `Failed to delete uncommitted Glue snapshot copies for ${renderJobId}:`,
+          cleanupError
+        );
+      }
     }
-    snapshot.push({
-      ...(junction.target ? { target: junction.target } : {}),
-      from_item_id: junction.fromItemId,
-      from_updated_at: fromRow.updatedAtPrecise,
-      to_item_id: junction.toItemId,
-      to_updated_at: toRow.updatedAtPrecise,
-      take_id: take.id,
-      descriptor_key: descriptorKey,
-      r2_key: take.r2Key,
-      seconds: selectedTake.seconds,
-      sha256: take.audioSha256,
+    if (error instanceof SongsetRenderValidationError) throw error;
+    logGlueEvent("glue.render.snapshot.copy.failed", {
+      songsetId,
+      userId,
+      renderJobId,
     });
+    throw new SongsetRenderValidationError(
+      "GLUE_SNAPSHOT_COPY_FAILED",
+      GLUE_SNAPSHOT_COPY_FAILED_MESSAGE
+    );
   }
 
   return { preflight: null, snapshot };
@@ -2704,6 +2793,7 @@ const arrangementItemColumns = {
   recordingBeats: recordings.beats,
   recordingDeletedAt: recordings.deletedAt,
   glueEnabled: songsetItems.glueEnabled,
+  glueActiveTakeId: songsetItems.glueActiveTakeId,
 };
 
 /**
@@ -2909,21 +2999,20 @@ export async function getSongsetRenderMetrics(
     }
   }
 
-  const glueJunctions = items.some((row) => row.glueEnabled)
+  const glueJunctions = items.some((row) => row.glueActiveTakeId)
     ? await loadResolvedGlueJunctions(songsetId, userId)
     : [];
   const boundaries = hasEnabledBoundary(songset.boundarySettings)
     ? await loadSongsetBoundaries(songsetId, userId, songset.boundarySettings)
     : [];
   const renderTransitions = [...glueJunctions, ...boundaries.filter((boundary) => boundary.eligible)];
-  if (renderTransitions.some((junction) => junction.glueEnabled && junction.toItemId !== null)) {
+  if (renderTransitions.some(glueSelectionNeedsAttention)) {
     requireGlueRenderReady(
       songsetId,
       userId,
       buildGlueRenderPreflight({
         junctions: renderTransitions,
         items: await loadGlueRenderItemIdentities(songsetId),
-        jobs: await loadGlueRenderJobFacts(songsetId, userId),
       })
     );
   }

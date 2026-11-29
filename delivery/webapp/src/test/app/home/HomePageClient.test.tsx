@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from "vitest";
-import { screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { renderWithLocale as render } from "@/test/render";
 import { HomePageClient } from "@/app/HomePageClient";
 import { probeConnectivity, setConnectivityProbe } from "@/hooks/useConnectivity";
@@ -9,9 +9,10 @@ import type { DashboardSongset } from "@/components/dashboard/DashboardSongsetCa
 import type { SongCardData } from "@/components/songset/SongCard";
 
 const mockPush = vi.fn();
+const mockRefresh = vi.fn();
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mockPush }),
+  useRouter: () => ({ push: mockPush, refresh: mockRefresh }),
 }));
 
 vi.mock("sonner", () => ({
@@ -91,6 +92,40 @@ const defaultProps = {
 };
 
 describe("HomePageClient", () => {
+  it("refreshes recent generation counts only while the tab is visible and work is active", () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const recentSongsets = [
+        makeSongset("active", { glueCounts: { active: 1, ready: 2, failed: 3 } }),
+        makeSongset("idle", { glueCounts: { active: 0, ready: 0, failed: 0 } }),
+      ];
+      const view = render(<HomePageClient {...defaultProps} enableGlueVersions recentSongsets={recentSongsets} />);
+      expect(screen.getByRole("link", { name: "1 generating" })).toHaveAttribute("href", "/songsets/active");
+      expect(screen.getByRole("link", { name: "2 ready to audition" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "3 need attention" })).toBeInTheDocument();
+      const idleCard = screen.getAllByTestId("dashboard-songset-card")[1];
+      expect(within(idleCard).queryByText("0")).toBeNull();
+
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue("hidden");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+
+      visibility.mockReturnValue("visible");
+      view.rerender(<HomePageClient {...defaultProps} enableGlueVersions recentSongsets={recentSongsets.slice(1)} />);
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
   const probe = vi.fn<() => Promise<boolean>>();
   let locationAssignMock: Mock;
   let locationReplaceMock: Mock;

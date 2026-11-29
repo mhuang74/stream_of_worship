@@ -16,6 +16,15 @@ vi.mock("@/db", () => ({
 }));
 vi.mock("@/db/mutation-db", () => ({ mutationDb: { transaction: vi.fn() } }));
 vi.mock("nanoid", () => ({ nanoid: vi.fn(() => "mock-job-id") }));
+const r2Mock = vi.hoisted(() => ({
+  headObject: vi.fn(),
+  copyObject: vi.fn(),
+  deleteObjects: vi.fn(),
+  deleteRenderGlueArtifacts: vi.fn(),
+}));
+vi.mock("@/lib/r2/client", () => ({
+  createR2ClientFromEnv: vi.fn(() => r2Mock),
+}));
 vi.mock("@/lib/db/songsets", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/db/songsets")>();
   return { ...actual, getSongsetRenderMetrics: vi.fn() };
@@ -104,6 +113,8 @@ function takeRow(overrides: Record<string, unknown> = {}) {
     metricsJson: JSON.stringify({ audioSha256: SHA_A }),
     reasonsJson: "[]",
     errorCode: null,
+    purgedAt: null,
+    audioBytes: 1000,
     createdAt: new Date("2026-11-22T10:00:00.000Z"),
     updatedAt: new Date("2026-11-22T10:00:00.000Z"),
     ...overrides,
@@ -118,6 +129,7 @@ function readyJunction(takeId: string, r2Key: string, seconds: number): Resolved
     glueBeats: 4,
     descriptorKey: DESCRIPTOR_KEY,
     state: "ready",
+    inUseTakeId: takeId,
     selectedTake: {
       id: takeId,
       ordinal: 1,
@@ -178,12 +190,20 @@ const mockRenderRow = {
 let txInsertValues: any;
 let txUpdateCalls: any[];
 
-function installTransaction(txRows: unknown[][]) {
+function installTransaction(
+  txRows: unknown[][],
+  { insertError }: { insertError?: Error } = {}
+) {
   let call = 0;
   const txInsert = vi.fn().mockReturnValue({
     values: vi.fn().mockImplementation((values: unknown) => {
       txInsertValues = values;
-      return { returning: vi.fn().mockResolvedValue([mockRenderRow]) };
+      return {
+        returning: vi.fn().mockImplementation(async () => {
+          if (insertError) throw insertError;
+          return [mockRenderRow];
+        }),
+      };
     }),
   });
   const txUpdate = vi.fn().mockImplementation((...args: unknown[]) => {
@@ -194,7 +214,11 @@ function installTransaction(txRows: unknown[][]) {
   });
   vi.mocked(mutationDb.transaction).mockImplementation((async (callback: any) => {
     const tx = {
-      select: vi.fn(() => selectChain(txRows[call++] ?? [])),
+      // The first read is the per-user lock row; the seeded arrays then feed
+      // items, takes, jobs.
+      select: vi.fn(() =>
+        selectChain(call++ === 0 ? [{ id: 1 }] : (txRows[call - 2] ?? []))
+      ),
       insert: txInsert,
       update: txUpdate,
     };
@@ -209,6 +233,9 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
     txInsertValues = undefined;
     txUpdateCalls = [];
     vi.mocked(db.select).mockReturnValue(selectChain([]) as any);
+    r2Mock.headObject.mockResolvedValue({ contentLength: 1000, eTag: null });
+    r2Mock.copyObject.mockResolvedValue(undefined);
+    r2Mock.deleteObjects.mockResolvedValue(undefined);
     mockMetrics.mockResolvedValue({
       items: [{ id: "item-a" }, { id: "item-b" }],
       songCount: 2,
@@ -238,19 +265,24 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
           to_updated_at: "2026-11-22T10:01:00.000000Z",
           take_id: TAKE_A,
           descriptor_key: DESCRIPTOR_KEY,
-          r2_key: R2_A,
+          r2_key: `renders/mock-job-id/glue/${TAKE_A}.wav`,
           seconds: 2.786,
           sha256: SHA_A,
+          audio_bytes: 1000,
         },
       ])
     );
+    expect(r2Mock.copyObject).toHaveBeenCalledWith(
+      R2_A,
+      `renders/mock-job-id/glue/${TAKE_A}.wav`
+    );
   });
 
-  it("writes a null snapshot when no AI transition is enabled", async () => {
+  it("writes a null snapshot when no AI transition is selected, even with a legacy enable flag", async () => {
     installTransaction([
       [
-        itemRow("item-a", 0, { glueEnabled: false }),
-        itemRow("item-b", 1, { glueEnabled: false }),
+        itemRow("item-a", 0, { glueEnabled: true, glueActiveTakeId: null }),
+        itemRow("item-b", 1, { glueEnabled: false, glueActiveTakeId: null }),
       ],
     ]);
 
@@ -311,7 +343,7 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
     expect(error.glue.glues[0]).toMatchObject({
       fromItemId: "item-a",
       toItemId: "item-b",
-      reasonCode: "GLUE_WORKER_FAILED",
+      reasonCode: "GLUE_NOT_READY",
     });
     expect(txInsert).not.toHaveBeenCalled();
     expect(JSON.parse(info.mock.calls.at(-1)![0] as string)).toMatchObject({
@@ -323,10 +355,10 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
     });
   });
 
-  it("rejects when the take row no longer matches the selected take", async () => {
-    installTransaction([
+  it("rejects a purged take with GLUE_SNAPSHOT_METADATA_MISSING and creates no Render", async () => {
+    const { txInsert } = installTransaction([
       [itemRow("item-a", 0), itemRow("item-b", 1)],
-      [takeRow({ r2Key: "glues/other.wav" })],
+      [takeRow({ purgedAt: new Date("2026-11-22T11:00:00.000Z") })],
       [],
     ]);
     mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
@@ -336,6 +368,142 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
     );
 
     expect(error).toBeInstanceOf(SongsetRenderValidationError);
-    expect(error.code).toBe("GLUE_NOT_READY");
+    expect(error.code).toBe("GLUE_SNAPSHOT_METADATA_MISSING");
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(r2Mock.copyObject).not.toHaveBeenCalled();
+  });
+
+  it("backfills a legacy take's missing audio_bytes from HeadObject before copying", async () => {
+    installTransaction([
+      [itemRow("item-a", 0), itemRow("item-b", 1)],
+      [takeRow({ audioBytes: null })],
+      [],
+    ]);
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+    r2Mock.headObject.mockResolvedValue({ contentLength: 1500, eTag: null });
+
+    await createRenderJob(1, { songsetId: "songset-1" });
+
+    const entry = JSON.parse(txInsertValues.glueTransitions)[0];
+    expect(entry.audio_bytes).toBe(1500);
+    expect(r2Mock.copyObject).toHaveBeenCalledWith(
+      R2_A,
+      `renders/mock-job-id/glue/${TAKE_A}.wav`
+    );
+    // The Songset pointer plus the legacy byte-length backfill were both
+    // written inside the same transaction.
+    expect(txUpdateCalls).toHaveLength(2);
+  });
+
+  it("rolls back and deletes copies when a copy fails", async () => {
+    const { txInsert } = installTransaction([
+      [
+        itemRow("item-a", 0),
+        itemRow("item-b", 1),
+        itemRow("item-c", 2),
+      ],
+      [takeRow(), takeRow({ id: TAKE_B, ordinal: 2, r2Key: R2_B })],
+      [],
+    ]);
+    mockResolve.mockReturnValue([
+      readyJunction(TAKE_A, R2_A, 2.786),
+      {
+        ...readyJunction(TAKE_B, R2_B, 2.786),
+        fromItemId: "item-b",
+        toItemId: "item-c",
+      },
+    ]);
+    r2Mock.copyObject.mockImplementation(async (_source: string, destination: string) => {
+      if (destination.includes(TAKE_B)) throw new Error("copy failed");
+    });
+
+    const error = await createRenderJob(1, { songsetId: "songset-1" }).catch(
+      (caught) => caught
+    );
+
+    expect(error).toBeInstanceOf(SongsetRenderValidationError);
+    expect(error.code).toBe("GLUE_SNAPSHOT_COPY_FAILED");
+    expect(txInsert).not.toHaveBeenCalled();
+    // The failed destination is included too: a copy may land server-side and
+    // still reject in the client.
+    expect(r2Mock.deleteObjects).toHaveBeenCalledWith([
+      `renders/mock-job-id/glue/${TAKE_A}.wav`,
+      `renders/mock-job-id/glue/${TAKE_B}.wav`,
+    ]);
+  });
+
+  it("rejects a stored non-positive audio_bytes without probing or copying", async () => {
+    installTransaction([
+      [itemRow("item-a", 0), itemRow("item-b", 1)],
+      [takeRow({ audioBytes: 0 })],
+      [],
+    ]);
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+
+    const error = await createRenderJob(1, { songsetId: "songset-1" }).catch(
+      (caught) => caught
+    );
+
+    expect(error).toBeInstanceOf(SongsetRenderValidationError);
+    expect(error.code).toBe("GLUE_SNAPSHOT_METADATA_MISSING");
+    expect(r2Mock.headObject).not.toHaveBeenCalled();
+    expect(r2Mock.copyObject).not.toHaveBeenCalled();
+  });
+
+  it("deletes copies when the Render insert fails after the copy", async () => {
+    installTransaction(
+      [[itemRow("item-a", 0), itemRow("item-b", 1)], [takeRow()], []],
+      { insertError: new Error("insert failed") }
+    );
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+
+    await expect(createRenderJob(1, { songsetId: "songset-1" })).rejects.toThrow(
+      "insert failed"
+    );
+
+    expect(r2Mock.deleteRenderGlueArtifacts).toHaveBeenCalledWith("mock-job-id");
+  });
+
+  it("treats a destination byte-length mismatch as a copy failure", async () => {
+    const { txInsert } = installTransaction([
+      [itemRow("item-a", 0), itemRow("item-b", 1)],
+      [takeRow()],
+      [],
+    ]);
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+    r2Mock.headObject.mockImplementation(async (key: string) => ({
+      contentLength: key === R2_A ? 1000 : 999,
+      eTag: null,
+    }));
+
+    const error = await createRenderJob(1, { songsetId: "songset-1" }).catch(
+      (caught) => caught
+    );
+
+    expect(error).toBeInstanceOf(SongsetRenderValidationError);
+    expect(error.code).toBe("GLUE_SNAPSHOT_COPY_FAILED");
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(r2Mock.deleteObjects).toHaveBeenCalledWith([
+      `renders/mock-job-id/glue/${TAKE_A}.wav`,
+    ]);
+  });
+
+  it("rejects missing metadata when legacy HeadObject returns no length", async () => {
+    const { txInsert } = installTransaction([
+      [itemRow("item-a", 0), itemRow("item-b", 1)],
+      [takeRow({ audioBytes: null })],
+      [],
+    ]);
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+    r2Mock.headObject.mockResolvedValue(null);
+
+    const error = await createRenderJob(1, { songsetId: "songset-1" }).catch(
+      (caught) => caught
+    );
+
+    expect(error).toBeInstanceOf(SongsetRenderValidationError);
+    expect(error.code).toBe("GLUE_SNAPSHOT_METADATA_MISSING");
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(r2Mock.copyObject).not.toHaveBeenCalled();
   });
 });

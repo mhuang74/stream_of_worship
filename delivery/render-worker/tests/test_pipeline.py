@@ -545,6 +545,7 @@ class TestExecuteRenderPipeline:
             )
 
             mock_fail.assert_not_called()
+            mock_uploader.delete_render_glue_artifacts.assert_not_called()
 
     def test_pipeline_memory_error_handler(self):
         job = _make_render_job()
@@ -570,6 +571,7 @@ class TestExecuteRenderPipeline:
                 mock_conn, "job_abc123", 42,
                 "Memory pressure: RSS=2800MB",
             )
+            mock_uploader.delete_render_glue_artifacts.assert_called_once_with("job_abc123")
 
     def test_pipeline_uses_reclaim_likely_dead_job(self):
         job = _make_render_job()
@@ -708,6 +710,7 @@ class TestExecuteRenderPipeline:
             )
 
             mock_fail.assert_not_called()
+            mock_uploader.delete_render_glue_artifacts.assert_called_once_with("job_abc123")
             mock_fetcher.cleanup_temp.assert_called_once()
 
     def test_pipeline_cancellation_during_video(self):
@@ -747,6 +750,7 @@ class TestExecuteRenderPipeline:
             )
 
             mock_fail.assert_not_called()
+            mock_uploader.delete_render_glue_artifacts.assert_called_once_with("job_abc123")
             mock_fetcher.cleanup_temp.assert_called_once()
 
     def test_pipeline_error_marks_job_failed(self):
@@ -772,6 +776,7 @@ class TestExecuteRenderPipeline:
             mock_fail.assert_called_once_with(
                 mock_conn, "job_abc123", 42, "DB error"
             )
+            mock_uploader.delete_render_glue_artifacts.assert_called_once_with("job_abc123")
             mock_fetcher.cleanup_temp.assert_called_once()
 
     def test_pipeline_error_when_cancelled_does_not_mark_failed(self):
@@ -802,6 +807,7 @@ class TestExecuteRenderPipeline:
             )
 
             mock_fail.assert_not_called()
+            mock_uploader.delete_render_glue_artifacts.assert_called_once_with("job_abc123")
 
     def test_pipeline_cleanup_on_success(self):
         job = _make_render_job()
@@ -1536,6 +1542,29 @@ class TestExecuteRenderPipeline:
 
             mock_update.assert_not_called()
             mock_fail.assert_not_called()
+            # A duplicate delivery of a still-running job must not delete the
+            # winning invocation's snapshot copies.
+            mock_uploader.delete_render_glue_artifacts.assert_not_called()
+
+    def test_pipeline_cleans_glue_copies_when_claim_finds_cancelled_job(self):
+        job = _make_render_job(status="cancelled")
+        mock_conn = MagicMock()
+        mock_fetcher = _make_mock_fetcher()
+        mock_uploader = _make_mock_uploader()
+
+        with patch("sow_render_worker.pipeline.get_render_job", return_value=job), \
+             patch("sow_render_worker.pipeline.start_render_job", return_value=None), \
+             patch("sow_render_worker.pipeline.reclaim_likely_dead_job", return_value=None), \
+             patch("sow_render_worker.pipeline.fail_render_job") as mock_fail:
+
+            execute_render_pipeline(
+                "job_abc123", 42, mock_conn,
+                asset_fetcher=mock_fetcher,
+                uploader=mock_uploader,
+            )
+
+            mock_fail.assert_not_called()
+            mock_uploader.delete_render_glue_artifacts.assert_called_once_with("job_abc123")
 
     def test_pipeline_uses_fallback_estimate_when_duration_missing(self):
         job = _make_render_job()
