@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { getSongsetEditorData } from "@/lib/db/songsets";
+import { isGlueVersionUiEnabled } from "@/lib/glue/rollout";
 import { SongsetEditorClient } from "./SongsetEditorClient";
 
 export default async function SongsetEditorPage({
@@ -25,6 +26,7 @@ export default async function SongsetEditorPage({
   return (
     <SongsetEditorClient
       songsetId={id}
+      enableGlueVersions={isGlueVersionUiEnabled()}
       enableSongsetBoundaries={process.env.SOW_SONGSET_BOUNDARIES_ENABLED === "1"}
       initialData={{
         id: songset.id,

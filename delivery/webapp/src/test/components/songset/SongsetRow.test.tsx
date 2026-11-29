@@ -55,6 +55,13 @@ describe("SongsetRow", () => {
   });
 
   describe("metadata display", () => {
+    it("links generation counts to the songset editor", () => {
+      renderRow({ glueCounts: { active: 1, ready: 2, failed: 3 } });
+      for (const name of ["1 generating", "2 ready to audition", "3 need attention"]) {
+        expect(screen.getByRole("link", { name })).toHaveAttribute("href", "/songsets/songset-1");
+      }
+    });
+
     it("renders songset name", () => {
       renderRow();
       expect(screen.getByText("Test Songset")).toBeInTheDocument();

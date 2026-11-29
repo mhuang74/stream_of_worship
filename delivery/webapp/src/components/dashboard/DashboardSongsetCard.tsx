@@ -9,6 +9,7 @@ import { ThemeArcSpan, toSongTheme } from "@/components/songset/ThemeLabel";
 import { Clock, Play, Share2 } from "lucide-react";
 import { useLocale } from "@/hooks/useLocale";
 import type { SongTheme } from "@/lib/constants";
+import type { GlueCounts } from "@/lib/db/songsets";
 
 export interface DashboardSongset {
   id: string;
@@ -19,6 +20,7 @@ export interface DashboardSongset {
   renderState: RenderState;
   lastCompletedRenderJobId: string | null;
   themes: string[];
+  glueCounts?: GlueCounts;
 }
 
 interface DashboardSongsetCardProps {
@@ -90,6 +92,49 @@ export function DashboardSongsetCard({
             <ThemeArcSpan themes={arcThemes} />
           )}
         </div>
+
+        {((songset.glueCounts?.active ?? 0) > 0 ||
+          (songset.glueCounts?.ready ?? 0) > 0 ||
+          (songset.glueCounts?.failed ?? 0) > 0) && (
+          <div
+            className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+            data-testid="dashboard-songset-glue-counts"
+          >
+            {(songset.glueCounts?.active ?? 0) > 0 && (
+              <Link
+                href={`/songsets/${songset.id}`}
+                className="text-sky-700 hover:underline"
+              >
+                {t("glue.counts.generating").replace(
+                  "{count}",
+                  String(songset.glueCounts?.active)
+                )}
+              </Link>
+            )}
+            {(songset.glueCounts?.ready ?? 0) > 0 && (
+              <Link
+                href={`/songsets/${songset.id}`}
+                className="text-emerald-700 hover:underline"
+              >
+                {t("glue.counts.ready").replace(
+                  "{count}",
+                  String(songset.glueCounts?.ready)
+                )}
+              </Link>
+            )}
+            {(songset.glueCounts?.failed ?? 0) > 0 && (
+              <Link
+                href={`/songsets/${songset.id}`}
+                className="text-amber-700 hover:underline"
+              >
+                {t("glue.counts.failed").replace(
+                  "{count}",
+                  String(songset.glueCounts?.failed)
+                )}
+              </Link>
+            )}
+          </div>
+        )}
 
         <div className="flex items-center gap-2 mt-3">
           {canPlayFreshRender && (

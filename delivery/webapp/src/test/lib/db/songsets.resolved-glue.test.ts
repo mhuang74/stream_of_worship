@@ -203,6 +203,7 @@ interface QueryChain {
 function queryChain(result: unknown): QueryChain {
   const chain: QueryChain = {
     from: () => chain,
+    innerJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
     limit: () => chain,
@@ -295,7 +296,8 @@ describe("updateSongsetItem beats re-selection", () => {
               updatedAt: new Date("2026-11-22T10:00:00.000Z"),
             },
           ]) as never
-        ),
+        )
+        .mockImplementation(() => queryChain(takeRows) as never),
       update: vi.fn(() => updateChain((values) => updates.push(values))),
     };
     vi.mocked(mutationDb.transaction).mockImplementation(((
@@ -307,30 +309,102 @@ describe("updateSongsetItem beats re-selection", () => {
     vi.mocked(loadResolvedGlueJunctions).mockResolvedValue([junction({})]);
   });
 
-  it("picks the newest ready take for the new Transition length", async () => {
-    // `loadNewestReadyGlueTake` orders by createdAt desc, so the fixture lists
-    // the newest row first.
+  it("selects an owned ready take at that take's own beats", async () => {
+    const { deriveGlueTarget } = await import("@/lib/glue/quote");
+    const derived = deriveGlueTarget(
+      "junction",
+      {
+        itemId: "item-a",
+        position: 0,
+        userId: 1,
+        glueEnabled: false,
+        glueBeats: 8,
+        glueActiveTakeId: null,
+        updatedAt: "2026-11-22T10:00:00.000Z",
+        arrangementSteps: null,
+        recording: {
+          contentHash: HASH_A,
+          durationSeconds: 100,
+          tempoBpm: 120,
+          sections: [],
+          beats: [],
+        },
+      },
+      {
+        itemId: "item-b",
+        position: 1,
+        userId: 1,
+        glueEnabled: false,
+        glueBeats: 4,
+        glueActiveTakeId: null,
+        updatedAt: "2026-11-22T10:01:00.000Z",
+        arrangementSteps: null,
+        recording: {
+          contentHash: HASH_B,
+          durationSeconds: 100,
+          tempoBpm: 120,
+          sections: [],
+          beats: [],
+        },
+      }
+    );
+    if (!derived.ok) throw new Error("fixture must derive");
     takeRows = [
-      { id: TAKE_ID, createdAt: new Date("2026-11-22T10:00:00.000Z") },
-      { id: "take-older", createdAt: new Date("2026-11-20T10:00:00.000Z") },
+      {
+        id: TAKE_ID,
+        userId: 1,
+        descriptorKey: derived.descriptorKey,
+        descriptorJson: derived.descriptorJson,
+        ordinal: 1,
+        status: "ready",
+        r2Key: "glues/take.wav",
+        seconds: 4,
+        metricsJson: JSON.stringify({ audioSha256: "c".repeat(64) }),
+        reasonsJson: "[]",
+        createdAt: new Date("2026-11-22T10:00:00.000Z"),
+        purgedAt: null,
+      },
     ];
-    vi.mocked(db.select).mockReturnValue(queryChain(takeRows) as never);
 
-    await updateSongsetItem("item-a", "songset-1", 1, { glueBeats: 8 });
+    await updateSongsetItem("item-a", "songset-1", 1, { glueActiveTakeId: TAKE_ID });
 
-    const glueUpdate = updates.find((values) => "glueBeats" in values);
-    expect(glueUpdate?.glueBeats).toBe(8);
-    expect(glueUpdate?.glueActiveTakeId).toBe(TAKE_ID);
+    const glueUpdate = updates.find((values) => "glueActiveTakeId" in values);
+    expect(glueUpdate).toMatchObject({
+      glueEnabled: true,
+      glueBeats: 8,
+      glueActiveTakeId: TAKE_ID,
+    });
   });
 
-  it("clears the selection when no take exists for the new length", async () => {
-    takeRows = [];
-    vi.mocked(db.select).mockReturnValue(queryChain(takeRows) as never);
+  it("rejects a take whose descriptor does not match the current inputs", async () => {
+    takeRows = [
+      {
+        id: TAKE_ID,
+        userId: 1,
+        descriptorKey: "e".repeat(64),
+        descriptorJson: JSON.stringify({ beats: 8, stale: true }),
+        ordinal: 1,
+        status: "ready",
+        r2Key: "glues/take.wav",
+        seconds: 4,
+        metricsJson: JSON.stringify({ audioSha256: "c".repeat(64) }),
+        reasonsJson: "[]",
+        createdAt: new Date("2026-11-22T10:00:00.000Z"),
+        purgedAt: null,
+      },
+    ];
+    await expect(
+      updateSongsetItem("item-a", "songset-1", 1, { glueActiveTakeId: TAKE_ID })
+    ).rejects.toMatchObject({ code: "GLUE_STALE_SNAPSHOT" });
+    expect(updates.find((values) => "glueActiveTakeId" in values)).toBeUndefined();
+  });
 
-    await updateSongsetItem("item-a", "songset-1", 1, { glueBeats: 2 });
+  it("turning off clears enabled and the take but retains the inert beats default", async () => {
+    await updateSongsetItem("item-a", "songset-1", 1, { glueActiveTakeId: null });
 
-    const glueUpdate = updates.find((values) => "glueBeats" in values);
-    expect(glueUpdate?.glueBeats).toBe(2);
+    const glueUpdate = updates.find((values) => "glueEnabled" in values);
+    expect(glueUpdate?.glueEnabled).toBe(false);
     expect(glueUpdate?.glueActiveTakeId).toBeNull();
+    expect(glueUpdate).not.toHaveProperty("glueBeats");
   });
 });

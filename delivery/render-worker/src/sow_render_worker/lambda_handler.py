@@ -1,10 +1,19 @@
 import json
 import logging
+import os
 import time
 import traceback
 
+import boto3
+
 from sow_render_worker.config import load_config
-from sow_render_worker.db import GLUE_TERMINAL_PHASES, finish_glue_job, get_connection, get_glue_job
+from sow_render_worker.db import (
+    GLUE_TERMINAL_PHASES,
+    finish_glue_job,
+    get_connection,
+    get_glue_job,
+    select_due_glue_jobs,
+)
 from sow_render_worker.glue_jobs import execute_glue_job
 from sow_render_worker.pipeline import execute_render_pipeline
 
@@ -13,6 +22,97 @@ logging.getLogger().setLevel(logging.INFO)
 
 RENDER_MESSAGE_KIND = "render"
 GLUE_MESSAGE_KIND = "glue.generate"
+GLUE_SWEEP_KIND = "glue.sweep"
+GLUE_SWEEP_LOCK_ID = 0x474C5545
+GLUE_SWEEP_LIMIT = 100
+
+
+def _glue_delivery_mode(job) -> str:
+    """Pick the delivery mode, failing contacted Fast jobs free."""
+    route = getattr(job, "provider_context_json", None) or {}
+    if (
+        getattr(job, "raw_response_r2_key", None)
+        and getattr(job, "raw_response_sha256", None)
+        and getattr(job, "raw_response_bytes", None)
+    ):
+        return "staging"
+    if not job.provider_contacted:
+        # A lost initial SQS send is queued work with no route: generate, not
+        # poll, so the durable intent/submission is created exactly once.
+        return "generate"
+    if route.get("mode") == "fast":
+        return "generate"
+    return "poll"
+
+
+def _sweep_glue_jobs(conn, context) -> dict:
+    """Claim due Glue jobs and enqueue each without holding a DB lock."""
+    queue_url = os.environ.get("SOW_GLUE_SQS_QUEUE_URL")
+    if not queue_url:
+        logger.error("SOW_GLUE_SQS_QUEUE_URL is required for glue.sweep")
+        return {"statusCode": 500, "body": json.dumps({"message": "queue not configured"})}
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute("BEGIN")
+            cur.execute("SELECT pg_try_advisory_xact_lock(%s)", (GLUE_SWEEP_LOCK_ID,))
+            row = cur.fetchone()
+        if not row or not row[0]:
+            conn.rollback()
+            logger.info("Glue sweep skipped; another sweep holds the lock")
+            return {"statusCode": 200, "body": json.dumps({"message": "sweep busy"})}
+
+        jobs, repaired, stalled = select_due_glue_jobs(conn, limit=GLUE_SWEEP_LIMIT)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    sqs = boto3.client("sqs")
+    counts = {"poll": 0, "staging": 0, "generate": 0, "fallback": 0}
+    for job in jobs:
+        mode = _glue_delivery_mode(job)
+        counts[mode] = counts.get(mode, 0) + 1
+        route = getattr(job, "provider_context_json", None) or {}
+        counts["fallback"] += sum(
+            1
+            for attempt in route.get("attempts") or []
+            if isinstance(attempt, dict) and attempt.get("failure")
+        )
+        sqs.send_message(
+            QueueUrl=queue_url,
+            MessageBody=json.dumps(
+                {
+                    "kind": GLUE_MESSAGE_KIND,
+                    "jobId": job.id,
+                    "userId": job.user_id,
+                    "songsetId": job.songset_id,
+                    "mode": mode,
+                }
+            ),
+        )
+
+    if jobs:
+        logger.info("glue.provider.queued", extra={"count": len(jobs), **counts})
+    if counts["poll"]:
+        logger.info("glue.provider.poll", extra={"count": counts["poll"]})
+    if counts["fallback"]:
+        logger.info("glue.provider.fallback", extra={"count": counts["fallback"]})
+    if repaired:
+        logger.info("glue.job.recovered", extra={"count": repaired})
+    if stalled:
+        logger.info("glue.job.stalled", extra={"count": stalled})
+    return {
+        "statusCode": 200,
+        "body": json.dumps(
+            {
+                "message": "sweep complete",
+                "queued": len(jobs),
+                "repaired": repaired,
+                "stalled": stalled,
+            }
+        ),
+    }
 
 
 def _parse_record(record: dict) -> tuple[dict, str]:
@@ -105,7 +205,7 @@ def _process_record(record: dict, config, conn, context) -> None:
         mode = record_data.get("mode")
         if mode is None:
             execute_glue_job(job_id, user_id, conn, lambda_context=context)
-        elif mode == "staging":
+        elif mode in ("poll", "staging", "generate"):
             execute_glue_job(job_id, user_id, conn, lambda_context=context, mode=mode)
         else:
             raise ValueError("Unknown Glue delivery mode")
@@ -122,6 +222,19 @@ def _process_record(record: dict, config, conn, context) -> None:
 
 
 def handler(event, context):
+    if isinstance(event, dict) and event.get("kind") == GLUE_SWEEP_KIND:
+        config = load_config()
+        conn = None
+        try:
+            conn = get_connection(config.SOW_DATABASE_URL)
+            return _sweep_glue_jobs(conn, context)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     records = event.get("Records", [])
 
     if not records:

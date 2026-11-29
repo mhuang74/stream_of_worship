@@ -18,6 +18,7 @@ import { Plus, Loader2, Search, X, ChevronLeft, ChevronRight } from "lucide-reac
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/hooks/useLocale";
 import { SongsetListSkeleton } from "./SongsetListSkeleton";
+import type { GlueCounts } from "@/lib/db/songsets";
 
 export interface Songset {
   id: string;
@@ -34,10 +35,12 @@ export interface Songset {
   renderErrorMessage?: string | null;
   failedAt?: Date | null;
   themes?: string[];
+  glueCounts?: GlueCounts;
 }
 
 interface SongsetListProps {
   songsets: Songset[];
+  showGlueCounts?: boolean;
   isLoading?: boolean;
   error?: string | null;
   onCreateSongset?: (name: string, description?: string) => Promise<void>;
@@ -69,6 +72,7 @@ interface SongsetListProps {
 
 export function SongsetList({
   songsets,
+  showGlueCounts = true,
   isLoading = false,
   error = null,
   onCreateSongset,
@@ -357,6 +361,7 @@ export function SongsetList({
           <SongsetRow
             key={songset.id}
             {...songset}
+            glueCounts={showGlueCounts ? songset.glueCounts : undefined}
             onRender={() => onRender?.(songset.id)}
             onCancelRender={() => onCancelRender?.(songset.id)}
             isCancellingRender={cancellingRenderIds?.includes(songset.id) ?? false}

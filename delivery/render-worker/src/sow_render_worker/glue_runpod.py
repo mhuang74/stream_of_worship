@@ -45,11 +45,14 @@ from sow_render_worker.simdps_audio import (
     search_candidates,
 )
 
-API_SECONDS = 360
+API_SECONDS = 1800
 OUTCOME_SECONDS = 60
-EXECUTION_TIMEOUT_SECONDS = 180
-TTL_SLACK_SECONDS = 60
-MIN_TTL_SECONDS = 330
+EXECUTION_TIMEOUT_SECONDS = 300
+RUNPOD_STARTUP_SECONDS = 600
+TTL_MARGIN_SECONDS = 360
+# (PROVIDER_SECONDS + RUNPOD_STARTUP_SECONDS + RUNPOD_EXECUTION_SECONDS + 360)
+MIN_TTL_SECONDS = API_SECONDS + RUNPOD_STARTUP_SECONDS + EXECUTION_TIMEOUT_SECONDS + TTL_MARGIN_SECONDS
+STALE_SECONDS = API_SECONDS + RUNPOD_STARTUP_SECONDS + 300
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
 JSON_BYTES = 64 * 1024
@@ -71,7 +74,7 @@ def remaining(lambda_context):
 
 
 def preparation_time(lambda_context):
-    available = remaining(lambda_context) - API_SECONDS - OUTCOME_SECONDS
+    available = remaining(lambda_context) - OUTCOME_SECONDS
     if available < 1:
         raise spine.GlueJobError(
             spine.GLUE_EXECUTION_DEADLINE, "free", "Insufficient time to prepare SimDPS inputs"
@@ -375,12 +378,12 @@ def stage_inputs(r2, endpoint, prefix, audio, *, check_time=lambda: None):
 
 
 def policy_for_window(window_seconds):
-    # executionTimeout counts only time spent running; ttl counts queue time
-    # too, so it must outlast the wait plus a full execution or a queued job
-    # is deleted while the worker is still polling it.
+    # executionTimeout counts only time spent running; ttl counts queue and
+    # startup time too, so it must outlast the provider window plus a full
+    # execution. Spec: (1800 + 600 + 300 + 360) * 1000 = 3_060_000 ms.
     ttl = max(
         MIN_TTL_SECONDS,
-        int(window_seconds) + EXECUTION_TIMEOUT_SECONDS + TTL_SLACK_SECONDS,
+        int(window_seconds) + RUNPOD_STARTUP_SECONDS + EXECUTION_TIMEOUT_SECONDS + TTL_MARGIN_SECONDS,
     )
     return {"executionTimeout": EXECUTION_TIMEOUT_SECONDS * 1000, "ttl": ttl * 1000}
 
@@ -494,6 +497,61 @@ def _verify_result(r2, route, deadline, stored):
     except (spine.GlueJobError, ValueError, RuntimeError):
         raise InvalidResult from None
     return data
+
+
+def lookup_result(r2, route, deadline):
+    """Read and verify the deterministic seam object once; never poll.
+
+    Returns the verified seam bytes, ``None`` when the object does not exist
+    yet, and raises ``InvalidResult`` for a present object that fails
+    verification. Transport errors propagate so the caller can leave the
+    attempt pending without advancing providers.
+    """
+    size = seam_bytes(route)
+    if not 0 < size <= MAX_RESPONSE_BYTES:
+        raise InvalidResult
+    stored = _read_object(r2, route["result_key"], MAX_RESPONSE_BYTES, deadline, exact=size)
+    if stored is None:
+        return None
+    return _verify_result(r2, route, deadline, stored)
+
+
+def read_status(api, remote_id, deadline):
+    """One bounded nonblocking RunPod status read."""
+    _, reply = api.call("GET", f"status/{remote_id}", deadline)
+    status = reply.get("status")
+    output = reply.get("output")
+    return (status if isinstance(status, str) else None, output if isinstance(output, dict) else {})
+
+
+def cancel_remote(api, remote_id, deadline):
+    """Best-effort cancel of a still-running remote id."""
+    if not remote_id:
+        return False
+    try:
+        api.call("POST", f"cancel/{remote_id}", deadline)
+        return True
+    except Exception:
+        return False
+
+
+def submit_remote(api, payload, deadline):
+    """Submit once; returns ``(remote_id, rejected)``.
+
+    An ``OSError``/ambiguous transport result returns ``(None, False)`` so the
+    caller keeps the persisted submission intent and lets the result-first poll
+    path recover instead of submitting a second provider request.
+    """
+    try:
+        status, reply = api.call("POST", "run", deadline, payload)
+    except Exception:
+        return None, False
+    if status in {400, 401, 403, 404, 405, 413, 422}:
+        return None, True
+    remote_id = reply.get("id")
+    if isinstance(remote_id, str) and IDENTIFIER.fullmatch(remote_id):
+        return remote_id, False
+    return None, False
 
 
 def wait_for_result(api, r2, route, deadline, *, heartbeat, log, recovering=False):

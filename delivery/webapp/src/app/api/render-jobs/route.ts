@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { createRenderJob, failRenderJob } from "@/lib/render/job-manager";
+import {
+  createRenderJob,
+  deleteRenderGlueArtifacts,
+  failRenderJob,
+} from "@/lib/render/job-manager";
 import { dispatchToRenderWorker } from "@/lib/render/dispatcher";
 import {
   SONGSET_MAX_SONGS,
@@ -178,6 +182,15 @@ export async function POST(request: NextRequest) {
       }
       if (
         err instanceof SongsetRenderValidationError &&
+        err.code === "GLUE_SNAPSHOT_COPY_FAILED"
+      ) {
+        return NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: 503 }
+        );
+      }
+      if (
+        err instanceof SongsetRenderValidationError &&
         err.code !== "SONGSET_NOT_FOUND"
       ) {
         return NextResponse.json(
@@ -202,10 +215,21 @@ export async function POST(request: NextRequest) {
       });
     } catch (dispatchError) {
       console.error("Failed to dispatch render job to worker:", dispatchError);
+      let failedJob = null;
       try {
-        await failRenderJob(job.id, Number(session.user.id), "Failed to dispatch render job to worker");
+        failedJob = await failRenderJob(
+          job.id,
+          Number(session.user.id),
+          "Failed to dispatch render job to worker"
+        );
       } catch (cleanupError) {
         console.error("Failed to mark orphaned job as failed:", cleanupError);
+      }
+      // Only a Render we proved was still queued never reached the worker. If
+      // failRenderJob returned null the worker may already own the job, so its
+      // snapshot copies must stay until that invocation finishes.
+      if (failedJob) {
+        await deleteRenderGlueArtifacts(job.id);
       }
       return NextResponse.json(
         { error: "Failed to dispatch render job" },

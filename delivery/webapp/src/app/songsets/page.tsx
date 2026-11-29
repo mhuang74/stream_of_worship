@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { listSongsetSummaries } from "@/lib/db/songsets";
+import { isGlueVersionUiEnabled } from "@/lib/glue/rollout";
 import { SongsetsClient } from "./SongsetsClient";
 
 export default async function SongsetsPage({
@@ -30,6 +31,7 @@ export default async function SongsetsPage({
 
   return (
     <SongsetsClient
+      enableGlueVersions={isGlueVersionUiEnabled()}
       initialData={{
         total: result.total,
         songsets: result.songsets.map((songset) => ({

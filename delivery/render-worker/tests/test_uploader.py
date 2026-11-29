@@ -340,6 +340,105 @@ class TestDeleteRenderArtifacts:
         assert all(k.startswith("renders/my-job-id/") for k in keys)
 
 
+class TestDeleteRenderGlueArtifacts:
+    def test_lists_only_the_exact_glue_prefix_and_deletes_keys(self):
+        uploader = _make_uploader()
+        uploader._client.list_objects_v2.return_value = {
+            "Contents": [
+                {"Key": "renders/job-123/glue/take-a.wav"},
+                {"Key": "renders/job-123/glue/take-b.wav"},
+                # Server-side prefix filtering is trusted but the exact
+                # boundary is still re-checked client-side.
+                {"Key": "renders/job-123/glue-other/take-c.wav"},
+                {"Key": "renders/job-123/output.mp3"},
+            ],
+            "IsTruncated": False,
+        }
+        uploader._client.delete_objects.return_value = {"Errors": []}
+
+        uploader.delete_render_glue_artifacts("job-123")
+
+        uploader._client.list_objects_v2.assert_called_once_with(
+            Bucket="test-bucket",
+            Prefix="renders/job-123/glue/",
+        )
+        uploader._client.delete_objects.assert_called_once()
+        deleted = uploader._client.delete_objects.call_args.kwargs
+        assert deleted["Bucket"] == "test-bucket"
+        assert deleted["Delete"]["Objects"] == [
+            {"Key": "renders/job-123/glue/take-a.wav"},
+            {"Key": "renders/job-123/glue/take-b.wav"},
+        ]
+
+    def test_no_objects_does_not_call_delete(self):
+        uploader = _make_uploader()
+        uploader._client.list_objects_v2.return_value = {
+            "Contents": [],
+            "IsTruncated": False,
+        }
+
+        uploader.delete_render_glue_artifacts("job-empty")
+
+        uploader._client.delete_objects.assert_not_called()
+
+    def test_paginates_until_not_truncated(self):
+        uploader = _make_uploader()
+        uploader._client.list_objects_v2.side_effect = [
+            {
+                "Contents": [{"Key": "renders/job-1/glue/a.wav"}],
+                "IsTruncated": True,
+                "NextContinuationToken": "next",
+            },
+            {
+                "Contents": [{"Key": "renders/job-1/glue/b.wav"}],
+                "IsTruncated": False,
+            },
+        ]
+        uploader._client.delete_objects.return_value = {"Errors": []}
+
+        uploader.delete_render_glue_artifacts("job-1")
+
+        assert uploader._client.list_objects_v2.call_count == 2
+        assert uploader._client.list_objects_v2.call_args_list[1].kwargs[
+            "ContinuationToken"
+        ] == "next"
+        objects = uploader._client.delete_objects.call_args.kwargs["Delete"]["Objects"]
+        assert objects == [
+            {"Key": "renders/job-1/glue/a.wav"},
+            {"Key": "renders/job-1/glue/b.wav"},
+        ]
+
+    def test_per_key_delete_errors_are_not_masked(self):
+        uploader = _make_uploader()
+        uploader._client.list_objects_v2.return_value = {
+            "Contents": [{"Key": "renders/job-1/glue/a.wav"}],
+            "IsTruncated": False,
+        }
+        uploader._client.delete_objects.return_value = {
+            "Errors": [{"Key": "renders/job-1/glue/a.wav", "Code": "AccessDenied"}]
+        }
+
+        with pytest.raises(RuntimeError, match="AccessDenied"):
+            uploader.delete_render_glue_artifacts("job-1")
+
+    def test_batches_large_key_sets(self):
+        uploader = _make_uploader()
+        keys = [{"Key": f"renders/job-1/glue/{index}.wav"} for index in range(1001)]
+        uploader._client.list_objects_v2.return_value = {
+            "Contents": keys,
+            "IsTruncated": False,
+        }
+        uploader._client.delete_objects.return_value = {"Errors": []}
+
+        uploader.delete_render_glue_artifacts("job-1")
+
+        assert uploader._client.delete_objects.call_count == 2
+        first = uploader._client.delete_objects.call_args_list[0].kwargs
+        second = uploader._client.delete_objects.call_args_list[1].kwargs
+        assert len(first["Delete"]["Objects"]) == 1000
+        assert len(second["Delete"]["Objects"]) == 1
+
+
 class TestRenderArtifacts:
     def test_defaults(self):
         artifacts = RenderArtifacts()

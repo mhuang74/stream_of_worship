@@ -2,12 +2,14 @@
 // and quota value comes from the server; this module only fetches, subscribes,
 // and classifies failures. It never computes or fabricates a percentage.
 
-import type { GlueQuota } from "@/lib/glue/quota";
-import type { SongsetBoundary } from "./boundary-types";
+import type { GlueMode, GlueModeQuota, GlueQuota } from "@/lib/glue/quota";
+import type { GlueBeats } from "@/lib/glue/descriptor";
+import type { GlueQuoteFields } from "@/lib/glue/quote";
+import type { ResolvedGlueTargetSlots } from "@/lib/glue/resolve";
+import type { GlueTarget, SongsetBoundary } from "./boundary-types";
 
-export type { GlueQuota };
+export type { GlueMode, GlueModeQuota };
 
-export type GlueTakeMode = "initial" | "new-take";
 export type GlueRetryKind = "free" | "paid" | "none";
 
 export const GLUE_TERMINAL_PHASES = [
@@ -28,10 +30,12 @@ export interface GlueJobStatus {
   songsetId: string;
   fromItemId: string;
   toItemId: string;
+  mode: GlueMode;
+  beats: GlueBeats;
+  versionNumber: number | null;
   descriptorKey: string;
   phase: string;
   active: boolean;
-  takeMode: GlueTakeMode;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -43,7 +47,7 @@ export interface GlueJobStatus {
   errorCode: string | null;
   errorDetail: string | null;
   retryKind: GlueRetryKind | null;
-  quota: GlueQuota;
+  quota: GlueModeQuota;
 }
 
 export interface ActiveGlueJobsPayload {
@@ -59,6 +63,9 @@ export interface GlueApiError {
   jobId?: string;
   providerStatus?: number;
   detail?: string;
+  /** Present on GLUE_IN_FLIGHT_LIMIT / mode daily-limit failures. */
+  used?: number;
+  limit?: number;
 }
 
 export type GlueApiResult<T> =
@@ -66,18 +73,26 @@ export type GlueApiResult<T> =
   | { ok: false; error: GlueApiError };
 
 export interface CreateGlueJobRequest {
-  target?: SongsetBoundary;
+  target?: GlueTarget;
   expectedDescriptorKey?: string;
   fromItemId: string;
   clientRequestId: string;
-  expectedFromUpdatedAt: string;
-  expectedToUpdatedAt: string;
-  takeMode: GlueTakeMode;
+  beats: GlueBeats;
+  mode: GlueMode;
 }
 
-export type CreateGlueJobResponse =
-  | { status: "ready"; takeId: string; cached: true }
-  | { jobId: string; status: "queued" };
+export interface CreateGlueJobResponse {
+  jobId: string;
+  status: GlueJobStatus;
+}
+
+/** One songset-level projection for every Junction plus Intro and Outro. */
+export interface GlueSlotsResponse {
+  songsetId: string;
+  targets: ResolvedGlueTargetSlots[];
+  quota: GlueQuota;
+  standardInFlight: { used: number; limit: number };
+}
 
 function normalizeApiError(body: unknown, httpStatus: number): GlueApiError {
   if (typeof body === "object" && body !== null) {
@@ -98,6 +113,8 @@ function normalizeApiError(body: unknown, httpStatus: number): GlueApiError {
         ? { providerStatus: record.providerStatus }
         : {}),
       ...(typeof record.detail === "string" ? { detail: record.detail } : {}),
+      ...(typeof record.used === "number" ? { used: record.used } : {}),
+      ...(typeof record.limit === "number" ? { limit: record.limit } : {}),
     };
   }
   return {
@@ -162,6 +179,34 @@ export function fetchActiveGlueJobs(
   );
 }
 
+/** The single polled projection for every target (spec §4, §9). */
+export function fetchGlueSlots(
+  songsetId: string,
+  signal?: AbortSignal
+): Promise<GlueApiResult<GlueSlotsResponse>> {
+  return glueRequest<GlueSlotsResponse>(
+    `/api/songsets/${encodeURIComponent(songsetId)}/glue-slots`,
+    signal ? { signal } : undefined
+  );
+}
+
+/** Per-length duration and per-mode availability for one target. */
+export function fetchGlueQuote(
+  songsetId: string,
+  args: { target: GlueTarget; fromItemId: string; beats: GlueBeats },
+  signal?: AbortSignal
+): Promise<GlueApiResult<GlueQuoteFields>> {
+  const query = new URLSearchParams({
+    target: args.target,
+    fromItemId: args.fromItemId,
+    beats: String(args.beats),
+  });
+  return glueRequest<GlueQuoteFields>(
+    `/api/songsets/${encodeURIComponent(songsetId)}/glue-quote?${query.toString()}`,
+    signal ? { signal } : undefined
+  );
+}
+
 export function cancelGlueJobRequest(
   jobId: string
 ): Promise<GlueApiResult<{ jobId: string; status: "cancelled" }>> {
@@ -194,156 +239,27 @@ export function resumeGlueJobRequest(
   >;
 }
 
-export interface GlueJobWatchOptions {
-  jobId: string;
-  songsetId: string;
-  /** Discovery maps a job back to its Junction through this id. */
-  fromItemId: string;
-  target?: SongsetBoundary;
+/** Atomic paid retry from terminal failure/cancelled history (spec §5). */
+export function retryGlueJobRequest(
+  jobId: string,
+  clientRequestId: string
+): Promise<GlueApiResult<{ jobId: string; status: GlueJobStatus }>> {
+  return glueRequest<{ jobId: string; status: GlueJobStatus }>(
+    `/api/glue-jobs/${encodeURIComponent(jobId)}/retry`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientRequestId }),
+    }
+  );
 }
 
-export interface GlueJobWatchHandlers {
-  onStatus: (status: GlueJobStatus) => void;
-  onDiscovery?: (payload: ActiveGlueJobsPayload) => void;
-  onError?: (error: GlueApiError | null) => void;
-}
-
-const RECONNECT_DELAY_MS = 1_000;
-const POLL_INTERVAL_MS = 1_000;
-
-/**
- * Subscribes to one job's SSE stream with a discovery fallback: discovery runs
- * on load, after a dropped stream, and when the tab becomes visible again. If
- * the runtime has no EventSource, the same discovery loop polls once per second.
- * Terminal phases stop every timer and the stream.
- */
-export function watchGlueJob(
-  options: GlueJobWatchOptions,
-  handlers: GlueJobWatchHandlers
-): () => void {
-  let stopped = false;
-  let source: EventSource | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-  let lastStatus: GlueJobStatus | null = null;
-
-  const terminal = () => lastStatus !== null && isGlueTerminalPhase(lastStatus.phase);
-
-  const stopStream = () => {
-    if (source !== null) {
-      source.close();
-      source = null;
-    }
-  };
-
-  const stopTimers = () => {
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-    if (pollTimer !== null) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  };
-
-  const deliver = (status: GlueJobStatus) => {
-    lastStatus = status;
-    handlers.onStatus(status);
-    if (isGlueTerminalPhase(status.phase)) {
-      stopStream();
-      stopTimers();
-    }
-  };
-
-  const discover = async (): Promise<GlueJobStatus | null> => {
-    const result = await fetchActiveGlueJobs(options.songsetId);
-    if (!result.ok) {
-      handlers.onError?.(result.error);
-      return null;
-    }
-    handlers.onDiscovery?.(result.data);
-    const latest = options.target
-      ? result.data.latestByBoundary?.[options.target]
-      : result.data.latestByFromItemId[options.fromItemId];
-    return result.data.active.find((job) => job.id === options.jobId) ??
-      (latest?.id === options.jobId ? latest : null);
-  };
-
-  const scheduleReconnect = () => {
-    if (stopped || terminal() || reconnectTimer !== null) return;
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      void (async () => {
-        const status = await discover();
-        if (status !== null) deliver(status);
-        if (!stopped && !terminal()) openStream();
-      })();
-    }, RECONNECT_DELAY_MS);
-  };
-
-  const startPolling = () => {
-    if (pollTimer !== null || stopped || terminal()) return;
-    pollTimer = setInterval(() => {
-      void (async () => {
-        const result = await fetchGlueJob(options.jobId);
-        if (result.ok) deliver(result.data);
-        else handlers.onError?.(result.error);
-      })();
-    }, POLL_INTERVAL_MS);
-  };
-
-  const openStream = () => {
-    if (stopped || terminal()) return;
-    if (typeof EventSource === "undefined") {
-      startPolling();
-      return;
-    }
-    stopStream();
-    const stream = new EventSource(
-      `/api/glue-jobs/${encodeURIComponent(options.jobId)}/events`
-    );
-    source = stream;
-    stream.onmessage = (event) => {
-      try {
-        const status = JSON.parse(event.data) as GlueJobStatus;
-        deliver(status);
-      } catch {
-        // A malformed frame is dropped; the next frame or reconnect wins.
-      }
-    };
-    stream.onerror = () => {
-      stopStream();
-      if (stopped || terminal()) return;
-      handlers.onError?.(null);
-      scheduleReconnect();
-    };
-  };
-
-  const resume = async () => {
-    if (stopped) return;
-    const status = await discover();
-    if (status !== null) deliver(status);
-    if (!stopped && !terminal()) openStream();
-  };
-
-  const onVisibilityChange = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "visible") {
-      void resume();
-    }
-  };
-
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVisibilityChange);
-  }
-  void resume();
-
-  return () => {
-    stopped = true;
-    stopStream();
-    stopTimers();
-    if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    }
-  };
+/** Dismiss terminal history or purge one ready version (spec §5). */
+export function deleteGlueVersionRequest(
+  jobId: string
+): Promise<GlueApiResult<{ jobId: string; dismissed?: true; purged?: true }>> {
+  return glueRequest<{ jobId: string; dismissed?: true; purged?: true }>(
+    `/api/glue-jobs/${encodeURIComponent(jobId)}`,
+    { method: "DELETE" }
+  );
 }

@@ -61,6 +61,8 @@ function junction(overrides: Partial<ResolvedGlueJunction>): ResolvedGlueJunctio
     glueBeats: 4,
     descriptorKey: "c".repeat(64),
     state: "ready",
+    inUseTakeId: TAKE_ID,
+    staleChange: null,
     selectedTake: null,
     availableTakes: [],
     activeJob: null,
@@ -89,23 +91,13 @@ function arrangementRow(id: string, overrides: Record<string, unknown> = {}) {
     recordingBeats: null,
     recordingDeletedAt: null,
     glueEnabled: true,
+    glueActiveTakeId: TAKE_ID,
     ...overrides,
   };
 }
 
 function identityRow(id: string, position: number, title: string) {
   return { id, position, title };
-}
-
-function jobFactRow(
-  id: string,
-  fromItemId: string,
-  phase: string,
-  retryKind: string | null,
-  errorCode: string | null,
-  createdAt: Date
-) {
-  return { id, fromItemId, phase, retryKind, errorCode, createdAt };
 }
 
 describe("getSongsetRenderMetrics AI-transition preflight", () => {
@@ -120,7 +112,7 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
     vi.restoreAllMocks();
   });
 
-  it("rejects ordered GLUE_NOT_READY details with the latest job facts", async () => {
+  it("rejects ordered GLUE_NOT_READY details for unavailable selected audio", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
 
     vi.mocked(db.select)
@@ -137,26 +129,6 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
           identityRow("item-a", 0, "Song A"),
           identityRow("item-b", 1, "Song B"),
         ]) as any
-      )
-      .mockReturnValueOnce(
-        selectChain([
-          jobFactRow(
-            "job-1",
-            "item-a",
-            "failed",
-            "paid",
-            "GLUE_PROVIDER_UNKNOWN",
-            new Date("2026-11-22T10:00:00.000Z")
-          ),
-          jobFactRow(
-            "job-2",
-            "item-b",
-            "uploading",
-            null,
-            null,
-            new Date("2026-11-22T10:05:00.000Z")
-          ),
-        ]) as any
       );
 
     // Resolver order is deliberately shuffled: the payload must be ordered by
@@ -165,7 +137,7 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
       junction({
         fromItemId: "item-b",
         toItemId: "item-c",
-        state: "uploading",
+        state: "stale",
         activeJob: {
           id: "job-2",
           phase: "uploading",
@@ -190,20 +162,16 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
             toItemId: "item-b",
             fromTitle: "Song A",
             toTitle: "Song B",
-            reasonCode: "GLUE_PROVIDER_UNKNOWN",
-            jobId: "job-1",
-            jobPhase: "failed",
-            retryKind: "paid",
+            reasonCode: "GLUE_NOT_READY",
+            staleChange: null,
           },
           {
             fromItemId: "item-b",
             toItemId: "item-c",
             fromTitle: "Song B",
             toTitle: "Song C",
-            reasonCode: "GLUE_ACTIVE_JOB",
-            jobId: "job-2",
-            jobPhase: "uploading",
-            retryKind: null,
+            reasonCode: "GLUE_STALE_SNAPSHOT",
+            staleChange: null,
           },
         ],
       })
@@ -215,7 +183,7 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
       songsetId: "songset-1",
       userId: 1,
       junctions: 2,
-      reasonCodes: ["GLUE_PROVIDER_UNKNOWN", "GLUE_ACTIVE_JOB"],
+      reasonCodes: ["GLUE_NOT_READY", "GLUE_STALE_SNAPSHOT"],
     });
   });
 
@@ -314,19 +282,6 @@ describe("getRenderPageData AI-transition preflight", () => {
             updatedAt: new Date("2026-11-22T10:01:00.000Z"),
           },
         ]) as any
-      )
-      // Job facts for the blocked Junction; the panel needs id/phase/retry.
-      .mockReturnValueOnce(
-        selectChain([
-          jobFactRow(
-            "job-1",
-            "item-a",
-            "queued",
-            null,
-            null,
-            new Date("2026-11-22T10:00:00.000Z")
-          ),
-        ]) as any
       );
 
     vi.mocked(loadResolvedGlueJunctions).mockResolvedValue([
@@ -346,10 +301,8 @@ describe("getRenderPageData AI-transition preflight", () => {
           toItemId: "item-b",
           fromTitle: "Song A",
           toTitle: "Song B",
-          reasonCode: "GLUE_ACTIVE_JOB",
-          jobId: "job-1",
-          jobPhase: "queued",
-          retryKind: null,
+          reasonCode: "GLUE_NOT_READY",
+          staleChange: null,
         },
       ],
     });
@@ -359,7 +312,7 @@ describe("getRenderPageData AI-transition preflight", () => {
       songsetId: "songset-1",
       userId: 1,
       junctions: 1,
-      reasonCodes: ["GLUE_ACTIVE_JOB"],
+      reasonCodes: ["GLUE_NOT_READY"],
     });
   });
 });

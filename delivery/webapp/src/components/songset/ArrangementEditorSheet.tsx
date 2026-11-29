@@ -76,35 +76,21 @@ import type {
   TimelineItemSource,
 } from "@/lib/arrangements";
 import { abbreviatedSectionLabel, buildSectionHeadings } from "@/lib/section-labels";
-import { applyDraftValidity, glueForAdjacency } from "@/lib/glue/draft";
-import {
-  cancelGlueJobRequest,
-  createGlueJobRequest,
-  fetchActiveGlueJobs,
-  redispatchGlueJobRequest,
-  resumeGlueJobRequest,
-  retryGlueProcessingRequest,
-} from "@/lib/glue/client";
-import { glueErrorMessageKey } from "@/lib/glue/errors";
-import { parseGlueFailureCause } from "@/lib/glue/failure-cause";
-import { glueStaleMessage } from "@/lib/glue/stale-copy";
-import { glueAudioUrl } from "@/lib/audio/songset-audio";
+import { glueForAdjacency } from "@/lib/glue/draft";
+import type { GlueApiError } from "@/lib/glue/client";
 import {
   buildGluePreviewWindow,
   type GluePreviewClip,
 } from "@/lib/audio/glue-preview";
-import type { ResolvedGlueJunction } from "@/lib/glue/resolve";
-import { GLUE_BEAT_CHOICES, MIN_JUNCTION_GENERATION_SECONDS } from "@/lib/glue/timing";
-import { glueTakeVersionLabel } from "@/lib/glue/version-label";
-import { formatBeatCount, secondsPerBeat } from "@/lib/musical-time";
-import type { TranslationKey } from "@/lib/i18n/messages";
-import { useGlueJob } from "@/hooks/useGlueJob";
+import type { ResolvedGlueTargetSlots } from "@/lib/glue/resolve";
+import type { UseGlueSlotsResult } from "@/hooks/useGlueSlots";
+import { secondsPerBeat } from "@/lib/musical-time";
 import type { SongListItem } from "./SongList";
+import { GlueVersionList } from "./GlueVersionList";
 import {
   AlertTriangle,
   Copy,
   GripVertical,
-  Info,
   ListMusic,
   Loader2,
   Minus,
@@ -125,93 +111,18 @@ export interface ArrangementEditorSheetProps {
   items: SongListItem[];
   /** Resolves on success; throws a translated message on failure. */
   onSave: (arrangement: SongArrangement | null) => Promise<void>;
-  /** Owner-scoped fetch for the Generated Transition quote. */
+  /** Owner-scoped fetch for Generated Transition quotes and versions. */
   songsetId?: string;
+  /** Shared slots projection and actions, mounted once by the editor host. */
+  glueSlots?: UseGlueSlotsResult;
+  /** This item's outgoing Junction projection from `glueSlots`. */
+  glueTarget?: ResolvedGlueTargetSlots | null;
+  standardInFlight?: { used: number; limit: number } | null;
   /**
-   * Free switch/beat PATCH. Resolves after local items refresh; rejects on a
-   * failed save so the rail can roll its optimistic state back.
+   * Explicit Generated Transition selection. A take id persists `Use`; null is
+   * the header's `Turn off`. Resolves with no error on success.
    */
-  onUpdateGlue?: (
-    itemId: string,
-    patch: {
-      glueEnabled?: boolean;
-      glueBeats?: 2 | 4 | 8 | 16;
-      glueActiveTakeId?: string | null;
-    }
-  ) => Promise<void>;
-}
-
-/** Server quote shape used by the Generated Transition rail. */
-interface GlueQuoteResponse {
-  generationSeconds: number;
-  quotaLimit: number;
-  quotaUsed: number;
-  quotaRemaining: number;
-  quotaResetAt: string | null;
-  blockedSides: {
-    side: "A" | "B";
-    code: "GLUE_COPYRIGHT_REJECTED" | "GLUE_EXCERPT_TOO_SHORT";
-  }[];
-  gpuFallback?: boolean;
-}
-
-function glueReasonKey(
-  reason: NonNullable<ResolvedGlueJunction["unavailableReason"]>
-): TranslationKey {
-  switch (reason) {
-    case "unsaved-draft":
-      return "glue.reason.unsavedDraft";
-    case "no-next":
-      return "glue.reason.noNext";
-    case "no-tempo":
-      return "glue.reason.noTempo";
-    case "no-analysis":
-      return "glue.reason.noAnalysis";
-    case "invalid-arrangement":
-      return "glue.reason.invalidArrangement";
-    case "quota":
-      return "glue.reason.quota";
-    case "active-job":
-      return "glue.reason.activeJob";
-  }
-}
-
-function glueQuoteErrorKey(code: string): TranslationKey {
-  switch (code) {
-    case "GLUE_NO_SUCCESSOR":
-      return "glue.reason.noNext";
-    case "GLUE_TEMPO_UNAVAILABLE":
-      return "glue.reason.noTempo";
-    case "GLUE_ANALYSIS_UNAVAILABLE":
-      return "glue.reason.noAnalysis";
-    case "GLUE_ARRANGEMENT_INVALID":
-      return "glue.reason.invalidArrangement";
-    case "GLUE_EXCERPT_TOO_SHORT":
-      return "glue.reason.tooShort";
-    case "GLUE_COPYRIGHT_REJECTED":
-      return "glue.reason.copyright";
-    case "GLUE_NOT_READY":
-      return "glue.reason.notReady";
-    case "GLUE_NOT_CONFIGURED":
-      return "glue.reason.unknown";
-    default:
-      // `GLUE_NOT_ENABLED` stays generic on purpose: the rail no longer quotes
-      // an unsaved enable, so it now only means another tab disabled this
-      // junction.
-      return "glue.error.quote";
-  }
-}
-
-function glueStateKey(state: string): TranslationKey {
-  // `dispatch-failed` is a durable job phase with no Junction state of its own;
-  // it reads as the same failure line the Junction uses.
-  if (state === "dispatch-failed") return "glue.state.failed";
-  return `glue.state.${state}` as TranslationKey;
-}
-
-/** Localized copy for a stable Glue failure code; unknown codes stay generic. */
-function glueFailureKey(code: string): TranslationKey {
-  return glueErrorMessageKey(code) as TranslationKey;
+  onUpdateGlue?: (itemId: string, takeId: string | null) => Promise<GlueApiError | null>;
 }
 
 /** A draft step with a stable dnd identity so duplicates stay distinguishable. */
@@ -1002,6 +913,9 @@ export function ArrangementEditorSheet({
   items,
   onSave,
   songsetId,
+  glueSlots,
+  glueTarget,
+  standardInFlight = null,
   onUpdateGlue,
 }: ArrangementEditorSheetProps) {
   const { t, locale } = useLocale();
@@ -1021,46 +935,13 @@ export function ArrangementEditorSheet({
   const [dirtyDialogOpen, setDirtyDialogOpen] = useState(false);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  // Optimistic overlay for the Generated Transition switch and beat count. The saved
-  // `item` values are the source of truth: the draft only covers the window
-  // between a PATCH and the parent re-rendering with its result, and it is
-  // dropped as soon as the saved values catch up (or the sheet shows another
-  // item). Keeping it as one object makes the item scope explicit.
-  const [glueDraft, setGlueDraft] = useState<{
-    baseKey: string;
-    enabled: boolean;
-    beats: 2 | 4 | 8 | 16;
-  } | null>(null);
-  const [glueSaving, setGlueSaving] = useState(false);
-  const [glueError, setGlueError] = useState<{
-    itemId: string;
-    message: string;
-  } | null>(null);
-  const [glueQuote, setGlueQuote] = useState<{
-    requestKey: string;
-    quote: GlueQuoteResponse;
-  } | null>(null);
-  const [glueQuoteError, setGlueQuoteError] = useState<{
-    requestKey: string;
-    code: string;
-  } | null>(null);
-  // One in-flight job per Junction. The id is local so the SSE subscription
-  // starts the moment the create response arrives; discovery adopts the
-  // server-reported active job after a reload.
-  const [glueJobId, setGlueJobId] = useState<string | null>(null);
-  const [glueConfirmMode, setGlueConfirmMode] = useState<
-    "initial" | "new-take" | null
-  >(null);
-  const [glueJobErrorCode, setGlueJobErrorCode] = useState<string | null>(null);
-  const [glueJobActionPending, setGlueJobActionPending] = useState(false);
-  const [glueCancelled, setGlueCancelled] = useState(false);
+  // Candidate audition: Preview selects a ready version into the local
+  // timeline before any PATCH. `Use` alone persists the selection.
+  const [previewTakeId, setPreviewTakeId] = useState<string | null>(null);
+  const pendingPreviewTakeRef = useRef<string | null>(null);
   // Decoding the AI take before a preview clip starts; the button stays
   // disabled so a second press cannot race the first.
   const [gluePreviewLoading, setGluePreviewLoading] = useState(false);
-  // A stale take is listen-only: it is deliberately absent from the timeline,
-  // so its audition is a bare one-shot element rather than the transport.
-  const [glueStaleTakePlaying, setGlueStaleTakePlaying] = useState(false);
-  const glueStaleAudioRef = useRef<HTMLAudioElement | null>(null);
   // Bounds editing is one open transaction at a time: the id of the Step being
   // edited, its candidate (auditioned by the transport but never committed),
   // and whether the candidate is currently unsavable.
@@ -1237,6 +1118,10 @@ export function ArrangementEditorSheet({
       : null;
     const editedIndex = items.findIndex((entry) => entry.id === item.id);
     const previousId = editedIndex > 0 ? items[editedIndex - 1].id : null;
+    const candidateTake =
+      previewTakeId === null
+        ? null
+        : glueTarget?.versions.find((slot) => slot.take?.id === previewTakeId)?.take ?? null;
     return items.map((entry, index) => {
       // An unsaved A/B draft cannot vouch for either adjacent Glue, so its own
       // outgoing junction and its predecessor's incoming junction drop out of
@@ -1245,7 +1130,9 @@ export function ArrangementEditorSheet({
         isDirty && (entry.id === item.id || entry.id === previousId);
       const take = suppressGlue
         ? null
-        : glueForAdjacency(entry.glue, entry.id, items[index + 1]?.id)?.selectedTake;
+        : entry.id === item.id && candidateTake !== null
+          ? candidateTake
+          : glueForAdjacency(entry.glue, entry.id, items[index + 1]?.id)?.selectedTake;
       return {
         itemId: entry.id,
         recordingHashPrefix: entry.recording?.hashPrefix ?? null,
@@ -1262,7 +1149,7 @@ export function ArrangementEditorSheet({
         glueSeconds: take?.seconds ?? null,
       };
     });
-  }, [items, item.id, previewDraft, isDraftValid, isDirty]);
+  }, [items, item.id, previewDraft, isDraftValid, isDirty, previewTakeId, glueTarget]);
 
   const timeline = useMemo(() => buildArrangementTimeline(previewItems), [previewItems]);
   const songTimelineItem = useMemo(
@@ -1276,519 +1163,23 @@ export function ArrangementEditorSheet({
     itemIndex >= 0 && itemIndex + 1 < items.length ? items[itemIndex + 1] : null;
   const previousTitle = previousItem?.song?.title || t("browse.unknownSong");
   const nextSongTitle = nextItem?.song?.title || t("browse.unknownSong");
-  // The rail needs this song's title before `songTitle` exists further down.
-  const glueFromTitle = item.song?.title || t("browse.unknownSong");
-  // The saved item values are the source of truth; the draft only bridges a
-  // PATCH and the parent's next render carrying its result. The draft is keyed
-  // on the saved values it was based on, so any later server state (this PATCH
-  // echoing, a parent re-resolve, or another tab) wins instead of being masked.
-  const savedGlueEnabled = item.glueEnabled ?? false;
-  const savedGlueBeats: 2 | 4 | 8 | 16 = item.glueBeats ?? 4;
-  const glueDraftBaseKey = `${item.id}:${savedGlueEnabled}:${savedGlueBeats}`;
-  if (glueDraft !== null && glueDraft.baseKey !== glueDraftBaseKey) {
-    // Render-time adjust: the saved values this draft was based on changed.
-    setGlueDraft(null);
-  }
-  const activeGlueDraft =
-    glueDraft !== null && glueDraft.baseKey === glueDraftBaseKey
-      ? glueDraft
-      : null;
-  const glueEnabled = activeGlueDraft?.enabled ?? savedGlueEnabled;
-  const glueBeats = activeGlueDraft?.beats ?? savedGlueBeats;
-  const showGlueRail = Boolean(nextItem && songsetId && onUpdateGlue);
-  // Both sides floor a transition at 3 s, so a fast junction stages more audio
-  // than the beat count implies; only that case needs a caption.
-  const incomingBpm = nextItem?.recording?.tempoBpm;
-  const incomingBeatSeconds = secondsPerBeat(incomingBpm);
-  const minimumGlueBeats = MIN_JUNCTION_GENERATION_SECONDS / incomingBeatSeconds;
-  const resolvedOutgoing = glueForAdjacency(item.glue, item.id, nextItem?.id);
-  const displayGlue = useMemo(
-    () =>
-      resolvedOutgoing
-        ? applyDraftValidity([resolvedOutgoing], {
-            editedItemId: item.id,
-            hasUnsavedDraft: isDirty,
-          })[0]
-        : null,
-    [resolvedOutgoing, item.id, isDirty]
-  );
+  const showGlueRail = Boolean(nextItem && songsetId && glueSlots && glueTarget && onUpdateGlue);
 
-  // The quote is computed from the saved item, so the request identity covers
-  // the Junction, the saved beat count, the saved enable flag and the item
-  // timestamp. `glueEnabled` is the optimistic draft, so it alone cannot be the
-  // request identity: the quote reads the saved row. A quote is therefore never
-  // requested while the enable PATCH is in flight, and a quote answered for the
-  // pre-PATCH row is dropped once the saved row changes.
-  const glueQuoteRequestKey =
-    isOpen && nextItem !== null && glueEnabled && !glueSaving && songsetId
-      ? `${songsetId}:${item.id}:${nextItem.id}:${savedGlueBeats}:${savedGlueEnabled ? 1 : 0}:${item.updatedAt ?? ""}`
-      : null;
-
-  // The quote endpoint returns the current quota and duration.
-  // Each response is stored with the request key
-  // it answers, so a value for another Junction or beat count is never shown.
-  //
-  // A read replica can answer a request issued right after the beat PATCH with
-  // the row as it was before that write, which describes a different descriptor
-  // and therefore different durations. The response names its `descriptorKey`, so
-  // a value that does not describe the saved junction is retried briefly and,
-  // failing that, never displayed.
-  const expectedGlueDescriptorKey = displayGlue?.descriptorKey ?? null;
-  useEffect(() => {
-    if (glueQuoteRequestKey === null || !songsetId) return;
-    const requestKey = glueQuoteRequestKey;
-    let cancelled = false;
-    const controller = new AbortController();
-    void (async () => {
-      const QUOTE_MATCH_ATTEMPTS = 6;
-      const QUOTE_MATCH_DELAY_MS = 300;
-      try {
-        for (let attempt = 0; attempt < QUOTE_MATCH_ATTEMPTS; attempt += 1) {
-          if (attempt > 0) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, QUOTE_MATCH_DELAY_MS)
-            );
-            if (cancelled) return;
-          }
-          // The URL is stable across a beat change, so a default-cached GET
-          // answered the next request with the previous beat count's duration.
-          // Quota and duration are per-saved-state facts: always revalidate.
-          const response = await fetch(
-            `/api/songsets/${encodeURIComponent(songsetId)}/glue-quote?fromItemId=${encodeURIComponent(item.id)}&takeMode=initial`,
-            { signal: controller.signal, cache: "no-store" }
-          );
-          const body = (await response.json().catch(() => null)) as
-            | (GlueQuoteResponse & { code?: unknown; descriptorKey?: unknown })
-            | null;
-          if (cancelled) return;
-          if (!response.ok) {
-            // The enable PATCH commits the row this quote reads; a read can
-            // still land on the previous `glue_enabled`. Retry instead of
-            // reporting a failure the save already fixed.
-            if (body?.code === "GLUE_NOT_ENABLED") continue;
-            setGlueQuote(null);
-            setGlueQuoteError({
-              requestKey,
-              code:
-                body && typeof body.code === "string"
-                  ? body.code
-                  : "GLUE_UNKNOWN",
-            });
-            return;
-          }
-          const answeredDescriptor =
-            body && typeof body.descriptorKey === "string"
-              ? body.descriptorKey
-              : null;
-          if (
-            expectedGlueDescriptorKey !== null &&
-            answeredDescriptor !== null &&
-            answeredDescriptor !== expectedGlueDescriptorKey
-          ) {
-            continue;
-          }
-          setGlueQuote({ requestKey, quote: body as GlueQuoteResponse });
-          setGlueQuoteError(null);
-          return;
-        }
-        // Every answer described a state this rail is no longer showing.
-        setGlueQuote(null);
-        setGlueQuoteError({ requestKey, code: "GLUE_QUOTE_STALE" });
-      } catch (error) {
-        if (
-          cancelled ||
-          (typeof error === "object" &&
-            error !== null &&
-            "name" in error &&
-            error.name === "AbortError")
-        ) {
-          return;
-        }
-        setGlueQuote(null);
-        setGlueQuoteError({ requestKey, code: "GLUE_UNKNOWN" });
-      }
-    })();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [glueQuoteRequestKey, songsetId, item.id, expectedGlueDescriptorKey]);
-
-  const updateGlue = useCallback(
-    async (patch: {
-      glueEnabled?: boolean;
-      glueBeats?: 2 | 4 | 8 | 16;
-      glueActiveTakeId?: string | null;
-    }) => {
-      if (!onUpdateGlue || glueSaving) return;
-      const previousDraft = glueDraft;
-      setGlueDraft({
-        baseKey: glueDraftBaseKey,
-        enabled: patch.glueEnabled ?? glueEnabled,
-        beats: patch.glueBeats ?? glueBeats,
-      });
-      setGlueSaving(true);
-      setGlueError(null);
-      try {
-        await onUpdateGlue(item.id, patch);
-      } catch {
-        setGlueDraft(previousDraft);
-        setGlueError({ itemId: item.id, message: t("glue.error.save") });
-      } finally {
-        setGlueSaving(false);
-      }
+  const useGlueTake = useCallback(
+    async (takeId: string): Promise<GlueApiError | null> => {
+      if (!onUpdateGlue) return null;
+      const error = await onUpdateGlue(item.id, takeId);
+      if (error === null) setPreviewTakeId(takeId);
+      return error;
     },
-    [
-      onUpdateGlue,
-      glueSaving,
-      glueDraft,
-      glueDraftBaseKey,
-      glueEnabled,
-      glueBeats,
-      item.id,
-      t,
-    ]
+    [item.id, onUpdateGlue]
   );
 
-  const stopStaleTakeAudio = useCallback(() => {
-    const audio = glueStaleAudioRef.current;
-    if (audio !== null) {
-      audio.pause();
-      audio.src = "";
-    }
-    glueStaleAudioRef.current = null;
-    setGlueStaleTakePlaying(false);
-  }, []);
-
-  // A stale audition never outlives its item: the sheet remounts per item, and
-  // a change of item must not leave the previous junction sounding.
-  useEffect(() => stopStaleTakeAudio, [item.id, stopStaleTakeAudio]);
-
-  // One subscription per Junction. Discovery on load comes from the
-  // server-resolved active job; `watchGlueJob` also rediscovers on reconnect
-  // and on tab visibility. A job started in this session is watched at once.
-  const watchedGlueJobId = glueJobId ?? displayGlue?.activeJob?.id ?? null;
-  const glueJob = useGlueJob({
-    jobId: watchedGlueJobId,
-    songsetId: songsetId ?? "",
-    fromItemId: item.id,
-    enabled:
-      isOpen &&
-      Boolean(songsetId) &&
-      showGlueRail &&
-      (glueEnabled || watchedGlueJobId !== null),
-  });
-  const refreshGlueJob = glueJob.refresh;
-
-  // Discover jobs that started or finished while the editor was closed.
-  const hasServerActiveGlueJob = displayGlue?.activeJob != null;
-  const selectedGlueTakeId = displayGlue?.selectedTake?.id ?? null;
-  useEffect(() => {
-    if (!isOpen || !songsetId || !showGlueRail || !glueEnabled) return;
-    if (glueJobId !== null || hasServerActiveGlueJob) return;
-    let cancelled = false;
-    void (async () => {
-      const result = await fetchActiveGlueJobs(songsetId);
-      if (cancelled || !result.ok) return;
-      const latest = result.data?.latestByFromItemId?.[item.id];
-      if (latest === undefined || latest.descriptorKey !== displayGlue?.descriptorKey) return;
-      if (
-        latest.active ||
-        latest.phase === "dispatch-failed" ||
-        latest.phase === "failed" ||
-        (latest.phase === "ready" && latest.resultingTakeId !== selectedGlueTakeId)
-      ) {
-        setGlueJobId(latest.id);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    isOpen,
-    songsetId,
-    showGlueRail,
-    glueJobId,
-    glueEnabled,
-    hasServerActiveGlueJob,
-    selectedGlueTakeId,
-    item.id,
-    displayGlue?.descriptorKey,
-  ]);
-
-  const refreshGlueSelection = useCallback(async () => {
-    if (!onUpdateGlue) return;
-    try {
-      // Re-PATCHing `glueEnabled: true` re-runs the server's free selection
-      // and refreshes the parent's resolved Junction. It uses no attempt.
-      await onUpdateGlue(item.id, { glueEnabled: true });
-    } catch {
-      // Keep the previous selection; the next refresh reconciles it.
-    }
-  }, [onUpdateGlue, item.id]);
-
-  const startGlueJob = useCallback(
-    async (takeMode: "initial" | "new-take") => {
-      if (!songsetId || !displayGlue) return;
-      setGlueJobActionPending(true);
-      setGlueJobErrorCode(null);
-      setGlueCancelled(false);
-      const result = await createGlueJobRequest(songsetId, {
-        fromItemId: item.id,
-        clientRequestId: crypto.randomUUID(),
-        expectedFromUpdatedAt:
-          displayGlue.expectedFromUpdatedAt ?? item.updatedAt ?? "",
-        expectedToUpdatedAt:
-          displayGlue.expectedToUpdatedAt ?? nextItem?.updatedAt ?? "",
-        takeMode,
-      });
-      setGlueJobActionPending(false);
-      setGlueConfirmMode(null);
-      if (!result.ok) {
-        setGlueJobErrorCode(result.error.code);
-        return;
-      }
-      if (result.data.status === "ready") {
-        await refreshGlueSelection();
-        return;
-      }
-      setGlueJobId(result.data.jobId);
-    },
-    [
-      songsetId,
-      displayGlue,
-      item.id,
-      item.updatedAt,
-      nextItem?.updatedAt,
-      refreshGlueSelection,
-    ]
-  );
-
-  const cancelGlueJob = useCallback(async () => {
-    if (watchedGlueJobId === null) return;
-    setGlueJobActionPending(true);
-    setGlueJobErrorCode(null);
-    const result = await cancelGlueJobRequest(watchedGlueJobId);
-    setGlueJobActionPending(false);
-    if (!result.ok) {
-      if (result.error.code === "GLUE_PAID_NOT_CANCELLABLE") {
-        // The provider already has the request; the refreshed row hides Cancel,
-        // so this 409 is answered by a silent refresh, not by an error.
-        await refreshGlueJob();
-        return;
-      }
-      setGlueJobErrorCode(result.error.code);
-      return;
-    }
-    setGlueCancelled(true);
-    setGlueJobId(null);
-    await refreshGlueSelection();
-  }, [watchedGlueJobId, refreshGlueSelection, refreshGlueJob]);
-
-  const retryGlueJob = useCallback(async () => {
-    if (watchedGlueJobId === null) return;
-    setGlueJobActionPending(true);
-    setGlueJobErrorCode(null);
-    setGlueCancelled(false);
-    // The durable status picks the route. A dispatch failure never reached the
-    // worker, so it only re-enqueues. A free failure after provider contact
-    // means the paid audio already exists; retry-processing rebuilds only the
-    // staged take. Everything else resumes the same identity, and the server
-    // derives the safe path.
-    const status = glueJob.status;
-    const dispatchFailed = status?.phase === "dispatch-failed";
-    const processingOnly =
-      !dispatchFailed && status?.retryKind === "free" && status.providerContacted;
-    const result = dispatchFailed
-      ? await redispatchGlueJobRequest(watchedGlueJobId)
-      : processingOnly
-        ? await retryGlueProcessingRequest(watchedGlueJobId)
-        : await resumeGlueJobRequest(watchedGlueJobId);
-    setGlueJobActionPending(false);
-    if (!result.ok) {
-      setGlueJobErrorCode(result.error.code);
-      return;
-    }
-    // The stream stopped when the previous attempt reached a terminal phase; a
-    // retry of the same job id only becomes live if the hook reopens it.
-    glueJob.restart();
-    setGlueJobId(watchedGlueJobId);
-    await refreshGlueJob();
-  }, [glueJob, watchedGlueJobId, refreshGlueJob]);
-
-  // A finished take becomes the selected one server-side; refresh the parent
-  // so the Junction reads its new resolved state without a page reload.
-  const refreshedReadyJobRef = useRef<string | null>(null);
-  const glueJobStatus = glueJob.status;
-  useEffect(() => {
-    if (!glueJobStatus || glueJobStatus.phase !== "ready") return;
-    if (refreshedReadyJobRef.current === glueJobStatus.id) return;
-    refreshedReadyJobRef.current = glueJobStatus.id;
-    void refreshGlueSelection();
-  }, [glueJobStatus, refreshGlueSelection]);
-
-  // The server owns phase, elapsed time, and retry classification; the rail
-  // only renders them. There is deliberately no percentage anywhere.
-  const jobPhase = glueJobStatus?.phase ?? displayGlue?.activeJob?.phase ?? null;
-  const jobActive =
-    glueJobStatus?.active ?? Boolean(displayGlue?.activeJob);
-
-  const currentGlueQuote =
-    glueQuote !== null &&
-    glueQuote.requestKey === glueQuoteRequestKey &&
-    !glueSaving &&
-    glueBeats === savedGlueBeats
-      ? glueQuote.quote
-      : null;
-  const currentGlueQuoteError =
-    glueQuoteError !== null && glueQuoteError.requestKey === glueQuoteRequestKey
-      ? glueQuoteError.code
-      : null;
-  const glueReasonText: string | null = (() => {
-    if (!showGlueRail) return null;
-    if (isDirty) return t("glue.reason.unsavedDraft");
-    if (!glueEnabled) return null;
-    if (displayGlue?.unavailableReason) {
-      return t(glueReasonKey(displayGlue.unavailableReason));
-    }
-    if (currentGlueQuoteError) {
-      return t(glueQuoteErrorKey(currentGlueQuoteError));
-    }
-    const blocked = currentGlueQuote?.blockedSides[0];
-    if (blocked) {
-      return t(
-        blocked.code === "GLUE_COPYRIGHT_REJECTED"
-          ? "glue.reason.copyright"
-          : "glue.reason.tooShort"
-      );
-    }
-    if (displayGlue?.state === "stale") {
-      return glueStaleMessage(displayGlue.staleChange, t, {
-        from: glueFromTitle,
-        to: nextSongTitle,
-      });
-    }
-    // A retried job in flight supersedes the Junction's last failure.
-    if (displayGlue?.state === "failed" && !jobActive) return t("glue.reason.failed");
-    return null;
-  })();
-
-  const glueSelectedTake = displayGlue?.selectedTake ?? null;
-  const staleGlueTake = displayGlue?.staleTake ?? null;
-  const glueAvailableTakes = displayGlue?.availableTakes ?? [];
-  const glueResetLabel =
-    currentGlueQuote?.quotaResetAt !== null &&
-    currentGlueQuote?.quotaResetAt !== undefined
-      ? new Intl.DateTimeFormat(locale === "zh-Hant" ? "zh-Hant" : "en", {
-          hour: "numeric",
-          minute: "2-digit",
-        }).format(new Date(currentGlueQuote.quotaResetAt))
-      : null;
-  // The attempts left are decision-relevant but constant, so they live behind
-  // the info icon; the trigger's accessible name carries the same sentence for
-  // a popover that is never opened.
-  const glueRemainingLabel = currentGlueQuote
-    ? t("glue.remaining")
-        .replace("{remaining}", String(currentGlueQuote.quotaRemaining))
-        .replace("{limit}", String(currentGlueQuote.quotaLimit))
-    : null;
-  const glueResetSentence = glueResetLabel
-    ? t("glue.resetAt").replace("{time}", glueResetLabel)
-    : null;
-  const quotaSentence = currentGlueQuote
-    ? [glueRemainingLabel, glueResetSentence].filter(Boolean).join(" · ")
-    : "";
-
-  const canCancelGlueJob =
-    glueJobStatus !== null &&
-    glueJobStatus.active &&
-    !glueJobStatus.providerContacted;
-  const showGlueJobPanel = !glueCancelled && watchedGlueJobId !== null;
-  const isGlueJobFailed =
-    glueJobStatus !== null &&
-    (glueJobStatus.phase === "failed" ||
-      glueJobStatus.phase === "dispatch-failed");
-  // A persisted failure only describes the Junction it was created for. Once
-  // the beats, arrangement, or recording change, the descriptor changes and the
-  // stale failure must stop blocking a fresh Create.
-  const failedJobIsCurrent =
-    isGlueJobFailed &&
-    displayGlue?.descriptorKey != null &&
-    glueJobStatus?.descriptorKey === displayGlue.descriptorKey;
-  const legacyCopyrightFailure =
-    currentGlueQuote?.gpuFallback === true &&
-    glueJobStatus?.errorCode === "GLUE_COPYRIGHT_REJECTED";
-  // The worker falls back to the error code when a provider body is empty or
-  // unsafe to persist, so a detail identical to the code carries no reason.
-  const glueFailureCode =
-    glueJobErrorCode ??
-    (failedJobIsCurrent && !legacyCopyrightFailure ? glueJobStatus?.errorCode ?? null : null);
-  // The worker's junction cause is a token, not copy: parse it from the raw
-  // status detail and never render the string itself.
-  const glueFailureCause =
-    glueFailureCode === "GLUE_JUNCTION_AUDIO_UNAVAILABLE" ||
-    glueFailureCode === "GLUE_AUDIO_UNAVAILABLE"
-      ? parseGlueFailureCause(glueJobStatus?.errorDetail)
-      : null;
-  const failedGlueDetail =
-    glueFailureCause === null &&
-    failedJobIsCurrent &&
-    !legacyCopyrightFailure &&
-    glueJobStatus?.errorDetail != null &&
-    glueJobStatus.errorDetail !== glueJobStatus.errorCode
-      ? glueJobStatus.errorDetail
-      : null;
-  // A dispatch failure never reached the worker, so re-enqueueing it is free
-  // even though the durable `retry_kind` is unset.
-  const dispatchFailed = failedJobIsCurrent && glueJobStatus?.phase === "dispatch-failed";
-  const canFreeRetry =
-    failedJobIsCurrent && (glueJobStatus?.retryKind === "free" || dispatchFailed);
-  // After provider contact the paid audio already exists, so the free action
-  // is retry-processing, never a new generation.
-  const freeRetryUsesProcessing =
-    canFreeRetry && !dispatchFailed && glueJobStatus?.providerContacted === true;
-  const needsPaidRetry = failedJobIsCurrent && glueJobStatus?.retryKind === "paid";
-  const nonRetryableGlueFailure =
-    failedJobIsCurrent && !legacyCopyrightFailure && glueJobStatus?.retryKind === "none";
-  const canGenerateGlue =
-    glueEnabled &&
-    !jobActive &&
-    !nonRetryableGlueFailure &&
-    (currentGlueQuote?.blockedSides.length ?? 0) === 0 &&
-    displayGlue !== null &&
-    displayGlue.unavailableReason === null &&
-    !isDirty &&
-    nextItem !== null;
-  // Each cause names the input that brings Create back, because a junction
-  // failure is not retryable until something changes.
-  const glueFailureText: string | null = (() => {
-    if (glueFailureCode === null) return null;
-    const cause = glueFailureCause;
-    switch (cause?.kind) {
-      case "unsupported-window":
-        return cause.supportedBeats !== null
-          ? t("glue.error.junctionTooLong").replace(
-              "{beats}",
-              String(cause.supportedBeats)
-            )
-          : t("glue.error.junctionTooLongNoBeats");
-      case "insufficient-search-source":
-        return t("glue.error.junctionGuideShort");
-      case "source-audio-unavailable":
-      case "decode-failed": {
-        const song = cause.side === "A" ? glueFromTitle : nextSongTitle;
-        return t(
-          cause.kind === "decode-failed"
-            ? "glue.error.junctionSourceUnreadable"
-            : "glue.error.junctionSourceUnavailable"
-        ).replace("{song}", song);
-      }
-      default:
-        return t(glueFailureKey(glueFailureCode));
-    }
-  })();
-  const hasSelectedGlueTake = glueSelectedTake !== null;
-  const shortGlueJobId = watchedGlueJobId?.slice(0, 8) ?? "";
+  const turnOffGlue = useCallback(async (): Promise<GlueApiError | null> => {
+    setPreviewTakeId(null);
+    if (!onUpdateGlue) return null;
+    return onUpdateGlue(item.id, null);
+  }, [item.id, onUpdateGlue]);
 
   const nextTimelineItem = useMemo(
     () =>
@@ -1931,59 +1322,6 @@ export function ArrangementEditorSheet({
   ]);
 
   const position = preview.timelinePositionSeconds;
-
-  /** Listen to the take the current settings no longer match (one-shot). */
-  const toggleStaleTakeAudio = useCallback(() => {
-    const take = displayGlue?.staleTake ?? null;
-    if (take === null) return;
-    const playing = glueStaleAudioRef.current;
-    if (playing !== null && !playing.paused) {
-      stopStaleTakeAudio();
-      return;
-    }
-    stopStaleTakeAudio();
-    // One transport at a time: the stale take never doubles the preview.
-    preview.pause();
-    const audio = new Audio(glueAudioUrl(take.id));
-    glueStaleAudioRef.current = audio;
-    const reportFallback = () => {
-      setPreviewError(
-        t("glue.audioFallback")
-          .replace("{from}", glueFromTitle)
-          .replace("{to}", nextSongTitle)
-      );
-    };
-    const finish = () => {
-      if (glueStaleAudioRef.current === audio) stopStaleTakeAudio();
-    };
-    audio.onended = finish;
-    audio.onerror = () => {
-      finish();
-      reportFallback();
-    };
-    setGlueStaleTakePlaying(true);
-    void audio.play().catch(() => {
-      // Autoplay-blocked is the same dead end as a failed load: the take cannot
-      // sound, so say so instead of showing a pause button over silence.
-      finish();
-      reportFallback();
-    });
-  }, [
-    displayGlue?.staleTake,
-    glueFromTitle,
-    nextSongTitle,
-    preview,
-    stopStaleTakeAudio,
-    t,
-  ]);
-
-  // The arrangement transport wins: starting it, or stopping it, ends the
-  // stale take, so the Stop button silences both.
-  useEffect(() => {
-    if (preview.status !== "playing" && preview.status !== "idle") return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- silencing the one-shot element is this effect's external job; the flag mirrors it
-    stopStaleTakeAudio();
-  }, [preview.status, stopStaleTakeAudio]);
 
   // The strip always shows the whole arrangement window, never the shorter
   // review or audition window that currently governs playback.
@@ -2237,6 +1575,41 @@ export function ArrangementEditorSheet({
     },
     [gluePreviewStartable, nextTimelineItem, startGluePreview]
   );
+
+  /**
+   * Preview a ready version in context without persisting it. The local take
+   * id replaces the junction's audio in `previewItems`, so the window and the
+   * blue band describe the candidate until `Use` persists it.
+   */
+  const openGluePreview = useCallback(
+    (takeId: string) => {
+      setPreviewError(null);
+      if (previewTakeId === takeId && gluePreviewPlaying) {
+        pendingPreviewTakeRef.current = null;
+        preview.pause();
+        return;
+      }
+      setPreviewTakeId(takeId);
+      pendingPreviewTakeRef.current = takeId;
+    },
+    [gluePreviewPlaying, preview, previewTakeId]
+  );
+
+  useEffect(() => {
+    const pending = pendingPreviewTakeRef.current;
+    if (pending === null || pending !== previewTakeId) return;
+    if (gluePreviewWindow === null || gluePreviewLoading) return;
+    pendingPreviewTakeRef.current = null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- start the external audio session after its candidate timeline is committed
+    void startGluePreview();
+  }, [gluePreviewLoading, gluePreviewWindow, previewTakeId, startGluePreview]);
+
+  useEffect(() => {
+    if (previewTakeId === null) return;
+    if (glueTarget?.versions.some((slot) => slot.take?.id === previewTakeId)) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a deleted candidate leaves the local preview timeline
+    setPreviewTakeId(null);
+  }, [glueTarget, previewTakeId]);
 
   const handlePreviewToggle = useCallback(() => {
     if (
@@ -3215,511 +2588,48 @@ export function ArrangementEditorSheet({
                         aria-labelledby="arrangement-glue-title"
                         className="space-y-2 border-t border-border/60 pt-3"
                         data-testid="arrangement-glue"
-                        aria-busy={glueSaving}
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <h4
-                                id="arrangement-glue-title"
-                                className="text-xs font-semibold"
-                              >
-                                {t("glue.title")}
-                              </h4>
-                              {currentGlueQuote && (
-                                <Popover>
-                                  <PopoverTrigger asChild>
-                                    <button
-                                      type="button"
-                                      data-testid="arrangement-glue-quota-info"
-                                      aria-label={quotaSentence}
-                                      title={quotaSentence}
-                                      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                                    >
-                                      <Info className="size-3.5" aria-hidden="true" />
-                                    </button>
-                                  </PopoverTrigger>
-                                  <PopoverContent
-                                    side="top"
-                                    align="end"
-                                    className="max-w-70 space-y-0.5 p-2 font-mono text-[11px] tabular-nums"
-                                  >
-                                    <p>{glueRemainingLabel}</p>
-                                    {glueResetSentence && <p>{glueResetSentence}</p>}
-                                  </PopoverContent>
-                                </Popover>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                              {t("glue.toggle").replace("{song}", nextSongTitle)}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={glueEnabled}
-                            aria-label={t("glue.toggleAria").replace(
-                              "{song}",
-                              nextSongTitle
-                            )}
-                            data-testid="arrangement-glue-toggle"
-                            disabled={glueSaving}
-                            onClick={() =>
-                              void updateGlue({ glueEnabled: !glueEnabled })
+                        {glueSlots && glueTarget && songsetId ? (
+                          <GlueVersionList
+                            songsetId={songsetId}
+                            target={glueTarget}
+                            headingId="arrangement-glue-title"
+                            title={t("glue.slots.junctionTitle").replace("{song}", nextSongTitle)}
+                            quota={glueSlots.quota}
+                            standardInFlight={standardInFlight}
+                            generateDisabled={isDirty || glueSlots.isGenerating("junction", item.id)}
+                            generateDisabledReason={
+                              isDirty ? t("glue.reason.unsavedDraft") : null
                             }
-                            className={cn(
-                              "relative mt-0.5 h-6 w-11 shrink-0 rounded-full border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
-                              glueEnabled
-                                ? "border-primary bg-primary"
-                                : "border-border bg-muted"
-                            )}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                "absolute top-0.5 left-0.5 size-4 rounded-full bg-background shadow transition-transform",
-                                glueEnabled && "translate-x-5"
-                              )}
-                            />
-                          </button>
-                        </div>
-
-                        {glueEnabled && (
-                          <>
-                            <div
-                              role="group"
-                              aria-label={t("glue.beatsLabel")}
-                              className="flex items-center gap-1"
-                            >
-                              {GLUE_BEAT_CHOICES.map((beats) => (
-                                <button
-                                  key={beats}
-                                  type="button"
-                                  aria-pressed={glueBeats === beats}
-                                  data-testid={`arrangement-glue-beats-${beats}`}
-                                  disabled={glueSaving}
-                                  onClick={() => void updateGlue({ glueBeats: beats })}
-                                  className={cn(
-                                    "h-7 flex-1 rounded-md border text-[11px] tabular-nums transition-colors disabled:opacity-60",
-                                    glueBeats === beats
-                                      ? "border-primary bg-primary/10 text-primary"
-                                      : "border-border text-muted-foreground hover:bg-muted"
-                                  )}
-                                >
-                                  {t("glue.beatsOption").replace(
-                                    "{beats}",
-                                    String(beats)
-                                  )}
-                                </button>
-                              ))}
-                            </div>
-
-                            {incomingBpm != null && incomingBpm > 0 && glueBeats < minimumGlueBeats && (
-                              <p
-                                className="text-[11px] leading-relaxed text-muted-foreground"
-                                data-testid="arrangement-glue-minimum-length"
-                              >
-                                {t("glue.minimumLength").replace("{beats}", formatBeatCount(minimumGlueBeats, locale))}
-                              </p>
-                            )}
-
-                            {displayGlue && displayGlue.state !== "stale" && (
-                              <p
-                                className="text-[11px] leading-relaxed text-foreground/80"
-                                data-testid="arrangement-glue-state"
-                              >
-                                {t(glueStateKey(displayGlue.state))}
-                              </p>
-                            )}
-
-                            {glueSelectedTake?.status === "check" && (
-                              <p
-                                className="text-[11px] leading-relaxed text-amber-600"
-                                data-testid="arrangement-glue-check-warning"
-                              >
-                                {t("glue.checkWarning")}
-                              </p>
-                            )}
-
-                            {glueAvailableTakes.length > 0 && (
-                              <div className="space-y-1">
-                                <label
-                                  className="block text-[11px] font-medium"
-                                  htmlFor={`glue-takes-${item.id}`}
-                                >
-                                  {t("glue.takes.label")}
-                                </label>
-                                <select
-                                  id={`glue-takes-${item.id}`}
-                                  data-testid="arrangement-glue-takes"
-                                  value={glueSelectedTake?.id ?? ""}
-                                  disabled={glueSaving}
-                                  onChange={(event) =>
-                                    void updateGlue({
-                                      glueActiveTakeId: event.target.value,
-                                    })
-                                  }
-                                  className="h-7 w-full rounded-md border border-border bg-background px-2 text-[11px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-                                >
-                                  {glueSelectedTake === null && (
-                                    <option value="" disabled>
-                                      {t("glue.takes.none")}
-                                    </option>
-                                  )}
-                                  {glueAvailableTakes.map((take) => (
-                                    <option key={take.id} value={take.id}>
-                                      {glueTakeVersionLabel(t, take) + " · " +
-                                        new Intl.DateTimeFormat(locale, {
-                                          month: "short",
-                                          day: "numeric",
-                                          hour: "numeric",
-                                          minute: "2-digit",
-                                        }).format(new Date(take.createdAt)) +
-                                        (take.status === "check"
-                                          ? t("glue.takes.checkSuffix")
-                                          : "")}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-
-                            {staleGlueTake !== null && (
-                              <div
-                                className="flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-2 py-1"
-                                data-testid="arrangement-glue-stale-take"
-                              >
-                                <p className="min-w-0 text-[11px] leading-relaxed text-amber-700">
-                                  {(staleGlueTake.beats != null
-                                    ? t("glue.takes.mismatchBeats")
-                                        .replace("{ordinal}", String(staleGlueTake.ordinal))
-                                        .replace("{beats}", String(staleGlueTake.beats))
-                                    : t("glue.takes.mismatch").replace(
-                                        "{ordinal}",
-                                        String(staleGlueTake.ordinal)
-                                      ))}
-                                </p>
-                                <button
-                                  type="button"
-                                  data-testid="arrangement-glue-stale-play"
-                                  aria-label={
-                                    glueStaleTakePlaying
-                                      ? t("arrangement.preview.pause")
-                                      : t("arrangement.preview.play")
-                                  }
-                                  onClick={toggleStaleTakeAudio}
-                                  className="shrink-0 rounded-md border border-border p-1 text-muted-foreground transition-colors hover:bg-muted"
-                                >
-                                  {glueStaleTakePlaying ? (
-                                    <Pause className="size-3" />
-                                  ) : (
-                                    <Play className="size-3" />
-                                  )}
-                                </button>
-                              </div>
-                            )}
-
-                            {glueReasonText !== null && (
-                              <p
-                                role="status"
-                                className="text-[11px] leading-relaxed text-amber-600"
-                                data-testid="arrangement-glue-reason"
-                              >
-                                {glueReasonText}
-                              </p>
-                            )}
-
-                            {displayGlue?.state === "stale" &&
-                              !isDirty &&
-                              glueAvailableTakes.length > 0 && (
-                                <button
-                                  type="button"
-                                  data-testid="arrangement-glue-use-matching"
-                                  disabled={glueSaving}
-                                  onClick={() =>
-                                    void updateGlue({
-                                      glueActiveTakeId:
-                                        glueAvailableTakes[glueAvailableTakes.length - 1]
-                                          .id,
-                                    })
-                                  }
-                                  className="h-7 w-full rounded-md border border-border text-[11px] text-foreground transition-colors hover:bg-muted disabled:opacity-60"
-                                >
-                                  {t("glue.staleHeal")}
-                                </button>
-                              )}
-
-                            {glueSelectedTake !== null && (
-                              <div className="space-y-1">
-                                <button
-                                  type="button"
-                                  data-testid="arrangement-glue-preview"
-                                  disabled={
-                                    isDirty ||
-                                    !isPreviewAvailable ||
-                                    boundsEditorId !== null ||
-                                    gluePreviewWindow === null ||
-                                    gluePreviewLoading
-                                  }
-                                  onClick={() => {
-                                    if (gluePreviewPlaying) {
-                                      preview.pause();
-                                      return;
-                                    }
-                                    void startGluePreview();
-                                  }}
-                                  className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border text-[11px] text-foreground transition-colors hover:bg-muted disabled:opacity-60"
-                                >
-                                  {gluePreviewLoading ? (
-                                    <Loader2 className="size-3 animate-spin" />
-                                  ) : gluePreviewPlaying ? (
-                                    <Pause className="size-3" />
-                                  ) : (
-                                    <Play className="size-3" />
-                                  )}
-                                  {gluePreviewLoading
-                                    ? t("glue.previewLoading")
-                                    : gluePreviewPlaying
-                                      ? t("glue.previewPause")
-                                      : t("glue.previewClip")}
-                                </button>
-                                {isDirty && (
-                                  <p
-                                    className="text-[11px] leading-relaxed text-muted-foreground"
-                                    data-testid="arrangement-glue-preview-hint"
-                                  >
-                                    {t("glue.previewSaveFirst")}
-                                  </p>
-                                )}
-                              </div>
-                            )}
-
-                            {canGenerateGlue && (
-                              <button
-                                type="button"
-                                data-testid={
-                                  hasSelectedGlueTake
-                                    ? "arrangement-glue-try-another"
-                                    : "arrangement-glue-generate"
-                                }
-                                disabled={glueJobActionPending}
-                                onClick={() => {
-                                  setGlueJobErrorCode(null);
-                                  setGlueConfirmMode(
-                                    hasSelectedGlueTake ? "new-take" : "initial"
-                                  );
-                                }}
-                                className="h-8 w-full rounded-md border border-primary bg-primary/10 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 disabled:opacity-60"
-                              >
-                                {t(
-                                  hasSelectedGlueTake
-                                    ? "glue.job.tryAnother"
-                                    : "glue.job.generate"
-                                )}
-                              </button>
-                            )}
-
-                            {glueConfirmMode !== null && (
-                              <div
-                                data-testid="arrangement-glue-confirm"
-                                className="space-y-1.5 rounded-md border border-border/70 bg-muted/40 p-2"
-                              >
-                                <p className="text-[11px] font-medium">
-                                  {t(
-                                    glueConfirmMode === "new-take"
-                                      ? "glue.confirm.tryAnotherHeading"
-                                      : "glue.confirm.heading"
-                                  )}
-                                </p>
-                                {currentGlueQuote && (
-                                  <p
-                                    className="text-[11px] leading-relaxed text-muted-foreground"
-                                    data-testid="arrangement-glue-confirm-body"
-                                  >
-                                    {t(
-                                      glueConfirmMode === "new-take"
-                                        ? "glue.confirm.tryAnotherBody"
-                                        : "glue.confirm.body"
-                                    )
-                                      .replace(
-                                        "{beats}",
-                                        formatBeatCount(currentGlueQuote.generationSeconds / incomingBeatSeconds, locale)
-                                      )
-                                      .replace(
-                                        "{remaining}",
-                                        String(currentGlueQuote.quotaRemaining)
-                                      )
-                                      .replace(
-                                        "{limit}",
-                                        String(currentGlueQuote.quotaLimit)
-                                      )}
-                                  </p>
-                                )}
-                                {glueResetLabel && (
-                                  <p className="text-[11px] text-muted-foreground">
-                                    {t("glue.confirm.reset").replace(
-                                      "{time}",
-                                      glueResetLabel
-                                    )}
-                                  </p>
-                                )}
-                                <div className="flex gap-2">
-                                  <button
-                                    type="button"
-                                    data-testid="arrangement-glue-confirm-generate"
-                                    disabled={
-                                      !currentGlueQuote || glueJobActionPending
-                                    }
-                                    onClick={() =>
-                                      void startGlueJob(glueConfirmMode)
-                                    }
-                                    className="h-7 flex-1 rounded-md border border-primary bg-primary text-[11px] font-medium text-primary-foreground transition-colors disabled:opacity-60"
-                                  >
-                                    {t("glue.confirm.confirm")}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid="arrangement-glue-confirm-dismiss"
-                                    disabled={glueJobActionPending}
-                                    onClick={() => setGlueConfirmMode(null)}
-                                    className="h-7 flex-1 rounded-md border border-border text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
-                                  >
-                                    {t("glue.confirm.dismiss")}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </>
-                        )}
-
-                        {showGlueJobPanel && (
-                          <div
-                            className="space-y-1 border-t border-border/60 pt-2"
-                            data-testid="arrangement-glue-job"
-                          >
-                            <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                              {t("glue.job.reference").replace(
-                                "{id}",
-                                shortGlueJobId
-                              )}
-                            </p>
-                            {jobPhase !== null && (
-                              <p
-                                className="text-[11px] leading-relaxed text-foreground/80"
-                                data-testid="arrangement-glue-phase"
-                              >
-                                {t(glueStateKey(jobPhase))}
-                              </p>
-                            )}
-                            {glueJobStatus !== null && (
-                              <p
-                                className="font-mono text-[11px] tabular-nums text-muted-foreground"
-                                data-testid="arrangement-glue-elapsed"
-                              >
-                                {t("glue.job.elapsed").replace(
-                                  "{seconds}",
-                                  String(glueJobStatus.elapsedSeconds)
-                                )}
-                              </p>
-                            )}
-                            {jobActive && glueJob.elapsedSeconds >= 180 && (
-                              <p role="status" data-testid="arrangement-glue-taking-longer">
-                                {t("glue.job.takingLonger")}
-                              </p>
-                            )}
-                            {canCancelGlueJob && (
-                              <button
-                                type="button"
-                                data-testid="arrangement-glue-cancel"
-                                disabled={glueJobActionPending}
-                                onClick={() => void cancelGlueJob()}
-                                className="h-7 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
-                              >
-                                {glueJobActionPending
-                                  ? t("glue.job.cancelling")
-                                  : t("glue.job.cancel")}
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        {glueCancelled && (
-                          <p
-                            role="status"
-                            className="text-[11px] leading-relaxed text-muted-foreground"
-                            data-testid="arrangement-glue-cancelled"
-                          >
-                            {t("glue.job.cancelled")}
-                          </p>
-                        )}
-
-                        {glueFailureCode !== null && (
-                          <Alert
-                            variant="destructive"
-                            data-testid="arrangement-glue-job-error"
-                          >
-                            <AlertTriangle className="size-4" />
-                            <AlertDescription>
-                              {glueFailureText}
-                              {failedGlueDetail !== null && (
-                                <span
-                                  className="mt-1 block font-normal text-muted-foreground"
-                                  data-testid="arrangement-glue-error-detail"
-                                >
-                                  {failedGlueDetail}
-                                </span>
-                              )}
-                            </AlertDescription>
-                          </Alert>
-                        )}
-
-                        {canFreeRetry && (
-                          <div className="space-y-1">
-                            <p className="text-[11px] font-medium">
-                              {t("glue.retry.heading")}
-                            </p>
-                            <p className="text-[11px] leading-relaxed text-muted-foreground">
-                              {t(
-                                freeRetryUsesProcessing
-                                  ? "glue.retry.processingBody"
-                                  : "glue.retry.freeBody"
-                              )}
-                            </p>
-                            <button
-                              type="button"
-                              data-testid="arrangement-glue-resume"
-                              disabled={glueJobActionPending}
-                              onClick={() => void retryGlueJob()}
-                              className="h-7 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
-                            >
-                              {t("glue.retry.action")}
-                            </button>
-                          </div>
-                        )}
-
-                        {needsPaidRetry && (
-                          <div className="space-y-1">
-                            <p className="text-[11px] font-medium">
-                              {t("glue.retry.paidHeading")}
-                            </p>
-                            <p className="text-[11px] leading-relaxed text-muted-foreground">
-                              {t("glue.retry.paidBody")}
-                            </p>
-                          </div>
-                        )}
-
-                        {glueError !== null && glueError.itemId === item.id && (
-                          <Alert
-                            variant="destructive"
-                            data-testid="arrangement-glue-error"
-                          >
-                            <AlertTriangle className="size-4" />
-                            <AlertDescription>
-                              {glueError.message}
-                            </AlertDescription>
-                          </Alert>
-                        )}
+                            onPreview={openGluePreview}
+                            previewingTakeId={previewTakeId}
+                            previewLoading={gluePreviewLoading}
+                            pendingGenerate={glueSlots.isGenerating("junction", item.id)}
+                            historyStatus={glueSlots.historyStatusFor(glueTarget.history?.jobId)}
+                            onGenerate={async (args) => {
+                              const error = await glueSlots.generate({
+                                target: "junction",
+                                fromItemId: item.id,
+                                beats: args.beats,
+                                mode: args.mode,
+                                ...(args.expectedDescriptorKey
+                                  ? { expectedDescriptorKey: args.expectedDescriptorKey }
+                                  : {}),
+                              });
+                              return error;
+                            }}
+                            onUse={useGlueTake}
+                            onTurnOff={turnOffGlue}
+                            onDelete={glueSlots.deleteVersion}
+                            onCancel={glueSlots.cancelJob}
+                            onFinish={glueSlots.finishJob}
+                            onRetryPaid={glueSlots.retryPaidJob}
+                            onRedispatch={glueSlots.redispatchJob}
+                            isJobPending={glueSlots.isJobPending}
+                          />
+                        ) : null}
                       </section>
+
                     )}
 
                     {preview.glueFailures.length > 0 && (

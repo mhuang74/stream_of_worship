@@ -1,9 +1,13 @@
 # Glue Operator Runbook
 
 Operator recovery for durable Glue (AI transition) jobs, keyed by
-`glue_jobs.id`. Implementation reference: `specs/inpaint-transition-elevenlabs-v2.md`
-§2.4, §3.2, §4.2, §6.4. This runbook is about infrastructure recovery; it never
-authorizes a paid provider call.
+`glue_jobs.id`. Current async model:
+`specs/async_ai_transition_with_slots_v2.md` §7–8 and
+[ADR 0020](adr/0020-async-generated-transition-versions.md). The numbered
+ElevenLabs sections retain the original v1/v2 references
+(`specs/inpaint-transition-elevenlabs-v2.md` §2.4, §3.2, §4.2, §6.4) for legacy
+drains. This runbook is about infrastructure recovery; it never authorizes a
+paid provider call.
 
 ## Safety rules
 
@@ -19,6 +23,168 @@ authorizes a paid provider call.
   the active index. A stale queued record stays recoverable by id; age alone
   does not make it spent.
 
+## Async Generated Transitions (v2) — current model
+
+The numbered ElevenLabs recovery sections below remain valid for legacy jobs
+during the rollout drain. New Junction/Intro/Outro generations use this durable
+submit-and-poll model and the same job id.
+
+### Due-time recovery
+
+`glue_jobs.next_poll_at` is the scheduler's due time; `heartbeat_at` says an
+invocation is actively working. A job can be claimed for `generate` while idle
+regardless of a future recovery deadline (the initial SQS send is immediate).
+A `poll` claim requires `active = true`, `next_poll_at <= now()`, and
+`heartbeat_at` null or older than 210 seconds; the claim clears `next_poll_at`
+in the same UPDATE. A future-due idle row, a fresh owner, a terminal row, and a
+duplicate message all become no-ops.
+
+Every minute EventBridge invokes the Glue Lambda with `{kind:"glue.sweep"}`.
+The sweep:
+
+1. takes a transaction-scoped advisory lock; a second concurrent sweep exits;
+2. selects at most 100 due rows ordered by due time: queued jobs, provider jobs
+   whose due time has arrived and whose heartbeat is idle/stale, and active
+   provider jobs with `next_poll_at IS NULL` and a stale heartbeat (repaired to
+   `next_poll_at = now()`);
+3. commits that read, then sends SQS without holding database locks;
+4. emits aggregate metrics in a separate statement.
+
+It sends `generate` for queued/uncontacted work, `poll` only for an active
+Standard v4 route, and `staging` when a durable raw response awaits free
+recovery. A Fast job that was contacted without a durable raw response gets
+`generate`, whose recovery branch finishes failed/free without another
+ElevenLabs request. A send or log failure leaves the row due for the next
+minute; more than 100 due jobs roll into later sweeps rather than extending one
+invocation. Successful finalization clears `next_poll_at`; terminal rows make
+late deliveries no-ops.
+
+Recovery steps:
+
+1. Inspect `next_poll_at`, `heartbeat_at`, `active`, `phase`, `mode`, and
+   `provider_context_json` for the job id.
+2. If the row is due and idle, wait for the next sweep. Do not change its due
+   time just to clear an alert.
+3. If EventBridge or the sweep is suspect, invoke the function directly with
+   `{"kind":"glue.sweep"}`. This is not an SQS record and never authorizes a
+   provider submission.
+4. If the user needs the result sooner, use the documented free actions
+   (`Finish`/`retry-processing`, redispatch) or `poll` delivery for the same
+   job. Never send `generate` for a job whose provider intent is already
+   persisted.
+5. Confirm the due row was claimed, the result was read, and exactly one take
+   was finalized.
+
+### Attempt salvage
+
+The v4 provider route is complete in `provider_context_json`: mode, policy,
+seed, each attempt's `provider`, `status`, `submission_id`, `remote_id`,
+`submitted_epoch`, `deadline_epoch`, `result_key`, input prefix, and the
+geometry/guide/montage metadata.
+
+1. Read the deterministic `result_key` first. A verified result is promoted and
+   staged; a transient R2/provider transport error leaves the attempt pending
+   and due for another poll. It never advances providers.
+2. Never resubmit a provider that already has a persisted intent. A lost
+   `remote_id` acknowledgement is resolved by polling the deterministic result
+   key until `deadline_epoch`; the job must not fail early or submit again.
+3. A terminal provider failure, missing/invalid result at completion, or an
+   expired deadline best-effort cancels the remote id, records the attempt
+   outcome, inspects the result key once more, then submits the next configured
+   provider (Modal → RunPod for Standard). RunPod exhaustion fails the job
+   free; no ElevenLabs stage follows.
+4. Legacy v2/v3 routes are salvage-only: promote an already persisted verified
+   result or fail free; never submit another provider. A durable raw response
+   awaiting free staging uses the existing staging/free-recovery path.
+5. Cancelled, stale, or unowned finalization is rejected by the worker's
+   active-ownership and descriptor checks; a late GPU result is not linked.
+6. Temporary attempt inputs/outputs live under `glue-simdps-tmp/`, covered by
+   the verified one-day lifecycle rule. Promotion copies to the canonical key;
+   best-effort deletes clean up temporary attempt objects after promotion or a
+   terminal fallback, but the lifecycle rule is the backstop.
+
+### Free on failure versus user quota
+
+- Admission **reserves** one `glue_paid_attempts` row in the job's immutable
+  mode. A row becomes **consumed** only when the take is finalized ready.
+- A terminal failure releases only the job's still-`reserved` row, regardless
+  of `provider_contacted`. Consumed rows are immutable; do not release them
+  manually.
+- A free recovery (`Finish`/`retry-processing`, redispatch, staging from a
+  durable raw response) reuses the same job and creates no new reservation.
+  When it finalizes a take ready, it consumes the job's original row only if it
+  is still `reserved`; a row already released is never recreated or charged.
+- An explicit paid `Retry` creates a fresh job/version/reservation and dismisses
+  the old history only if admission and insert succeed. It is never implemented
+  as DELETE followed by POST. Dispatch-failed work uses same-job redispatch.
+- Fast failure is terminal and free; the user must explicitly start a separate
+  Standard request. Standard never calls ElevenLabs. Quota windows are rolling
+  24 hours per mode; never mark a job paid merely because it contacted a
+  provider.
+
+### Ephemeral completion notices
+
+`glue_notifications` holds one unread row per terminal job (`ready` or
+`failed`). Opening a notice via `POST /api/glue-notifications/<id>/read`
+owner-checks and deletes it; the durable version and its state remain on the
+target. Purging a ready version, dismissing failed/cancelled history, or
+deleting the Songset deletes the corresponding unopened notice in the same
+transaction. Retention is the newest 50 per user. Cancelled and legacy
+already-terminal jobs do not get backfilled notices. A stale ready notice stays
+until opened because the version is still listenable; the target explains
+staleness.
+
+```sql
+SELECT id, job_id, user_id, songset_id, kind, created_at
+FROM glue_notifications
+WHERE job_id = '<glue_jobs.id>';
+```
+
+If the row is absent, the notice was opened or its version was purged/dismissed;
+the durable job/take state is the source of truth.
+
+### Render-owned copies
+
+A Render never reads the library take after creation. Creation validates each
+selected take under the user lock and copies its staged WAV to
+`renders/{renderJobId}/glue/{takeId}.wav`, recording `seconds`, `sha256`, and
+`audio_bytes`. The copy must preserve byte length and checksum; missing metadata
+returns `GLUE_SNAPSHOT_METADATA_MISSING`, copy/verification failure returns
+`GLUE_SNAPSHOT_COPY_FAILED` and creates no Render.
+
+- The render worker verifies the snapshot prefix, byte length, and SHA-256
+  before mixing; it does not compare live take status, descriptor, or seconds.
+- Deleting the source version after successful Render creation is safe because
+  the snapshot names only the render-owned copy.
+- On cancellation or terminal failure, the worker best-effort deletes only
+  `renders/{renderJobId}/glue/`; never delete successful Render outputs or
+  another render's prefix. A cleanup failure is logged without masking the
+  original result.
+- The webapp credential needs read/copy rights for snapshot creation and delete
+  rights for Glue objects. If a capability is missing, supply a least-privilege
+  token; do not weaken render isolation or accept a live-take dependency.
+
+### Stalled jobs and scheduler alarms
+
+A job is stalled when its due time is more than 10 minutes overdue or its
+heartbeat is stale for more than 20 minutes. The sweep emits
+`glue.provider.queued`, `glue.provider.poll`, `glue.provider.fallback`,
+`glue.job.recovered`, and `glue.job.stalled` as structured JSON events.
+`deploy/glue-observability.sh` turns those into `SOW/Glue` metrics and alarms:
+
+- `sow-glue-job-stalled` — inspect the due time, heartbeat, and provider route.
+- `sow-glue-provider-fallback` — inspect the attempt outcome; do not resubmit.
+- `sow-glue-job-recovered` — the sweep rescued a strand; find the dispatch or
+  claim crash before it recurs.
+- `sow-glue-sweep-failed` — EventBridge could not invoke the Lambda; due jobs
+  are not being recovered.
+- existing `sow-glue-dlq-arrival`, `sow-glue-queue-age`, and
+  `sow-glue-lambda-errors` remain.
+
+CloudWatch never queries Postgres. Reconcile a stalled job by its id and the
+structured log events, then let the next sweep or the documented free action
+move it.
+
 ## 1. Inspect the job by id
 
 Start here for every alert. Use the job id, never a title or item name.
@@ -28,7 +194,9 @@ SELECT j.id,
        j.songset_id,
        j.from_item_id,
        j.to_item_id,
-       j.take_mode,
+       j.boundary_item_id,
+       j.mode,
+       j.version_number,
        j.descriptor_key,
        j.descriptor_json,
        j.phase,
@@ -37,6 +205,8 @@ SELECT j.id,
        j.dispatch_attempt,
        j.attempt_id,
        j.heartbeat_at,
+       j.next_poll_at,
+       j.dismissed_at,
        j.provider_contacted,
        j.provider_phase,
        j.provider_status,
@@ -61,10 +231,15 @@ FROM glue_jobs j
 WHERE j.id = '<glue_jobs.id>';
 ```
 
+Before the Commit B migration (`0034_async_glue_slots_contract`) the legacy
+`take_mode` column still exists and may be added to the select list. After 0034
+it is gone; querying it fails. The new webapp omits it from inserts and 0033's
+default covers the expansion window.
+
 Then inspect the paid attempt and any persisted upload ids:
 
 ```sql
-SELECT id, glue_job_id, state, consumed_at, released_at, created_at
+SELECT id, glue_job_id, mode, state, consumed_at, released_at, created_at
 FROM glue_paid_attempts
 WHERE glue_job_id = '<glue_jobs.id>';
 
@@ -76,8 +251,10 @@ WHERE user_id = <user_id>;
 
 Checklist for the inspection:
 
-- descriptor key and the **A → B** item pair (`from_item_id`, `to_item_id`)
+- descriptor key and the stable target identity (`from_item_id`; or
+  `target`/`boundary_item_id` for Intro/Outro)
 - current `phase` and whether `active` agrees with it
+- `mode`, `version_number`, `next_poll_at`, `dismissed_at`
 - `attempt_id`, `dispatch_state`, `dispatch_attempt`
 - `heartbeat_at` (check the 210 s claim expiry)
 - `provider_contacted`, `provider_phase`, `provider_status`
@@ -95,6 +272,8 @@ aws logs filter-log-events \
 ```
 
 Stable events include `glue.job.created`, `glue.dispatch.failed`,
+`glue.job.claimed`, `glue.provider.queued`, `glue.provider.poll`,
+`glue.provider.fallback`, `glue.job.recovered`, `glue.job.stalled`,
 `glue.provider.upload.succeeded`, `glue.provider.ambiguous`,
 `glue.response.persisted`, `glue.staging.recovered`, `glue.take.selected`,
 `glue.job.failed`, and `glue.render.preflight.failed`. Never copy a field named
@@ -104,6 +283,9 @@ Classify the job before acting:
 
 | Evidence | Class |
 |---|---|
+| `active = true`, `phase = queued`, `next_poll_at` due or null, no provider contact | Free dispatch / next sweep |
+| `active = true`, `next_poll_at <= now()`, heartbeat null or >210 s old, v4 route | Due poll |
+| `next_poll_at IS NULL`, heartbeat >210 s old, `active = true` | Stranded; sweep repairs it |
 | `provider_contacted = false`, phase `queued`/`dispatch-failed`, or heartbeat older than the budget | Free dispatch |
 | `provider_contacted = true`, raw response key/SHA/bytes verified, phase `storing-response`/`staging` | Free staging recovery |
 | Persisted upload `elevenlabs_song_id` exists, no compose was sent, descriptor/cancellation still valid | Conditional resume |
@@ -125,11 +307,13 @@ attempt was never consumed.
    `reserved` (or no attempt row exists).
 2. Prefer the user-facing free action
    `POST /api/glue-jobs/<id>/redispatch`, which reuses the same job and
-   idempotency identity.
+   idempotency identity. The minute sweep is the automatic equivalent when
+   `next_poll_at` is due; it sends `generate` for queued/uncontacted work.
 3. If the API is unavailable, enqueue the same `<jobId, songsetId, userId>`
    message to `sow-glue-jobs`; do not create a new job, take, seed, or
    reservation.
-4. Re-inspect `dispatch_attempt`, `phase`, and the active index afterward.
+4. Re-inspect `dispatch_attempt`, `phase`, `next_poll_at`, and the active row
+   afterward.
 
 This recovery is **free** and consumes no quota. Do not mark the job spent.
 
@@ -149,21 +333,28 @@ count.
 2. Confirm the descriptor still matches the persisted descriptor key/JSON and
    the job is not cancelled.
 3. Use `POST /api/glue-jobs/<id>/retry-processing`, or invoke the worker in
-   `staging` mode for this same job id. It must not compose again.
-4. Confirm exactly one take is created/selected and one
-   `glue.staging.recovered` event is emitted.
+   `staging` delivery mode for this same job id. It must not compose again.
+4. Confirm exactly one take is created, one reservation is consumed only on
+   ready, and one unread notice is inserted. Completion must **not** change the
+   in-use version; only an explicit `Use` does that.
+5. Confirm one `glue.staging.recovered` event is emitted.
 
-This recovery is **free**, never consumes quota, and must never call upload or
-compose.
+This recovery is **free** of any new provider call or new reservation. If the
+job's original attempt is still `reserved`, ready finalization consumes that
+one row; if it was already released, no quota is taken. It must never call
+upload or compose or create a replacement reservation.
 
 **What the user sees:** “Processing can be retried for free” — the existing
-take/selection is completed without another charge or another take.
+take becomes ready without another charge or another take, and the in-use
+version is unchanged until the user presses `Use`.
 
-## 4. Conditional resume after a persisted upload
+## 4. Conditional resume after a persisted upload (legacy ElevenLabs)
 
-Use only when durable state proves exactly which provider requests completed:
-a successful upload `elevenlabs_song_id` is persisted, compose was definitely
-not sent, the descriptor still matches, and cancellation did not win.
+Use only for a legacy ElevenLabs v2/v3 route when durable state proves exactly
+which provider requests completed: a successful upload `elevenlabs_song_id` is
+persisted, compose was definitely not sent, the descriptor still matches, and
+cancellation did not win. New Fast jobs resume only before provider contact or
+from a durable raw response.
 
 1. Verify the upload row belongs to this user/job and its excerpt identity still
    matches the current descriptor.
@@ -178,9 +369,12 @@ duplicate upload charge and no duplicated take.
 
 ## 5. Never blindly requeue an ambiguous paid request
 
-Use for a legacy ElevenLabs context when the phase is `uploading` or `composing` and a request may have left the
-machine, and there is no complete durable success record. This includes DLQ
-arrivals for such jobs.
+Use for a legacy ElevenLabs context when the phase is `uploading` or `composing`
+and a request may have left the machine, and there is no complete durable
+success record. This includes DLQ arrivals for such jobs. For a new Fast job
+that crashed after contact with no durable raw response, the worker marks it
+failed/free and never repeats ElevenLabs; a new Standard request is the user's
+separate choice. Standard GPU routes never take this path.
 
 1. Do not call upload or compose again, and do not enqueue another provider
    attempt.
@@ -197,29 +391,35 @@ usable.
 ## 6. Reconcile a staging success whose final DB write failed
 
 Use when the immutable staged R2 object exists and its metadata is valid, but
-the take/selection transaction did not commit.
+the take/quota/notice finalization transaction did not commit.
 
 1. Verify the staged object’s key, length, and checksum against the recorded
-   staging metrics.
-2. Re-run only the finalization transaction for the same job, descriptor, and
-   pending take id/ordinal/seed.
-3. Commit the take and selection only if the descriptor still matches and the
-   job is not cancelled. Never create another take and never mutate or
-   overwrite the staged object.
-4. Mark the job terminal and remove it from the active index.
+   staging metrics and `pending_take_id`.
+2. Re-run only the finalization transaction for the same job, descriptor,
+   pending take id/ordinal/seed, and quota reservation.
+3. Commit the take, consume the one reservation, and insert the unread notice
+   only if the descriptor still matches and the job is not cancelled. Never
+   create another take, mutate the staged object, or change the in-use
+   selection.
+4. Mark the job terminal and clear `next_poll_at`/`pending_take_id`.
 
-**What the user sees:** the take appears as ready and selected, with no second
-take and no extra provider charge.
+**What the user sees:** the take appears as a ready version (not automatically
+selected), with no second take and no extra provider charge.
 
 ## 7. Terminal jobs and stale queue records
 
 - `ready`, `failed`, `cancelled`, and `dispatch-failed` are terminal for the
-  job. They must not appear in the active index.
-- A queued record with an old heartbeat is **not** automatically a spent paid
-  attempt. Recover it by job id using §2 (free dispatch) or §3 (verified raw
-  response) as its durable state allows.
-- Never delete takes or cache objects during recovery. A reverted
-  arrangement/order can make an earlier take current again.
+  job. They must not appear as active work.
+- A queued or provider record with an old heartbeat is **not** automatically a
+  spent paid attempt. The sweep repairs a null due time and redelivers due work;
+  recover it by job id using §2 (free dispatch), §3 (verified raw response), or
+  the due-poll path as its durable state allows.
+- Never delete takes or cache objects during recovery. User-initiated deletion
+  is different: it tombstones a take only after idempotent R2 deletion and
+  never changes another version. A reverted arrangement/order can make an
+  earlier retained take current again.
+- Terminal rows make late SQS/EventBridge deliveries no-ops; do not requeue
+  them to clear an alert.
 
 **What the user sees:** terminal jobs stop showing as active; a recovered
 queued job resumes with its real phase rather than a fabricated percent.
@@ -228,11 +428,79 @@ queued job resumes with its real phase rather than a fabricated percent.
 
 Deploy with `delivery/render-worker/deploy/aws-up-glue.sh`. Raise and verify queue visibility at 5,400 seconds or higher before raising the standard Glue Lambda timeout to 900 seconds. The bootstrap script and CI deploy apply these changes in that order. Keep memory at 3,008 MB, temporary storage at 2,048 MB, and the mapping at batch size 1, maximum concurrency 2, and `ReportBatchItemFailures`. Keep the existing redrive policy. The CI role needs permission to set the Glue queue attributes. [AWS SQS visibility guidance](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)
 
-For preflight use isolated `GLUE_QUEUE_NAME` and `GLUE_FUNCTION_NAME` resources. Bootstrap creates a new mapping disabled. Verify its queue and function before enabling it.
+The same script provisions the durable-recovery scheduler:
+
+- one EventBridge rule `sow-glue-sweep` (`GLUE_SWEEP_RULE_NAME`) with
+  `rate(1 minute)`, target input `{"kind":"glue.sweep"}`, targeting the existing
+  Glue Lambda (no new function or queue);
+- a resource-based `lambda:InvokeFunction` permission scoped to that rule ARN;
+- an inline role policy `sow-glue-sweep-queue` (`GLUE_SWEEP_POLICY_NAME`) that
+  adds only `sqs:SendMessage` and `sqs:GetQueueUrl` on `sow-glue-jobs`; the
+  attached managed SQS policy is consume-only.
+
+The rule is enabled by the script. Until the async worker image is live it is
+a harmless no-op (the current handler sees no `Records`); run the script after
+Commit A's compatible worker so the first real sweeps use the new handler. The
+deploying principal needs `events:PutRule`, `events:PutTargets`,
+`events:DescribeRule`, `events:ListTargetsByRule`, `events:TagResource`,
+`lambda:AddPermission`, `lambda:GetPolicy`, `iam:PutRolePolicy`, and
+`iam:GetRolePolicy` in addition to the existing deploy permissions. CI's
+`deploy.yml` does not create the rule; provisioning is an explicit bootstrap
+step.
+
+For preflight use isolated `GLUE_QUEUE_NAME`, `GLUE_FUNCTION_NAME`, and `GLUE_SWEEP_RULE_NAME` resources. Bootstrap creates a new mapping disabled. Verify its queue, function, and rule before enabling the mapping.
+
+### SimDPS image publish for async Standard
+
+The async Standard window needs an image whose execution and staleness budgets
+match the Lambda route contract. The source invariants are:
+
+```text
+PROVIDER_SECONDS = 1800
+RUNPOD_EXECUTION_SECONDS = 300        # executionTimeout = 300000 ms
+RUNPOD_STARTUP_SECONDS = 600
+RUNPOD TTL = (1800 + 600 + 300 + 360) * 1000 = 3_060_000 ms
+STALE_SECONDS = PROVIDER_SECONDS + RUNPOD_STARTUP_SECONDS + 300 = 2700
+PRESIGN_SECONDS = 3600                # > 3060 s TTL and > 2700 s stale
+```
+
+`delivery/simdps-worker/modal_app.py` uses the shared 300-second execution
+budget (`EXECUTION_SECONDS = 300`), not the old 180-second decorator. A Modal
+decorator change requires redeploying the app; publishing an image alone does
+not alter it. `sow_render_worker/simdps_audio.py` supplies `STALE_SECONDS` to
+the image's handler; both the worker and the image must derive 2,700, or the
+handler rejects every job queued beyond 15 minutes.
+
+1. Publish with `.github/workflows/build-simdps-worker.yml` (manual dispatch or
+   a push under `delivery/simdps-worker/**`). The workflow builds linux/amd64,
+   tags the commit SHA, and prints the immutable `@sha256:` digest. Record the
+   digest in the rollout ticket.
+2. On an isolated GPU host, verify the image:
+   `docker run --gpus all --network none <image@sha256:...> --check-model`.
+3. Deploy that exact digest to the private RunPod endpoint (one L4, min 0,
+   max 2, zero scaled at idle) with `SIMDPS_R2_HOST` and `SIMDPS_R2_BUCKET`
+   matching the Glue worker's bucket, and with the endpoint's execution timeout
+   at 300 seconds and TTL at 3,060,000 ms.
+4. Deploy the same digest to Modal in the production environment; do not assume
+   `main`:
+
+   ```bash
+   SIMDPS_IMAGE="$SIMDPS_IMAGE_DIGEST" SIMDPS_STARTUP_TIMEOUT_SECONDS=600 \
+     uv run --project delivery/render-worker \
+     modal deploy --env glue-production delivery/simdps-worker/modal_app.py
+   ```
+
+   The app scales to zero, caps at two containers, and uses
+   `SOW_GLUE_MODAL_ENVIRONMENT=glue-production`. `modal_app.py` refuses to
+   import with a non-digest image reference.
+5. Deploy the digest to **both** providers before enabling 30-minute Standard
+   windows. Verify a staging job queued beyond 900 seconds is accepted and
+   that one job produces at most one Modal and one RunPod submission. Reconcile
+   provider logs and billing before widening concurrency.
 
 ## Alerts and spend
 
-Run `deploy/glue-observability.sh` with `GLUE_ALARM_SNS_TOPIC_ARN` for notifications. It keeps 14 days of structured logs and creates `sow-glue-dlq-arrival`, `sow-glue-queue-age`, and `sow-glue-lambda-errors` from native metrics. DLQ arrival does **not** authorize a provider retry.
+Run `deploy/glue-observability.sh` with `GLUE_ALARM_SNS_TOPIC_ARN` for notifications. It keeps 14 days of structured logs and creates the native `sow-glue-dlq-arrival`, `sow-glue-queue-age`, and `sow-glue-lambda-errors` alarms, plus the async recovery alarms `sow-glue-job-stalled`, `sow-glue-provider-fallback`, `sow-glue-job-recovered`, and `sow-glue-sweep-failed` (EventBridge `FailedInvocations` for `sow-glue-sweep`). It also installs `SOW/Glue` metric filters for `glue.provider.queued`, `glue.provider.poll`, `glue.provider.fallback`, `glue.job.recovered`, and `glue.job.stalled`; CloudWatch never queries Postgres. DLQ arrival does **not** authorize a provider retry.
 
 Three budgets guard spend, all notifying `mhuang74@gmail.com`:
 
@@ -243,9 +511,15 @@ Three budgets guard spend, all notifying `mhuang74@gmail.com`:
 Use per-function billed duration, SQS requests, CloudWatch ingestion, transfer, and the Glue R2 prefix to reconcile the first week and billing month. AWS free allowances are account-wide. Retained Glue Takes remain available and accrue storage as the catalog grows.
 
 
-## Provider cascade
+## Provider cascade (legacy v2/v3 drain only)
 
-`SOW_GLUE_PROVIDER=cascade` selects the cascade for fresh jobs. The cascade's policy is `cascade-simdps`: RunPod first, Modal second, ElevenLabs last. Version 3 provider context records `policy`, the per-job windows and the deadlines; version 2 contexts stay readable so a deploy does not strand in-flight jobs. The worker continues reading the static ElevenLabs and SimDPS contexts. [Architecture decision](adr/0017-cascade-simdps-sequential-failover.md)
+**Legacy only.** New jobs carry an immutable `fast` or `standard` mode and
+never read `SOW_GLUE_PROVIDER` to choose providers: Standard is Modal → RunPod,
+Fast is ElevenLabs-only. This section remains for draining v2/v3 provider
+contexts and for emergency rollback of the compatible worker; do not use it to
+enable the v2 UI.
+
+`SOW_GLUE_PROVIDER=cascade` selects the cascade for fresh legacy jobs. The cascade's policy is `cascade-simdps`: RunPod first, Modal second, ElevenLabs last. Version 3 provider context records `policy`, the per-job windows and the deadlines; version 2 contexts stay readable so a deploy does not strand in-flight jobs. The worker continues reading the static ElevenLabs and SimDPS contexts. [Architecture decision](adr/0017-cascade-simdps-sequential-failover.md)
 
 - RunPod is submitted first and gets `SOW_GLUE_SIMDPS_SECONDS` (default 300) from its own submission. That window covers provider queue time — no available worker, L4 provisioning — as well as execution and status polling; the providers' own execution limits do not count queue time. A timeout marks the attempt `timeout` and requests cancellation before Modal is submitted; nothing overlaps, so at most one GPU call bills per moment.
 - Modal gets the same window from its own submission, and only runs when RunPod produced no verified result. A terminal RunPod status, a rejected submission or a `timeout` advances immediately.
@@ -256,21 +530,26 @@ Use per-function billed duration, SQS requests, CloudWatch ingestion, transfer, 
 - `deploy/aws-up-glue.sh` writes and validates `SOW_GLUE_SIMDPS_SECONDS` (default 300) alongside the legacy `SOW_GLUE_ELEVENLABS_SECONDS`/`SOW_GLUE_MODAL_HEDGE_SECONDS` pair, which it still validates though the worker no longer reads `SOW_GLUE_MODAL_HEDGE_SECONDS`; CI validates the window against the 900-second budget too. Raising it above 330 requires lowering `SOW_GLUE_ELEVENLABS_SECONDS` because the GPU window appears twice in the inequality. Because CI preserves an existing `SOW_GLUE_SIMDPS_SECONDS` on the function, export the value for the bootstrap run when changing it away from the default, and redeploy the Modal app with `SIMDPS_STARTUP_TIMEOUT_SECONDS` at least equal to the window.
 - The editor shows the longer-running message after three minutes from creation, including SQS queue time. The job continues in the background and can be reopened for the take or retry.
 
-### Compatibility deployment and staging
+### Compatibility deployment and staging (pre-v2 history)
+
+The steps below record the migration-0030 cascade rollout. They are not the v2
+rollout; use [docs/glue-deployment.md](glue-deployment.md) for the two-commit
+async rollout.
 
 1. Deploy migration `0030_glue_provider_context`, the compatible worker and editor with `SOW_GLUE_PROVIDER=elevenlabs` in production. Keep deprecated credit response fields while previous browser bundles drain.
 2. Verify catalog clearance for sending excerpts and the guide to **both** GPU services. Staging writes under `glue-simdps-tmp/` in the worker's own `SOW_R2_BUCKET` (`stream-of-worship` in production), so both GPU services must read that bucket. Add a one-day lifecycle rule scoped to `glue-simdps-tmp/` there. Preserve adjacent rules and canonical audio retention.
 3. Use the SimDPS image workflow to publish the Linux amd64 image. Run `docker run --gpus all --network none <image@digest> --check-model` on an isolated GPU host. Deploy that digest to the private RunPod queue endpoint with one L4 per worker, min 0, max 2, 10-second idle timeout and queue-delay scaling. Set `SIMDPS_R2_HOST` and `SIMDPS_R2_BUCKET` on the endpoint: the host must match `[a-f0-9]{32}.r2.cloudflarestorage.com` and the bucket must be **the same bucket the Glue worker stages into** (`SOW_R2_BUCKET`). The worker rejects a signed URL whose path bucket differs, and reports that as `remote-failed` with no further detail.
 
-   **Image input for both services** (immutable per commit, `ENV HF_HUB_OFFLINE=1` baked weights):
+   **Image input:** the pre-async digest recorded here
+   (`@sha256:e49444…f75c4c`, run `46096954501`, commit `f56d7206`) predates the
+   300-second execution budget and the 2,700-second staleness check. Do not
+   deploy it for async Standard. Publish and verify a new digest per
+   [SimDPS image publish for async Standard](#simdps-image-publish-for-async-standard),
+   then roll that digest to both providers before enabling 30-minute Standard
+   windows. Production Modal runs in the `glue-production` environment; the
+   default `main` environment holds only the POC app `sow-simdps-poc`.
 
-   ```
-   ghcr.io/mhuang74/stream_of_worship-simdps-worker@sha256:e49444e28cbe985698c064a822ed8089d5f995c28bec1ba5cb05674745f75c4c
-   ```
-
-   Published by run [`46096954501`](https://github.com/mhuang74/stream_of_worship/actions/runs/46096954501) for commit `f56d7206`; the worker sources are unchanged from that commit through `e91abf48`. Roll this image to every RunPod endpoint **and redeploy the Modal app** before deploying a render worker that signs with `PRESIGN_SECONDS`: images built before `f56d7206` accept only `X-Amz-Expires=600` and reject the 3600 s URLs during contract validation, which RunPod reports only as `SimDPS job failed (ValueError)`. Production Modal runs in the `glue-production` environment; the default `main` environment holds only the POC app `sow-simdps-poc`. The 9.055 s model load and 18.694 s sampling measured on an NVIDIA L4 at endpoint `ry7hkdvvq7cvj7` used the previous digest; the Dockerfile, lockfile and baked weights are unchanged, so re-run `docker run --gpus all --network none <image@digest> --check-model` only if those inputs change.
-
-   **Registry:** this image publishes to GHCR, not ECR. Both consumers pull the digest directly — the RunPod endpoint through its registry credentials, Modal through `Image.from_registry(...)` — so no AWS IAM or ECR pull policy is involved. Full registry/compute matrix: [DEVELOPER.md § Deployment Topology](../DEVELOPER.md#deployment-topology).
+   **Registry:** the image publishes to GHCR, not ECR. Both consumers pull the digest directly — the RunPod endpoint through its registry credentials, Modal through `Image.from_registry(...)` — so no AWS IAM or ECR pull policy is involved. Full registry/compute matrix: [DEVELOPER.md § Deployment Topology](../DEVELOPER.md#deployment-topology).
 4. Create a Modal secret named `sow-glue-simdps-r2` holding the same R2 host and bucket variables. For a private image, also configure a Modal registry secret and set `SIMDPS_MODAL_REGISTRY_SECRET` to its name. From the repository root deploy the same immutable image digest with:
 
    ```bash
@@ -279,7 +558,7 @@ Use per-function billed duration, SQS requests, CloudWatch ingestion, transfer, 
    ```
 
    The app uses one L4 and one input per container, scales to zero, and caps at two containers. [Modal invocation methods](https://modal.com/docs/guide/function-invocation-methods)
-5. Supply `SOW_ELEVENLABS_API_KEY`, `RUNPOD_API_KEY`, `RUNPOD_ENDPOINT_ID`, `MODAL_TOKEN_ID`, and `MODAL_TOKEN_SECRET` to the Glue Lambda through its deployment environment. Set `SOW_GLUE_MODAL_ENVIRONMENT` to the deployed Modal environment if it differs from `main`. Keep GPU credentials off the render Lambda and webapp. Set `SOW_GLUE_PROVIDER=cascade` on the isolated worker and in the isolated webapp server environment so the quote and worker agree.
+5. Supply `SOW_ELEVENLABS_API_KEY`, `RUNPOD_API_KEY`, `RUNPOD_ENDPOINT_ID`, `MODAL_TOKEN_ID`, and `MODAL_TOKEN_SECRET` to the Glue Lambda through its deployment environment. Set `SOW_GLUE_MODAL_ENVIRONMENT=glue-production` explicitly; do not assume `main`. Keep GPU credentials off the render Lambda and webapp. For legacy v2/v3 jobs only, keep `SOW_GLUE_PROVIDER=cascade` on the isolated worker and in the isolated webapp server environment; new Fast/Standard jobs ignore that selector.
 6. Run saved Junctions through the editor and render on staging. Include ElevenLabs success, fresh and cached copyright rejection, shared GPU ineligibility, cold Modal and RunPod runs, cancellation, and redelivery from lost submit acknowledgements and delayed status. Verify both services report an L4, pinned ACE-Step base and VAE revisions, 100 steps, the saved seed and precise frame geometry. Compare the preserved A/B PCM with the montage. Verify a repeat signed PUT returns 412, an expired URL fails, and the rendered take passes a blinded listening check.
 7. Record at least 100 representative attempts, including 20 confirmed cold starts and ordinary two-job bursts. Report acceptance-to-ready percentiles, queue and startup time, sampling time, fallback and overlap rates, and cost per ready take. Split ordinary ElevenLabs and cold GPU fallbacks. Review both against the existing gates of at least 99% ready, zero duplicate paid submissions or lost durable results, and p95 at most 60 seconds. A slower cold cohort needs an explicit operator decision before activation. Reconcile billed ElevenLabs calls, both GPU services, Lambda, R2 and SQS, and compare the fallback-adjusted 500-attempt monthly projection with ElevenLabs-only billing. Record fixture IDs, render and listening results, and the operator's approval.
 8. Verify the scheduled RunPod capacity check using a separate `RUNPOD_MONITOR_API_KEY` with `serverless:read`. Zero live workers is expected at idle. A configured maximum of zero requires restoring capacity and running a staging job. [RunPod endpoint settings](https://docs.runpod.io/serverless/endpoints/endpoint-configurations)

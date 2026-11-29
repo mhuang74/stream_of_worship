@@ -14,6 +14,7 @@ import { buildGlueExcerptKey } from "@/lib/glue/excerpt-key";
 import { canonicalSixDp } from "@/lib/glue/canonical";
 import { MIN_JUNCTION_GENERATION_SECONDS } from "./timing";
 import { readGlueQuota, type GlueQuota } from "@/lib/glue/quota";
+import { isFastConfigured, isStandardConfigured } from "@/lib/glue/modes";
 import { db } from "@/db";
 import type { mutationDb } from "@/db/mutation-db";
 import { glueExcerpts, recordings, songsetItems, songsets } from "@/db/schema";
@@ -101,17 +102,23 @@ export interface GlueQuoteCore {
   gpuFallback?: boolean;
 }
 
-export interface GlueQuoteFields extends GlueQuoteCore {
+export interface GlueQuoteModeAvailability {
+  available: boolean;
+  reason: "quota" | "not-configured" | "recording-blocked" | null;
+  remaining: number;
+  limit: number;
+  resetAt: string | null;
+}
+
+export interface GlueQuoteFields {
   target?: SongsetBoundary;
-  descriptorKey: string;
   fromItemId: string;
   toItemId: string;
-  expectedFromUpdatedAt: string;
-  expectedToUpdatedAt: string;
-  quotaLimit: GlueQuota["limit"];
-  quotaUsed: number;
-  quotaRemaining: number;
-  quotaResetAt: string | null;
+  descriptorKey: string;
+  beats: GlueBeats;
+  seconds: number;
+  fast: GlueQuoteModeAvailability;
+  standard: GlueQuoteModeAvailability;
 }
 
 export type GlueQuoteErrorCode =
@@ -343,14 +350,15 @@ export function computeGlueQuote(
 
 export async function loadExcerptKeySets(
   userId: number,
-  contentHashes: readonly string[]
+  contentHashes: readonly string[],
+  client: typeof db | Parameters<Parameters<typeof mutationDb.transaction>[0]>[0] = db
 ): Promise<{ cached: Set<string>; rejected: Set<string> }> {
   const cached = new Set<string>();
   const rejected = new Set<string>();
   const hashes = [...new Set(contentHashes.filter((hash) => hash.length > 0))];
   if (hashes.length === 0) return { cached, rejected };
 
-  const rows = await db
+  const rows = await client
     .select({
       logicalKey: glueExcerpts.logicalKey,
       phase: glueExcerpts.phase,
@@ -429,7 +437,7 @@ export async function loadGlueItemRows(
             beats: parseRecordingBeats(row.beats ?? null),
           },
     });
-    result.set(row.songsetId, items);
+    result.set(songsetId, items);
   }
   return result;
 }
@@ -458,21 +466,20 @@ export async function getGlueQuote(args: {
   userId: number;
   fromItemId?: string;
   target?: GlueTarget;
-  takeMode: "initial" | "new-take";
+  beats: GlueBeats;
 }): Promise<GlueQuoteFields | null> {
-  if (args.takeMode !== "initial" && args.takeMode !== "new-take") {
-    throw new TypeError(`Unknown Glue take mode: ${String(args.takeMode)}`);
-  }
   const itemsBySongset = await loadGlueItemRows([args.songsetId], args.userId);
   const items = itemsBySongset.get(args.songsetId) ?? [];
   const target = args.target ?? "junction";
   const inputs = getGlueTargetItems(items, target, args.fromItemId);
   if (!inputs) return null;
   const { from, to } = inputs;
-  if (!from.glueEnabled) {
-    throw new GlueQuoteError("GLUE_NOT_ENABLED", 409, "Generated Transition is not enabled.");
-  }
-  const derivation = deriveGlueTarget(target, from, to);
+  // The requested length, not the item's saved default, defines the descriptor.
+  const derivation = deriveGlueTarget(
+    target,
+    { ...from, glueEnabled: true, glueBeats: args.beats },
+    to
+  );
   if (!derivation.ok) {
     throw quoteErrorForReason(derivation.reason);
   }
@@ -487,22 +494,44 @@ export async function getGlueQuote(args: {
     derivation.fromSide.contentHash,
     derivation.toSide.contentHash,
   ]);
-  const gpuFallback = isGpuFallbackEnabled();
-  const core = computeGlueQuote(derivation, cached, rejected, gpuFallback);
+  const core = computeGlueQuote(derivation, cached, rejected, false);
   const quota = await readGlueQuota(args.userId);
+  const fastConfigured = isFastConfigured();
+  const standardConfigured = isStandardConfigured();
+  const recordingBlocked = core.blockedSides.length > 0;
+  const fast = quota.fast;
+  const standard = quota.standard;
   return {
     ...(target === "junction" ? {} : { target }),
     descriptorKey: derivation.descriptorKey,
     fromItemId: from.itemId,
     toItemId: to!.itemId,
-    expectedFromUpdatedAt: from.updatedAt,
-    expectedToUpdatedAt: to!.updatedAt,
-    ...core,
-    ...(gpuFallback ? { gpuFallback } : {}),
-    quotaLimit: quota.limit,
-    quotaUsed: quota.used,
-    quotaRemaining: quota.remaining,
-    quotaResetAt: quota.resetAt,
+    beats: args.beats,
+    seconds: derivation.generationSeconds,
+    fast: {
+      available: fastConfigured && !recordingBlocked && fast.remaining > 0,
+      reason: !fastConfigured
+        ? "not-configured"
+        : recordingBlocked
+          ? "recording-blocked"
+          : fast.remaining <= 0
+            ? "quota"
+            : null,
+      remaining: fast.remaining,
+      limit: fast.limit,
+      resetAt: fast.resetAt,
+    },
+    standard: {
+      available: standardConfigured && standard.remaining > 0,
+      reason: !standardConfigured
+        ? "not-configured"
+        : standard.remaining <= 0
+          ? "quota"
+          : null,
+      remaining: standard.remaining,
+      limit: standard.limit,
+      resetAt: standard.resetAt,
+    },
   };
 }
 

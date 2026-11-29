@@ -19,6 +19,15 @@ vi.mock("@aws-sdk/client-s3", () => ({
   HeadObjectCommand: class MockHeadObjectCommand {
     constructor(public params: unknown) {}
   },
+  CopyObjectCommand: class MockCopyObjectCommand {
+    constructor(public params: unknown) {}
+  },
+  DeleteObjectsCommand: class MockDeleteObjectsCommand {
+    constructor(public params: unknown) {}
+  },
+  ListObjectsV2Command: class MockListObjectsV2Command {
+    constructor(public params: unknown) {}
+  },
 }));
 
 vi.mock("@aws-sdk/s3-request-presigner", () => ({
@@ -215,6 +224,71 @@ describe("R2Client", () => {
 
       const client = new R2Client(mockConfig);
       await expect(client.fileExists("test-key")).rejects.toThrow("Network error");
+    });
+  });
+
+  describe("render Glue snapshot storage", () => {
+    it("copies within the same bucket", async () => {
+      const client = new R2Client(mockConfig);
+      mockSend.mockResolvedValue({});
+
+      await client.copyObject("glues/42/take.wav", "renders/job-1/glue/take.wav");
+
+      expect(mockSend.mock.calls[0][0].params).toEqual({
+        Bucket: "test-bucket",
+        CopySource: "test-bucket/glues/42/take.wav",
+        Key: "renders/job-1/glue/take.wav",
+      });
+    });
+
+    it("returns the head byte length and ETag, or null when absent", async () => {
+      const client = new R2Client(mockConfig);
+      mockSend.mockResolvedValueOnce({ ContentLength: 4321, ETag: '"abc"' });
+      mockSend.mockRejectedValueOnce(
+        Object.assign(new Error("missing"), { name: "NotFound" })
+      );
+
+      await expect(client.headObject("renders/job-1/glue/take.wav")).resolves.toEqual({
+        contentLength: 4321,
+        eTag: "abc",
+      });
+      await expect(client.headObject("renders/job-1/glue/gone.wav")).resolves.toBeNull();
+    });
+
+    it("deletes only the exact Glue prefix in bounded batches", async () => {
+      const client = new R2Client(mockConfig);
+      mockSend.mockReset();
+      mockSend
+        .mockResolvedValueOnce({
+          Contents: [
+            { Key: "renders/job-1/glue/a.wav" },
+            { Key: "renders/job-1/glue-other/b.wav" },
+          ],
+          IsTruncated: true,
+          NextContinuationToken: "next",
+        })
+        .mockResolvedValueOnce({
+          Contents: [{ Key: "renders/job-1/glue/c.wav" }],
+          IsTruncated: false,
+        })
+        .mockResolvedValueOnce({ Errors: [] });
+
+      await client.deleteRenderGlueArtifacts("job-1");
+
+      expect(mockSend.mock.calls[0][0].params).toEqual({
+        Bucket: "test-bucket",
+        Prefix: "renders/job-1/glue/",
+        ContinuationToken: undefined,
+      });
+      expect(mockSend.mock.calls[1][0].params).toEqual({
+        Bucket: "test-bucket",
+        Prefix: "renders/job-1/glue/",
+        ContinuationToken: "next",
+      });
+      expect(mockSend.mock.calls[2][0].params.Delete.Objects).toEqual([
+        { Key: "renders/job-1/glue/a.wav" },
+        { Key: "renders/job-1/glue/c.wav" },
+      ]);
     });
   });
 

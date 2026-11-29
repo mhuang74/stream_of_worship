@@ -31,13 +31,16 @@ import soundfile as sf
 from sow_render_worker import glue_jobs as spine
 from sow_render_worker.db import (
     GLUE_STAGING_PHASES,
-    insert_glue_take_if_absent,
-    list_glue_takes_for_descriptor,
-    read_songset_items_for_glue,
-    select_glue_take_for_junction,
-    select_glue_take_for_boundary,
+    consume_glue_reservation,
+    finish_glue_job,
     finish_glue_job_ready,
     get_glue_job,
+    get_glue_job_for_update,
+    insert_glue_notification,
+    insert_glue_take_if_absent,
+    list_glue_takes_for_descriptor,
+    prune_glue_notifications,
+    read_songset_items_for_glue,
 )
 from sow_render_worker.glue_descriptor import canonical_six_dp, milliseconds_to_frames
 from sow_render_worker.glue_provider import generation_duration_ms
@@ -189,7 +192,7 @@ class R2StagingStore:
         return b"".join(chunks)
 
     def put_take(self, key: str, wav_bytes: bytes) -> None:
-        """Write the immutable staged WAV, then verify the stored bytes."""
+        """Write an immutable object, then verify the stored bytes."""
         import botocore.exceptions
 
         self._time_left()
@@ -210,6 +213,56 @@ class R2StagingStore:
         existing = self._read_object(key)
         if hashlib.sha256(existing).hexdigest() != hashlib.sha256(wav_bytes).hexdigest():
             raise OSError("Staged WAV verification failed after upload")
+
+    def head_size(self, key: str) -> Optional[int]:
+        """Return the stored object length, or None when it does not exist."""
+        import botocore.exceptions
+
+        self._time_left()
+        try:
+            head = self._client.head_object(Bucket=self._bucket_name, Key=key)
+        except botocore.exceptions.ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"NoSuchKey", "404", "NotFound"}:
+                return None
+            raise
+        return int(head.get("ContentLength", -1))
+
+    def copy_object(self, source_key: str, destination_key: str, *, expected_bytes: int) -> None:
+        """Same-bucket promotion with a byte-length check; idempotent on replay."""
+        import botocore.exceptions
+
+        self._time_left()
+        existing = self.head_size(destination_key)
+        if existing is not None:
+            if existing != expected_bytes:
+                raise OSError("Canonical staged WAV length does not match the pending WAV")
+            return
+        try:
+            self._client.copy_object(
+                Bucket=self._bucket_name,
+                Key=destination_key,
+                CopySource={"Bucket": self._bucket_name, "Key": source_key},
+                MetadataDirective="COPY",
+                ContentType="audio/wav",
+                CacheControl="private, max-age=31536000, immutable",
+            )
+        except botocore.exceptions.ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code not in _PRECONDITION_CODES and status not in (409, 412):
+                raise
+        size = self.head_size(destination_key)
+        if size != expected_bytes:
+            raise OSError("Canonical staged WAV length does not match the pending WAV")
+
+    def delete_object(self, key: str) -> None:
+        """Best-effort idempotent object deletion."""
+        self._time_left()
+        try:
+            self._client.delete_object(Bucket=self._bucket_name, Key=key)
+        except Exception:
+            pass
 
     def _read_object(self, key: str) -> bytes:
         self._time_left()
@@ -424,6 +477,14 @@ def validate_generated_level(generated: np.ndarray) -> float:
 
 def _take_provider(job):
     route = getattr(job, "provider_context_json", None) or {}
+    if route.get("v") == 4:
+        attempts = route.get("attempts") or []
+        if isinstance(attempts, list) and attempts:
+            for attempt in reversed(attempts):
+                if attempt.get("status") in ("completed", "ready", "verified"):
+                    return attempt.get("provider", "modal"), attempt
+            return attempts[-1].get("provider", "modal"), attempts[-1]
+        return route.get("mode", "standard"), route
     winner = route.get("winner")
     if route.get("provider") == "cascade" and winner is not None:
         backend = winner["backend"]
@@ -719,25 +780,64 @@ def _take_object_key(job: Any) -> str:
     return f"glues/{job.user_id}/{job.descriptor_key}/take-{job.pending_take_id}.wav"
 
 
-def _junction_is_current(
-    items: dict[str, dict[str, Any]],
-    job: Any,
-) -> bool:
-    """Whether both items still carry the timestamps the job snapshotted.
-
-    A changed timestamp means a descriptor input (recording, arrangement,
-    tempo, beats) or the junction itself changed after the paid request was
-    snapshotted. The take is still retained; it is simply not selected.
-    """
-    from_item = items.get(job.from_item_id)
-    to_item = items.get(job.to_item_id)
-    if from_item is None or to_item is None:
-        return False
-    return spine._timestamps_match(
-        job.expected_from_updated_at, from_item.get("updated_at")
-    ) and spine._timestamps_match(
-        job.expected_to_updated_at, to_item.get("updated_at")
+def _pending_wav_key(job: Any) -> str:
+    return (
+        f"glue-simdps-tmp/staged/{job.user_id}/jobs/{job.id}/"
+        f"{job.pending_take_id}.wav"
     )
+
+
+def _delete_staging_objects(store: Any, log: Callable[..., None], *keys: str) -> None:
+    for key in keys:
+        try:
+            store.delete_object(key)
+        except Exception:
+            log("glue.staging.cleanup.failed", level="warning")
+
+
+def _owns_staging(current: Any, job: Any) -> bool:
+    return (
+        current.active
+        and _status(current.phase) in GLUE_STAGING_PHASES
+        and current.attempt_id == job.attempt_id
+        and current.pending_take_id == job.pending_take_id
+        and current.heartbeat_at == job.heartbeat_at
+    )
+
+
+def _descriptor_is_current(conn: Any, job: Any) -> tuple[bool, str]:
+    """Descriptor equality plus current adjacency/boundary item only."""
+    try:
+        spine.current_inputs(conn, job)
+        return True, ""
+    except spine._StaleJunction as exc:
+        return False, str(exc)
+
+
+def _finish_stale_in_transaction(
+    conn: Any, job: Any, log: Callable[..., None], reason: str
+) -> None:
+    """Fail a stale staging job free inside the caller's transaction."""
+    finished = finish_glue_job(
+        conn,
+        job.id,
+        job.user_id,
+        phase="failed",
+        error_code=spine.GLUE_INPUTS_CHANGED,
+        error_detail=reason,
+        retry_kind="free",
+    )
+    if finished is None:
+        return
+    spine._release_unconsumed_reservation(conn, job)
+    insert_glue_notification(
+        conn,
+        job_id=job.id,
+        user_id=job.user_id,
+        songset_id=job.songset_id,
+        kind="failed",
+    )
+    log("glue.staging.stale", level="warning", phase=_status(job.phase), status="failed-free")
 
 
 def record_staged_take(
@@ -746,33 +846,66 @@ def record_staged_take(
     *,
     prepared: PreparedTake,
     wav_sha256: str,
+    store: Any,
     log: Callable[..., None],
 ) -> bool:
-    """Insert the immutable take and select it only for a still-current junction.
+    """Insert one ready take, consume quota, and insert one ready notice.
 
-    Runs in one transaction: the take insert is idempotent on the pre-allocated
-    id, the selection is guarded on owner/descriptor/ready/audio, and the job
-    moves to ``ready`` only from a staging phase. Returns whether this delivery
-    recorded/finished anything new.
+    Never selects: completion is an explicit user action. A stale descriptor
+    finishes failed/free with no ready take and no ready notice.
     """
     key = _take_object_key(job)
     metrics = dict(prepared.metrics)
     backend, route = _take_provider(job)
     metrics.update(provider=backend, providerModel=route.get("model", "music_v2_5"))
     if backend in {"simdps", "modal", "runpod"}:
-        metrics.update(upstreamRevision=route["upstream_revision"],
-                       checkpointRevision=route["checkpoint_revision"],
-                       searchSource=route["search_source"])
+        metrics.update(
+            upstreamRevision=route.get("upstream_revision"),
+            checkpointRevision=route.get("checkpoint_revision"),
+            searchSource=route.get("search_source"),
+        )
     metrics["audioSha256"] = wav_sha256
     metrics_json = json.dumps(metrics, ensure_ascii=False, sort_keys=True)
     reasons_json = json.dumps(list(prepared.reasons), ensure_ascii=False)
 
-    recorded = False
     with spine._atomic(conn):
-        current = get_glue_job(conn, job.id, job.user_id)
+        current = get_glue_job_for_update(conn, job.id, job.user_id)
         if current is None:
+            _delete_staging_objects(store, log, _pending_wav_key(job))
             log("glue.staging.missing", level="warning", phase="unknown-job")
             return False
+        if _status(current.phase) == "ready":
+            _delete_staging_objects(store, log, _pending_wav_key(job))
+            log("glue.staging.replay", phase="ready",
+                takeId=str(job.pending_take_id), status="noop")
+            return False
+        if not current.active:
+            _delete_staging_objects(store, log, _pending_wav_key(job), key)
+            log("glue.staging.ignored", level="warning", phase=_status(current.phase),
+                takeId=str(job.pending_take_id), status="terminal")
+            return False
+        if not _owns_staging(current, job):
+            log("glue.staging.ignored", level="warning", phase=_status(current.phase),
+                takeId=str(job.pending_take_id), status="terminal")
+            return False
+
+        current_ok, reason = _descriptor_is_current(conn, job)
+        if not current_ok:
+            _delete_staging_objects(store, log, _pending_wav_key(job), key)
+            _finish_stale_in_transaction(conn, job, log, reason)
+            return False
+
+        # Serialize promotion with cancellation/deletion. If the transaction
+        # rolls back after the copy, the persisted pending id still owns it.
+        spine._free_retry(
+            lambda: store.copy_object(
+                _pending_wav_key(job), key, expected_bytes=len(prepared.wav_bytes)
+            ),
+            label="promote_pending_take",
+            log=log,
+        )
+        if store.head_size(key) != len(prepared.wav_bytes):
+            raise OSError("Canonical staged WAV length does not match the pending WAV")
 
         take, created = insert_glue_take_if_absent(
             conn,
@@ -790,99 +923,40 @@ def record_staged_take(
             raw_response_bytes=job.raw_response_bytes,
             metrics_json=metrics_json,
             reasons_json=reasons_json,
+            audio_bytes=len(prepared.wav_bytes),
         )
         if not created:
-            if _status(current.phase) == "ready":
-                log(
-                    "glue.staging.replay",
-                    phase="ready",
-                    takeId=take.id,
-                    status="noop",
-                )
-                return False
-            log(
-                "glue.staging.replay",
-                phase=_status(current.phase),
-                takeId=take.id,
-                status="existing-take",
-            )
-        else:
-            recorded = True
-
-        if _status(current.phase) not in GLUE_STAGING_PHASES:
-            log(
-                "glue.staging.ignored",
-                level="warning",
-                phase=_status(current.phase),
-                takeId=take.id,
-                status="terminal",
-            )
-            return recorded
-
-        active_take_id: Optional[str] = None
-        if current.active:
-            fresh_items = read_songset_items_for_glue(conn, job.songset_id)
-            if getattr(job, "target", "junction") != "junction":
-                try:
-                    inputs = spine._rebuild_junction(fresh_items, job)
-                    if (inputs.canonical_json == job.descriptor_json
-                            and select_glue_take_for_boundary(conn, job, take.id)):
-                        active_take_id = take.id
-                except spine._StaleJunction:
-                    pass
-                if active_take_id is None:
-                    log("glue.staging.stale", takeId=take.id, status="take-retained-unselected")
-            elif _junction_is_current({row["id"]: row for row in fresh_items}, job):
-                if select_glue_take_for_junction(
-                    conn,
-                    item_id=job.from_item_id,
-                    songset_id=job.songset_id,
-                    user_id=job.user_id,
-                    take_id=take.id,
-                    descriptor_key=job.descriptor_key,
-                    manage_transaction=False,
-                ):
-                    active_take_id = take.id
-                else:
-                    log(
-                        "glue.staging.selection.refused",
-                        level="warning",
-                        phase=_status(current.phase),
-                        takeId=take.id,
-                    )
-            else:
-                log(
-                    "glue.staging.stale",
-                    level="warning",
-                    phase=_status(current.phase),
-                    takeId=take.id,
-                    status="take-retained-unselected",
-                )
+            log("glue.staging.replay", phase=_status(current.phase),
+                takeId=take.id, status="existing-take")
 
         finished = finish_glue_job_ready(
             conn,
             job.id,
             job.user_id,
             resulting_take_id=take.id,
-            active_take_id=active_take_id,
+            active_take_id=None,
         )
         if finished is None:
-            log(
-                "glue.staging.finish.skipped",
-                level="warning",
-                phase=_status(current.phase),
-                takeId=take.id,
-            )
-            return recorded
+            raise OSError("Staging ownership changed before the take was linked")
+        consume_glue_reservation(conn, job.id, job.user_id)
+        insert_glue_notification(
+            conn,
+            job_id=job.id,
+            user_id=job.user_id,
+            songset_id=job.songset_id,
+            kind="ready",
+        )
+        prune_glue_notifications(conn, job.user_id)
         log(
             "glue.job.ready",
             phase="ready",
             takeId=take.id,
             seconds=prepared.seconds,
             qaStatus=prepared.status,
-            selected=active_take_id is not None,
+            selected=False,
         )
-    return recorded
+    _delete_staging_objects(store, log, _pending_wav_key(job))
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -912,12 +986,10 @@ def finalize_staging(
 ) -> None:
     """Turn a verified raw provider response into one ready take, for free."""
     log("glue.staging.started", phase=_status(job.phase), takeOrdinal=job.take_ordinal)
-    spine._free_retry(
-        lambda: spine.heartbeat_glue_job(conn, job.id, job.user_id),
-        label="heartbeat_staging_start",
-        log=log,
-    )
+    spine._heartbeat(conn, job, log, stage="staging_start")
 
+    if not job.pending_take_id:
+        raise spine.GlueJobError(GLUE_WORKER_FAILED, "none", "No pending take id is persisted")
     if not (job.raw_response_r2_key and job.raw_response_sha256 and job.raw_response_bytes):
         raise spine.GlueJobError(
             GLUE_WORKER_FAILED,
@@ -946,6 +1018,14 @@ def finalize_staging(
     items = {
         row["id"]: row for row in read_songset_items_for_glue(conn, job.songset_id)
     }
+    current_ok, reason = _descriptor_is_current(conn, job)
+    if not current_ok:
+        with spine._atomic(conn):
+            current = get_glue_job_for_update(conn, job.id, job.user_id)
+            if current is not None and _owns_staging(current, job):
+                _delete_staging_objects(store, log, _pending_wav_key(job), _take_object_key(job))
+                _finish_stale_in_transaction(conn, job, log, reason)
+        return
     own_work_dir = work_dir is None
     staging_dir = Path(work_dir) if work_dir is not None else Path(
         tempfile.mkdtemp(prefix=f"sow-glue-staging-{job.id[:8]}-")
@@ -969,15 +1049,11 @@ def finalize_staging(
             reference=reference,
         )
         wav_sha256 = hashlib.sha256(prepared.wav_bytes).hexdigest()
-        key = _take_object_key(job)
+        pending_key = _pending_wav_key(job)
+        spine._heartbeat(conn, job, log, stage="staging_ready")
         spine._free_retry(
-            lambda: store.put_take(key, prepared.wav_bytes),
-            label="store_staged_take",
-            log=log,
-        )
-        spine._free_retry(
-            lambda: spine.heartbeat_glue_job(conn, job.id, job.user_id),
-            label="heartbeat_staging_ready",
+            lambda: store.put_take(pending_key, prepared.wav_bytes),
+            label="store_pending_take",
             log=log,
         )
         recorded = record_staged_take(
@@ -985,6 +1061,7 @@ def finalize_staging(
             job,
             prepared=prepared,
             wav_sha256=wav_sha256,
+            store=store,
             log=log,
         )
         if recorded:

@@ -20,6 +20,25 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+vi.mock("@/lib/glue/client", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/glue/client")>();
+  return {
+    ...original,
+    fetchGlueSlots: vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        songsetId: "songset-1",
+        targets: [],
+        quota: {
+          fast: { limit: 2, used: 0, remaining: 2, resetAt: null },
+          standard: { limit: 10, used: 0, remaining: 10, resetAt: null },
+        },
+        standardInFlight: { used: 0, limit: 6 },
+      },
+    })),
+  };
+});
+
 vi.mock("@/lib/offline/offline-index", () => ({
   getOfflineRecord: vi.fn().mockResolvedValue(null),
   removeOfflineSongset: vi.fn().mockResolvedValue(undefined),
@@ -467,59 +486,6 @@ describe("SongsetEditorClient Item mutation queue", () => {
     expect(read).toHaveBeenCalledWith(
       "/api/songsets/songset-1", expect.objectContaining({ cache: "no-store" })
     );
-  });
-
-  it("retains a Glue PATCH while an append and reorder wait in the queue", async () => {
-    const data = initialData();
-    const first = data.items[0];
-    const second = { ...first, id: "item-2", position: 1 };
-    const third = { ...first, id: "item-3", position: 2 };
-    const ready = {
-      ...first, glueEnabled: true, glueBeats: 8, glue: readyJunction(first.id, second.id),
-    };
-    const patch = Promise.withResolvers<Response>();
-    const appended = Promise.withResolvers<Response>();
-    const calls: string[] = [];
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith("/items") && init?.method === "PATCH") {
-        calls.push("patch");
-        return patch.promise;
-      }
-      if (url.endsWith("/items") && init?.method === "POST") {
-        calls.push("append");
-        return appended.promise;
-      }
-      if (url.endsWith("/items/reorder")) {
-        calls.push("reorder");
-        return Promise.resolve(jsonResponse({ ok: true }));
-      }
-      if (url.endsWith("/api/songsets/songset-1")) {
-        calls.push("read");
-      }
-      return Promise.resolve(jsonResponse({}, false));
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    render(<SongsetEditorClient songsetId="songset-1" initialData={{
-      ...data, itemCount: 2, durationSeconds: 41, items: [first, second],
-    }} />);
-    await openArrangementSheet();
-    fireEvent.click(screen.getByTestId("arrangement-glue-toggle"));
-    await waitFor(() => expect(calls).toEqual(["patch"]));
-    fireEvent.click(screen.getByTestId("browse-add"));
-
-    patch.resolve(jsonResponse(ready));
-    await waitFor(() => expect(calls).toEqual(["patch", "append"]));
-    fireEvent.click(screen.getByTestId("shell-reverse"));
-    appended.resolve(jsonResponse(third));
-
-    // An order captured before the append must not overwrite the new row or
-    // the just-saved selection. The server refresh is intentionally failed
-    // here so it cannot mask an obsolete ref on the optimistic path.
-    await waitFor(() => expect(screen.getByTestId("shell-pending")).toHaveTextContent("false"));
-    expect(calls).toEqual(["patch", "append", "read"]);
-    expect(screen.getByTestId("shell-glue")).toHaveTextContent("item-1:ready:take-1");
-    expect(screen.getByTestId("shell-item-count")).toHaveTextContent("3");
   });
 
   it("adopts the authoritative Songset when the duplicated source vanished", async () => {

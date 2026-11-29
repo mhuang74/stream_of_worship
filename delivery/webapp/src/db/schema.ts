@@ -11,6 +11,7 @@ import {
   uuid,
   index,
   unique,
+  uniqueIndex,
   primaryKey,
   vector,
   customType,
@@ -335,6 +336,10 @@ export const glueTakes = pgTable(
     metricsJson: text("metrics_json").notNull().default("{}"),
     reasonsJson: text("reasons_json").notNull().default("[]"),
     errorCode: text("error_code"),
+    /** Tombstone marker: ready take audio was permanently deleted. */
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+    /** Staged WAV byte length persisted when the take becomes ready. */
+    audioBytes: bigint("audio_bytes", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -364,10 +369,13 @@ export const glueJobs = pgTable(
     toItemId: text("to_item_id")
       .references(() => songsetItems.id, { onDelete: "cascade" }),
     target: text("target").$type<GlueTarget>().notNull().default("junction"),
-    boundaryItemId: text("boundary_item_id"),
+    boundaryItemId: text("boundary_item_id").references(() => songsetItems.id, {
+      onDelete: "set null",
+    }),
     boundaryRevision: text("boundary_revision"),
     clientRequestId: uuid("client_request_id").notNull(),
-    takeMode: text("take_mode").notNull(),
+    mode: text("mode").notNull().default("standard"),
+    versionNumber: integer("version_number"),
     descriptorKey: text("descriptor_key").notNull(),
     descriptorJson: text("descriptor_json").notNull(),
     expectedFromUpdatedAt: timestamp("expected_from_updated_at", {
@@ -381,7 +389,7 @@ export const glueJobs = pgTable(
     dispatchState: text("dispatch_state").notNull(),
     dispatchAttempt: integer("dispatch_attempt").notNull().default(0),
     attemptId: uuid("attempt_id").notNull(),
-    pendingTakeId: uuid("pending_take_id").notNull().unique(),
+    pendingTakeId: uuid("pending_take_id").unique(),
     takeOrdinal: integer("take_ordinal").notNull(),
     seed: bigint("seed", { mode: "number" }).notNull(),
     paidReservationId: uuid("paid_reservation_id"),
@@ -403,6 +411,8 @@ export const glueJobs = pgTable(
     errorCode: text("error_code"),
     errorDetail: text("error_detail"),
     heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }),
+    nextPollAt: timestamp("next_poll_at", { withTimezone: true }),
+    dismissedAt: timestamp("dismissed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -411,11 +421,24 @@ export const glueJobs = pgTable(
   (t) => [
     check("glue_jobs_target_items_check", sql`
       (${t.target} = 'junction' AND ${t.fromItemId} IS NOT NULL AND ${t.toItemId} IS NOT NULL AND ${t.boundaryItemId} IS NULL)
-      OR (${t.target} IN ('intro', 'outro') AND ${t.boundaryItemId} IS NOT NULL AND ${t.fromItemId} IS NULL AND ${t.toItemId} IS NULL)
+      OR (${t.target} IN ('intro', 'outro') AND ${t.fromItemId} IS NULL AND ${t.toItemId} IS NULL)
     `),
+    check("glue_jobs_mode_check", sql`${t.mode} IN ('fast', 'standard')`),
+    check("glue_jobs_version_number_check", sql`${t.versionNumber} IS NULL OR ${t.versionNumber} >= 1`),
+    check("glue_jobs_dismissed_check", sql`${t.dismissedAt} IS NULL OR ${t.active} = false`),
     unique().on(t.userId, t.clientRequestId),
+    uniqueIndex("uq_glue_jobs_version").on(
+      t.songsetId,
+      t.target,
+      sql`coalesce(${t.fromItemId}, '')`,
+      t.versionNumber
+    ),
+    uniqueIndex("uq_glue_jobs_active_per_user").on(t.userId).where(sql`${t.active}`),
     index("idx_glue_jobs_user_active_created").on(t.userId, t.active, t.createdAt.desc()),
     index("idx_glue_jobs_phase_heartbeat").on(t.phase, t.heartbeatAt),
+    index("idx_glue_jobs_poll_due")
+      .on(t.nextPollAt)
+      .where(sql`${t.active}`),
     index("idx_glue_jobs_songset_from_created").on(
       t.songsetId,
       t.fromItemId,
@@ -435,12 +458,23 @@ export const gluePaidAttempts = pgTable(
     glueJobId: uuid("glue_job_id")
       .unique()
       .references(() => glueJobs.id, { onDelete: "set null" }),
+    mode: text("mode").notNull().default("standard"),
     state: text("state").notNull(),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
     releasedAt: timestamp("released_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index("idx_glue_paid_attempts_user_created").on(t.userId, t.createdAt.desc())]
+  (t) => [
+    check("glue_paid_attempts_mode_check", sql`${t.mode} IN ('fast', 'standard')`),
+    index("idx_glue_paid_attempts_user_created").on(t.userId, t.createdAt.desc()),
+    index("idx_glue_paid_attempts_user_mode_window").on(
+      t.userId,
+      t.mode,
+      t.state,
+      t.createdAt.desc(),
+      t.consumedAt.desc()
+    ),
+  ]
 );
 
 export const glueExcerpts = pgTable(
@@ -464,6 +498,30 @@ export const glueExcerpts = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.logicalKey] })]
+);
+
+
+export const glueNotifications = pgTable(
+  "glue_notifications",
+  {
+    id: uuid("id").primaryKey(),
+    jobId: uuid("job_id")
+      .notNull()
+      .unique()
+      .references(() => glueJobs.id, { onDelete: "cascade" }),
+    userId: bigint("user_id", { mode: "number" })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    songsetId: text("songset_id")
+      .notNull()
+      .references(() => songsets.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    check("glue_notifications_kind_check", sql`${t.kind} IN ('ready', 'failed')`),
+    index("idx_glue_notifications_user_created").on(t.userId, t.createdAt.desc()),
+  ]
 );
 
 

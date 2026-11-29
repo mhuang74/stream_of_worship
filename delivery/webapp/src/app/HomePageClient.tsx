@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { useFavoriteToggle } from "@/hooks/useFavoriteToggle";
 import { useConnectivity } from "@/hooks/useConnectivity";
 import { useOfflineRedirect } from "@/hooks/useOfflineRedirect";
+import { useActiveGlueRefresh } from "@/hooks/useActiveGlueRefresh";
 import { getOfflineRecord } from "@/lib/offline/offline-index";
 import { useSongPlayback } from "@/hooks/useSongPlayback";
 import type { DashboardStats } from "@/lib/db/dashboard";
@@ -31,6 +32,7 @@ interface HomePageClientProps {
   userName: string;
   stats: DashboardStats;
   recentSongsets: DashboardSongset[];
+  enableGlueVersions?: boolean;
   recentFavoriteSongs: SongCardData[];
   communityFavorites: Array<SongCardData & { favoriteCount: number }>;
 }
@@ -40,10 +42,16 @@ export function HomePageClient({
   userName,
   stats,
   recentSongsets,
+  enableGlueVersions = false,
   recentFavoriteSongs,
   communityFavorites,
 }: HomePageClientProps) {
   const router = useRouter();
+  const refreshRecentSongsets = useCallback(() => router.refresh(), [router]);
+  useActiveGlueRefresh(
+    enableGlueVersions && recentSongsets.some((songset) => (songset.glueCounts?.active ?? 0) > 0),
+    refreshRecentSongsets
+  );
   const connectivity = useConnectivity();
   useOfflineRedirect();
   const [songs, setSongs] = useState<SongCardData[]>(recentFavoriteSongs);
@@ -182,7 +190,7 @@ export function HomePageClient({
             {recentSongsets.map((songset) => (
               <DashboardSongsetCard
                 key={songset.id}
-                songset={songset}
+                songset={enableGlueVersions ? songset : { ...songset, glueCounts: undefined }}
                 onPlay={handleSongsetPlay}
                 onShare={handleSongsetShare}
               />

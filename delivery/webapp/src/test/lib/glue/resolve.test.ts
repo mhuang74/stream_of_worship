@@ -306,12 +306,12 @@ describe("resolveGlueJunctions", () => {
     expect(junction.unavailableReason).toBe("active-job");
   });
 
-  it("keeps the effective selected take while a Try-another job runs", () => {
+  it("keeps a selected take renderable while another version generates", () => {
     const [junction] = resolve(
       [item({ glueActiveTakeId: "take-1" }), successor()],
       { takes: [take()], jobs: [job()] }
     );
-    expect(junction.state).toBe("composing");
+    expect(junction.state).toBe("ready");
     expect(junction.selectedTake?.id).toBe("take-1");
   });
 

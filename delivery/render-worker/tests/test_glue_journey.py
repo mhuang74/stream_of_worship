@@ -348,7 +348,7 @@ def _take_row(fixture: dict, glue_sha: str, glue_bytes: int) -> dict:
     }
 
 
-def _snapshot_entry(fixture: dict, glue_sha: str) -> dict:
+def _snapshot_entry(fixture: dict, glue_sha: str, glue_bytes: int) -> dict:
     glue = fixture["glue"][0]
     return {
         "from_item_id": glue["fromItemId"],
@@ -358,6 +358,7 @@ def _snapshot_entry(fixture: dict, glue_sha: str) -> dict:
         "r2_key": glue["r2Key"],
         "seconds": glue["stagedSeconds"],
         "sha256": glue_sha,
+        "audio_bytes": glue_bytes,
         "from_updated_at": UPDATED_AT.isoformat(),
         "to_updated_at": UPDATED_AT.isoformat(),
     }
@@ -401,7 +402,7 @@ def _build_context(tmp_path: Path, *, take_overrides=None, entry_overrides=None)
     take_row = _take_row(fixture, glue_sha, len(glue_blob))
     if take_overrides:
         take_row.update(take_overrides)
-    entry = _snapshot_entry(fixture, glue_sha)
+    entry = _snapshot_entry(fixture, glue_sha, len(glue_blob))
     if entry_overrides:
         entry.update(entry_overrides)
 
@@ -411,9 +412,10 @@ def _build_context(tmp_path: Path, *, take_overrides=None, entry_overrides=None)
         take=take_row,
         transitions=[entry],
     )
+    # The worker may only resolve the immutable snapshot key.
     fetcher = _JourneyFetcher(
         audio=audio,
-        glue={take_row["r2_key"]: glue_blob},
+        glue={entry["r2_key"]: glue_blob},
         lrc=lrc,
     )
     fetcher.use_cache_dir(cache)
@@ -518,6 +520,7 @@ class TestGlueRenderJourney:
             call = context.fetcher.download_glue_calls[0]
             assert call["r2_key"] == glue["r2Key"]
             assert call["expected_sha256"] == clip.checksum
+            assert call["expected_bytes"] == Path(clip.path).stat().st_size
 
             # --- duration ----------------------------------------------
             total = calculate_total_duration(context.items, context.fetcher, clips)
@@ -652,21 +655,24 @@ class TestGlueRenderJourney:
         before.close()
         at.close()
 
-    def test_ready_take_with_a_different_r2_key_fails_before_mixing(self, tmp_path):
+    def test_render_uses_the_snapshot_when_the_live_take_was_purged(self, tmp_path):
+        # A frozen Render does not depend on the library take row or its staged
+        # object: this live take points at a different key than the snapshot.
         context = _build_context(
             tmp_path,
             take_overrides={"r2_key": "glues/42/different/take.wav"},
         )
 
-        with pytest.raises(GlueSnapshotError) as excinfo:
-            load_render_glue_clips(
-                context.connection, context.job, context.items, context.fetcher
-            )
+        clips = load_render_glue_clips(
+            context.connection, context.job, context.items, context.fetcher
+        )
 
-        assert excinfo.value.code == GLUE_NOT_READY
-        assert "staged object key mismatch" in excinfo.value.detail
-        assert context.fetcher.download_glue_calls == []
-        assert not (tmp_path / "songset.mp3").exists()
+        glue = context.fixture["glue"][0]
+        assert list(clips) == [glue["toItemId"]]
+        assert clips[glue["toItemId"]].take_id == glue["takeId"]
+        assert [call["r2_key"] for call in context.fetcher.download_glue_calls] == [
+            glue["r2Key"]
+        ]
 
     def test_moved_to_updated_at_fails_as_stale_snapshot(self, tmp_path):
         moved = (UPDATED_AT + timedelta(seconds=1)).isoformat()

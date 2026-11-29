@@ -24,12 +24,10 @@ from sow_render_worker.audio_engine import (
 )
 from sow_render_worker.chapters import TransitionWindow, chapter_titles, generate_chapters_manifest
 from sow_render_worker.db import (
-    GlueTake,
     RenderJob,
     RenderProgress,
     complete_render_job,
     fail_render_job,
-    get_glue_take_by_id,
     get_render_glue_transitions,
     get_render_job,
     reclaim_likely_dead_job,
@@ -308,17 +306,18 @@ def arranged_opening_timing(
 GLUE_NOT_READY = "GLUE_NOT_READY"
 GLUE_STALE_SNAPSHOT = "GLUE_STALE_SNAPSHOT"
 
-# Snapshot vs immutable take/item metadata. Durations are serialized with six
-# decimals and timestamps with microsecond precision, so anything beyond a
-# microsecond is a real mismatch.
+# Item timestamps are serialized with microsecond precision, so anything beyond
+# a microsecond is a real mismatch.
 GLUE_SNAPSHOT_SECONDS_EPSILON = 1e-6
 
-_GLUE_SNAPSHOT_REQUIRED_FIELDS = (
+# The snapshot is self-contained: it names the render-owned copy plus the
+# metadata the worker verifies after download. Live take lookups are gone.
+_GLUE_SNAPSHOT_REQUIRED_STRING_FIELDS = (
     "from_item_id",
     "to_item_id",
     "take_id",
-    "descriptor_key",
     "r2_key",
+    "sha256",
 )
 
 
@@ -370,14 +369,6 @@ def _glue_failure(
         f"AI transition {from_item_id or '?'} -> {to_item_id or '?'}: {detail}",
         code=code,
     )
-
-
-def _glue_metrics(take: GlueTake) -> dict[str, Any]:
-    try:
-        metrics = json.loads(take.metrics_json or "{}")
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return metrics if isinstance(metrics, dict) else {}
 
 
 def _parse_snapshot_timestamp(value: Any) -> datetime | None:
@@ -456,13 +447,13 @@ def load_render_glue_clips(
     items: list[SongsetItem],
     asset_fetcher: AssetFetcher,
 ) -> dict[str, GlueClip]:
-    """Load the immutable render snapshot into Glue clips keyed by incoming item.
+    """Load the self-contained render snapshot into Glue clips.
 
-    Every snapshot entry is revalidated against its immutable ``glue_takes`` row
-    and the Songset item order. Snapshot order is preserved. Any mismatch,
-    missing object, checksum failure, or download failure raises
-    :class:`GlueSnapshotError`; the worker never substitutes an earlier take or
-    an ordinary gap.
+    Each entry names a render-owned ``r2_key`` plus the frozen ``seconds``,
+    ``sha256`` and ``audio_bytes``. The worker validates the current Songset
+    item order/timestamps and the snapshot metadata, then downloads and fully
+    verifies the copy. It never reads a live ``glue_takes`` row and never
+    substitutes an earlier take or an ordinary gap.
     """
     try:
         transitions = get_render_glue_transitions(conn, job.id)
@@ -482,12 +473,21 @@ def load_render_glue_clips(
         take_id = entry.get("take_id")
         seconds = entry.get("seconds")
 
+        audio_bytes = entry.get("audio_bytes", entry.get("bytes"))
         malformed = target not in ("junction", "intro", "outro") or any(
             not isinstance(entry.get(field), str) or not entry[field]
-            for field in _GLUE_SNAPSHOT_REQUIRED_FIELDS
+            for field in _GLUE_SNAPSHOT_REQUIRED_STRING_FIELDS
         ) or (
             not isinstance(seconds, (int, float))
             or isinstance(seconds, bool)
+            or seconds <= 0
+        ) or (
+            audio_bytes is not None
+            and (
+                not isinstance(audio_bytes, int)
+                or isinstance(audio_bytes, bool)
+                or audio_bytes <= 0
+            )
         )
         if malformed:
             raise _glue_failure(
@@ -540,131 +540,12 @@ def load_render_glue_clips(
             take_id=take_id,
         )
 
-        take = get_glue_take_by_id(conn, take_id, job.user_id)
-        if take is None:
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="take is missing for this render owner",
-            )
-        if take.user_id != job.user_id:
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="take belongs to another user",
-            )
-        if take.status != "ready":
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail=f"take is not ready (status={take.status!r})",
-            )
-        if take.descriptor_key != entry["descriptor_key"]:
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="descriptor key mismatch",
-            )
-        if take.r2_key != entry["r2_key"]:
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="staged object key mismatch",
-            )
-        if take.seconds is None or (
-            abs(float(seconds) - float(take.seconds)) > GLUE_SNAPSHOT_SECONDS_EPSILON
-        ):
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="staged duration mismatch",
-            )
-
-        metrics = _glue_metrics(take)
-        snapshot_sha256 = entry.get("sha256")
-        if snapshot_sha256 is None:
-            snapshot_sha256 = entry.get("audio_sha256")
-        if snapshot_sha256 is not None and not isinstance(snapshot_sha256, str):
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="snapshot checksum is malformed",
-            )
-        row_sha256 = metrics.get("audioSha256")
-        if (
-            isinstance(snapshot_sha256, str)
-            and isinstance(row_sha256, str)
-            and snapshot_sha256.lower() != row_sha256.lower()
-        ):
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="staged checksum mismatch",
-            )
-        expected_sha256 = (
-            snapshot_sha256
-            if isinstance(snapshot_sha256, str)
-            else (row_sha256 if isinstance(row_sha256, str) else None)
-        )
-
-        expected_bytes = entry.get("audio_bytes")
-        if expected_bytes is None:
-            expected_bytes = entry.get("bytes")
-        if expected_bytes is not None and (
-            not isinstance(expected_bytes, int)
-            or isinstance(expected_bytes, bool)
-            or expected_bytes <= 0
-        ):
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="snapshot byte length is malformed",
-            )
-        row_bytes = metrics.get("audioBytes")
-        if (
-            isinstance(expected_bytes, int)
-            and isinstance(row_bytes, int)
-            and expected_bytes != row_bytes
-        ):
-            raise _glue_failure(
-                job.id,
-                code=GLUE_NOT_READY,
-                from_item_id=from_item_id,
-                to_item_id=to_item_id,
-                take_id=take_id,
-                detail="staged byte length mismatch",
-            )
+        expected_sha256 = entry["sha256"].lower()
+        expected_bytes = audio_bytes
 
         try:
             path = asset_fetcher.download_glue(
-                take.r2_key,
+                entry["r2_key"],
                 expected_bytes=expected_bytes,
                 expected_sha256=expected_sha256,
                 cache_key=f"glue-{take_id}",
@@ -684,8 +565,8 @@ def load_render_glue_clips(
         clip = GlueClip(
             path=path,
             take_id=take_id,
-            seconds=float(take.seconds),
-            checksum=expected_sha256 or "",
+            seconds=float(seconds),
+            checksum=expected_sha256,
         )
         clips[clip_key] = clip
         _log_glue_render_event(
@@ -745,6 +626,18 @@ def execute_render_pipeline(
     def elapsed_seconds() -> float:
         return time.monotonic() - pipeline_start
 
+    def cleanup_glue_artifacts() -> None:
+        """Best-effort removal of this Render's frozen Glue copies.
+
+        Never deletes successful outputs and never masks the pipeline result.
+        """
+        try:
+            uploader.delete_render_glue_artifacts(job_id)
+        except Exception as cleanup_error:
+            logger.warning(
+                "[%s] Glue snapshot cleanup failed: %s", job_id, cleanup_error
+            )
+
     try:
         started = start_render_job(conn, job_id, user_id)
         if not started:
@@ -761,6 +654,15 @@ def execute_render_pipeline(
                     "Render job %s was already claimed by another invocation, skipping",
                     job_id,
                 )
+                # A cancelled/terminal delivery owns no live render; a duplicate
+                # delivery of a still-running job must keep its copies.
+                current = get_render_job(conn, job_id, user_id)
+                if current is None or current.status in (
+                    "cancelled",
+                    "failed",
+                    "completed",
+                ):
+                    cleanup_glue_artifacts()
                 return
 
         check_lambda_timeout()
@@ -1103,15 +1005,18 @@ def execute_render_pipeline(
             fail_render_job(conn, job_id, user_id, str(mem_exc))
         except Exception as fail_exc:
             logger.error("[%s] Failed to mark job as failed: %s", job_id, fail_exc)
+        cleanup_glue_artifacts()
         raise
 
     except PipelineCancelledError:
         logger.info("[%s] Render job was cancelled, skipping failure marking", job_id)
+        cleanup_glue_artifacts()
         return
 
     except Exception as exc:
         current_job = get_render_job(conn, job_id, user_id)
         if current_job and current_job.status == "cancelled":
+            cleanup_glue_artifacts()
             return
 
         error_message = str(exc) if exc else "Unknown render error"
@@ -1120,6 +1025,7 @@ def execute_render_pipeline(
             fail_render_job(conn, job_id, user_id, error_message)
         except Exception as fail_exc:
             logger.error("[%s] Failed to mark job as failed: %s", job_id, fail_exc)
+        cleanup_glue_artifacts()
 
         raise
 

@@ -2,13 +2,14 @@ import "server-only";
 
 import { randomBytes, randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, gte, gt, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 
 import { db } from "@/db";
 import { mutationDb } from "@/db/mutation-db";
 import { preciseTimestamp } from "@/lib/db/timestamps";
 import {
   glueJobs,
+  glueNotifications,
   gluePaidAttempts,
   glueTakes,
   recordings,
@@ -17,40 +18,43 @@ import {
   users,
 } from "@/db/schema";
 import { parseRecordingBeats, parseRecordingSections } from "@/lib/arrangements";
-import { isElevenLabsConfigured } from "@/lib/glue/elevenlabs-config";
-import {
-  GlueJobRequestError,
-  sanitizeGlueError,
-} from "@/lib/glue/errors";
+import { glueJobObjectKeys } from "@/lib/glue/storage-keys";
+import { GlueJobRequestError, sanitizeGlueError } from "@/lib/glue/errors";
 import { logGlueError, logGlueEvent } from "@/lib/glue/log";
 import { attributeGlueProvider } from "@/lib/glue/observability";
 import { dispatchGlueMessage } from "@/lib/glue/dispatch";
 import {
-  buildGlueQuota,
+  GLUE_STANDARD_IN_FLIGHT_LIMIT,
+  glueModeLimit,
   isGlueQuotaExempt,
   readGlueQuota,
+  type GlueMode,
+  type GlueModeQuota,
   type GlueQuota,
 } from "@/lib/glue/quota";
+import { isGlueModeConfigured } from "@/lib/glue/modes";
+import { createR2ClientFromEnv } from "@/lib/r2/client";
 import {
+  computeGlueQuote,
   deriveGlueTarget,
   getGlueTargetItems,
+  loadExcerptKeySets,
   loadGlueItemRows,
   type GlueJunctionReady,
   type GlueResolverItem,
 } from "@/lib/glue/quote";
-import type { GlueTarget, SongsetBoundary } from "./boundary-types";
+import type { GlueBeats } from "@/lib/glue/descriptor";
+import type { GlueTarget } from "./boundary-types";
 import { updateSongsetBoundary } from "./boundaries";
 import { loadResolvedGlueJunctions } from "@/lib/glue/resolve";
 import { selectGlueTake } from "@/lib/db/songsets";
 
-// Durable Glue job spine (spec: specs/inpaint-transition-elevenlabs-v2.md §2.3,
-// §2.4, §2.5, §3.1–§3.3). The browser talks only to this module's callers; all
-// quota, identity, and state transitions are decided server-side.
-//
-// The transactional seam is `GlueJobRepository`: every multi-row invariant
-// (quota claim, one-active insert, release/cancel, recovery) is one serializable
-// transaction there. Orchestration above it is pure decision-making, which is
-// what the tests drive with an in-memory repository.
+// Durable Glue job spine (spec: specs/async_ai_transition_with_slots_v2.md §3,
+// §5). The job row is the request/version wrapper; up to three active or
+// retained-ready versions may exist per stable target. Quota is reserved at
+// creation and consumed only when a take becomes ready.
+
+export const GLUE_TARGET_VERSION_LIMIT = 3 as const;
 
 export const GLUE_ACTIVE_PHASES = [
   "queued",
@@ -68,27 +72,42 @@ export const GLUE_TERMINAL_PHASES = [
   "dispatch-failed",
 ] as const;
 
-export type GlueJobPhase = (typeof GLUE_ACTIVE_PHASES)[number] | (typeof GLUE_TERMINAL_PHASES)[number];
-export type GlueTakeMode = "initial" | "new-take";
+export type GlueJobPhase =
+  | (typeof GLUE_ACTIVE_PHASES)[number]
+  | (typeof GLUE_TERMINAL_PHASES)[number];
 export type GlueRetryKind = "free" | "paid" | "none";
-
-const ACTIVE_PHASE_LIST = [...GLUE_ACTIVE_PHASES] as string[];
 
 export function isGlueJobTerminalPhase(phase: string): boolean {
   return (GLUE_TERMINAL_PHASES as readonly string[]).includes(phase);
 }
 
+/** Parse the immutable beats recorded in a job's descriptor. */
+export function glueJobBeats(descriptorJson: string): GlueBeats {
+  try {
+    const descriptor: unknown = JSON.parse(descriptorJson);
+    if (typeof descriptor === "object" && descriptor !== null && "beats" in descriptor) {
+      const beats = (descriptor as { beats?: unknown }).beats;
+      if (beats === 2 || beats === 4 || beats === 8 || beats === 16) return beats;
+    }
+  } catch {
+    // fall through
+  }
+  return 4;
+}
+
 /** The wire shape shared by `client.ts`, every route, and the editor. */
 export interface GlueJobStatus {
-  target?: SongsetBoundary;
+  target?: GlueTarget;
   id: string;
   songsetId: string;
   fromItemId: string;
   toItemId: string;
+  mode: GlueMode;
+  beats: GlueBeats;
+  versionNumber: number | null;
   descriptorKey: string;
   phase: string;
   active: boolean;
-  takeMode: GlueTakeMode;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -100,18 +119,16 @@ export interface GlueJobStatus {
   errorCode: string | null;
   errorDetail: string | null;
   retryKind: GlueRetryKind | null;
-  quota: GlueQuota;
+  quota: GlueModeQuota;
 }
 
 export interface ActiveGlueJobsPayload {
   active: GlueJobStatus[];
   latestByFromItemId: Record<string, GlueJobStatus>;
-  latestByBoundary?: Partial<Record<SongsetBoundary, GlueJobStatus>>;
 }
 
-type GlueJobBoundaryColumns = "target" | "boundaryItemId" | "boundaryRevision";
-export type GlueJobRecord = Omit<typeof glueJobs.$inferSelect, GlueJobBoundaryColumns> &
-  Partial<Pick<typeof glueJobs.$inferSelect, GlueJobBoundaryColumns>>;
+export type GlueJobRecord = typeof glueJobs.$inferSelect;
+export type GlueTakeRecord = typeof glueTakes.$inferSelect;
 
 function iso(value: Date | string | null): string | null {
   if (value === null) return null;
@@ -132,16 +149,19 @@ export function toGlueJobStatus(
   quota: GlueQuota,
   now: Date = new Date()
 ): GlueJobStatus {
+  const mode: GlueMode = row.mode === "fast" ? "fast" : "standard";
   return {
     id: row.id,
     songsetId: row.songsetId,
     ...(row.target && row.target !== "junction" ? { target: row.target } : {}),
     fromItemId: row.fromItemId ?? row.boundaryItemId ?? "",
     toItemId: row.toItemId ?? row.boundaryItemId ?? "",
+    mode,
+    beats: glueJobBeats(row.descriptorJson),
+    versionNumber: row.versionNumber,
     descriptorKey: row.descriptorKey,
     phase: row.phase,
     active: row.active,
-    takeMode: row.takeMode === "new-take" ? "new-take" : "initial",
     createdAt: iso(row.createdAt) as string,
     startedAt: iso(row.startedAt),
     finishedAt: iso(row.finishedAt),
@@ -156,40 +176,20 @@ export function toGlueJobStatus(
       row.retryKind === "free" || row.retryKind === "paid" || row.retryKind === "none"
         ? row.retryKind
         : null,
-    quota: {
-      limit: quota.limit,
-      used: quota.used,
-      remaining: quota.remaining,
-      resetAt: quota.resetAt,
-    },
+    quota: quota[mode],
   };
 }
 
-// One line per terminal job per instance. `statusOf` runs on every status
-// fetch and every SSE tick, so without this a one-second stream would log the
-// same completion sixty times. The set is bounded: an eviction only risks one
-// replayed line, never a missed one.
+// One line per terminal job per instance.
 const LOGGED_TERMINAL_JOBS = new Set<string>();
 const LOGGED_TERMINAL_LIMIT = 512;
 
-/** Discovery only reports jobs finished this recently, so a cold instance
- * cannot replay an old Songset's history on mount. */
-const DISCOVERY_LOG_WINDOW_MS = 10 * 60 * 1000;
-
-/**
- * `glue.job.completed` for the operator runbook (spec §4.2): names the provider
- * that produced the take, or `null` when the job never reached one. The
- * provider context itself is never logged.
- */
 function logTerminalGlueJob(row: GlueJobRecord, now: Date): void {
   if (!isGlueJobTerminalPhase(row.phase)) return;
   if (LOGGED_TERMINAL_JOBS.has(row.id)) return;
-  if (LOGGED_TERMINAL_JOBS.size >= LOGGED_TERMINAL_LIMIT) {
-    LOGGED_TERMINAL_JOBS.clear();
-  }
+  if (LOGGED_TERMINAL_JOBS.size >= LOGGED_TERMINAL_LIMIT) LOGGED_TERMINAL_JOBS.clear();
   LOGGED_TERMINAL_JOBS.add(row.id);
   const attribution = attributeGlueProvider(row.providerContextJson);
-  const finishedAt = row.finishedAt;
   logGlueEvent("glue.job.completed", {
     glueJobId: row.id,
     userId: row.userId,
@@ -199,14 +199,11 @@ function logTerminalGlueJob(row: GlueJobRecord, now: Date): void {
     attemptId: row.attemptId,
     phase: row.phase,
     takeId: row.resultingTakeId,
+    mode: row.mode,
     provider: attribution?.provider ?? null,
     model: attribution?.model ?? null,
     durationMs: row.startedAt
-      ? Math.max(
-          0,
-          (finishedAt instanceof Date ? finishedAt : now).getTime() -
-            row.startedAt.getTime()
-        )
+      ? Math.max(0, (now.getTime() - row.startedAt.getTime()))
       : undefined,
     errorCode: row.errorCode,
     retryKind: row.retryKind,
@@ -220,23 +217,15 @@ export function buildActiveGlueJobsPayload(
   now: Date = new Date()
 ): ActiveGlueJobsPayload {
   const latestByFromItemId: Record<string, GlueJobStatus> = {};
-  const latestByBoundary: Partial<Record<SongsetBoundary, GlueJobStatus>> = {};
   for (const row of rows) {
-    if (row.target && row.target !== "junction") {
-      latestByBoundary[row.target] ??= toGlueJobStatus(row, quota, now);
-    } else if (row.fromItemId) {
-      latestByFromItemId[row.fromItemId] ??= toGlueJobStatus(row, quota, now);
-    }
+    if (row.target && row.target !== "junction") continue;
+    if (row.fromItemId) latestByFromItemId[row.fromItemId] ??= toGlueJobStatus(row, quota, now);
   }
   const active = rows
     .filter((row) => row.active)
     .map((row) => toGlueJobStatus(row, quota, now));
-  for (const row of rows) {
-    if (row.finishedAt !== null && now.getTime() - row.finishedAt.getTime() <= DISCOVERY_LOG_WINDOW_MS) {
-      logTerminalGlueJob(row, now);
-    }
-  }
-  return { active, latestByFromItemId, ...(Object.keys(latestByBoundary).length ? { latestByBoundary } : {}) };
+  for (const row of rows) logTerminalGlueJob(row, now);
+  return { active, latestByFromItemId };
 }
 
 // ---------------------------------------------------------------------------
@@ -246,9 +235,11 @@ export function buildActiveGlueJobsPayload(
 export type CreateJobAtomicResult =
   | { kind: "created"; job: GlueJobRecord }
   | { kind: "duplicate"; job: GlueJobRecord }
-  | { kind: "active-job"; jobId: string; fromItemId: string }
-  | { kind: "quota"; resetAt: string | null }
-  | { kind: "inputs-changed" };
+  | { kind: "slots-full"; count: number; jobId: string }
+  | { kind: "in-flight-limit"; used: number; limit: number }
+  | { kind: "quota"; mode: GlueMode; used: number; limit: number; resetAt: string | null }
+  | { kind: "inputs-changed" }
+  | { kind: "retry-not-eligible" };
 
 export interface CreateJobAtomicInput {
   target?: GlueTarget;
@@ -257,18 +248,22 @@ export interface CreateJobAtomicInput {
   fromItemId: string;
   toItemId: string;
   clientRequestId: string;
-  takeMode: GlueTakeMode;
+  mode: GlueMode;
+  beats: GlueBeats;
+  /** Optional equality guard supplied by the editor after a quote. */
+  expectedDescriptorKey?: string;
   descriptorKey: string;
   descriptorJson: string;
   expectedFromUpdatedAt: Date;
   expectedToUpdatedAt: Date;
-  /** Fresh identity allocated by the orchestrator. */
   jobId: string;
   attemptId: string;
   pendingTakeId: string;
   reservationId: string;
   seed: number;
   now: Date;
+  /** Retry: dismiss this terminal unsuccessful history row atomically. */
+  dismissJobId?: string;
 }
 
 export type CancelJobResult =
@@ -297,29 +292,73 @@ export type ResumeResult =
   | { kind: "not-resumable"; phase: string }
   | { kind: "requires-paid-retry" };
 
+export type DismissResult =
+  | { kind: "dismissed"; jobId: string }
+  | { kind: "purged"; jobId: string }
+  | { kind: "not-found" }
+  | { kind: "active"; phase: string }
+  | { kind: "not-dismissable"; phase: string };
+
+export type DeleteVersionResult =
+  | { kind: "purged"; jobId: string }
+  | { kind: "not-found" }
+  | { kind: "active"; phase: string }
+  | { kind: "in-use"; reason: string }
+  | { kind: "not-ready"; phase: string };
+
+export type ObjectDeleter = (keys: readonly string[]) => Promise<void>;
+
 export interface GlueJobRepository {
   findJobByClientRequestId(userId: number, clientRequestId: string): Promise<GlueJobRecord | null>;
   findJob(jobId: string, userId: number): Promise<GlueJobRecord | null>;
   listJobsForSongset(songsetId: string, userId: number): Promise<GlueJobRecord[]>;
-  selectNewestReadyTakeId(userId: number, descriptorKey: string): Promise<string | null>;
   createJobAtomically(input: CreateJobAtomicInput): Promise<CreateJobAtomicResult>;
-  markDispatchFailed(jobId: string, userId: number, detail: string | undefined): Promise<GlueJobRecord | null>;
+  markDispatchFailed(
+    jobId: string,
+    userId: number,
+    detail: string | undefined
+  ): Promise<GlueJobRecord | null>;
   cancelJob(jobId: string, userId: number): Promise<CancelJobResult>;
-  prepareRedispatch(jobId: string, userId: number, attemptId: string, now: Date): Promise<RedispatchResult>;
-  prepareRetryProcessing(jobId: string, userId: number, attemptId: string, now: Date): Promise<RetryProcessingResult>;
+  prepareRedispatch(
+    jobId: string,
+    userId: number,
+    attemptId: string,
+    now: Date
+  ): Promise<RedispatchResult>;
+  prepareRetryProcessing(
+    jobId: string,
+    userId: number,
+    attemptId: string,
+    now: Date
+  ): Promise<RetryProcessingResult>;
   prepareResume(
     jobId: string,
     userId: number,
     attemptId: string,
     now: Date
   ): Promise<ResumeResult>;
-  markRetryDispatchFailed(jobId: string, userId: number, detail: string | undefined, now: Date): Promise<void>;
+  markRetryDispatchFailed(
+    jobId: string,
+    userId: number,
+    detail: string | undefined,
+    now: Date
+  ): Promise<void>;
+  dismissJob(
+    jobId: string,
+    userId: number,
+    deleteObjects: ObjectDeleter,
+    now: Date
+  ): Promise<DismissResult>;
+  deleteReadyVersion(
+    jobId: string,
+    userId: number,
+    deleteObjects: ObjectDeleter,
+    now: Date
+  ): Promise<DeleteVersionResult>;
 }
 
-/** Constraint names the create insert may race with (contract §2.3 step 7). */
-export function classifyCreateConstraintError(
-  error: unknown
-): "duplicate-request" | "active-job" | null {
+/** Constraint names the create insert may race with. */
+export function classifyCreateConstraintError(error: unknown): "duplicate-request" | null {
   const fields: string[] = [];
   if (error instanceof Error) fields.push(error.message);
   if (typeof error === "object" && error !== null) {
@@ -332,10 +371,10 @@ export function classifyCreateConstraintError(
     if (cause instanceof Error) fields.push(cause.message);
   }
   const text = fields.join(" ");
-  if (text.includes("uq_glue_jobs_active_per_user")) return "active-job";
   if (
     text.includes("glue_jobs_user_id_client_request_id_unique") ||
-    text.includes("glue_jobs_user_id_client_request_id_key")
+    text.includes("glue_jobs_user_id_client_request_id_key") ||
+    text.includes("uq_glue_jobs_version")
   ) {
     return "duplicate-request";
   }
@@ -344,13 +383,26 @@ export function classifyCreateConstraintError(
 
 /** Pure rolling-24h quota claim used inside the create transaction. */
 export function evaluateQuotaClaim(
-  consumedAt: readonly Date[],
+  countedAt: readonly Date[],
   now: Date,
+  limit: number,
   exempt = false
-): { allowed: true } | { allowed: false; resetAt: string | null } {
-  if (exempt) return { allowed: true };
-  const quota = buildGlueQuota(consumedAt, now);
-  return quota.remaining > 0 ? { allowed: true } : { allowed: false, resetAt: quota.resetAt };
+): { allowed: true; used: number } | { allowed: false; used: number; resetAt: string | null } {
+  if (exempt) return { allowed: true, used: 0 };
+  const cutoff = now.getTime() - 24 * 60 * 60 * 1000;
+  const relevant = countedAt
+    .filter((value) => value.getTime() > cutoff && value.getTime() <= now.getTime())
+    .sort((left, right) => left.getTime() - right.getTime());
+  const used = relevant.length;
+  if (used < limit) return { allowed: true, used };
+  return {
+    allowed: false,
+    used,
+    resetAt:
+      relevant.length > 0
+        ? new Date(relevant[0].getTime() + 24 * 60 * 60 * 1000).toISOString()
+        : null,
+  };
 }
 
 /** Next per-user/descriptor take ordinal: `max(glue_takes, glue_jobs) + 1`. */
@@ -358,8 +410,7 @@ export function nextTakeOrdinal(
   maxTakeOrdinal: number | null,
   maxJobOrdinal: number | null
 ): number {
-  const highest = Math.max(maxTakeOrdinal ?? 0, maxJobOrdinal ?? 0);
-  return highest + 1;
+  return Math.max(maxTakeOrdinal ?? 0, maxJobOrdinal ?? 0) + 1;
 }
 
 /** A durable raw response exists (key, checksum, and byte count together). */
@@ -380,17 +431,6 @@ export type GlueResumeEligibility =
   | { kind: "not-resumable"; phase: string }
   | { kind: "requires-paid-retry" };
 
-/**
- * Resume is a free replay of the same job identity (spec §2.5). The durable
- * `retry_kind` is the authority: the worker persists `free` only for outcomes
- * where no provider request can have taken effect (pre-contact failures, a
- * refused-before-send call, exhausted definitely-unsent retries, or a compose
- * that was never sent after a persisted upload). Ambiguous outcomes persist
- * `paid`/`none` and must never be replayed without a new paid request — even
- * when a raw response exists. A durable raw response is always finished by
- * staging (`staging`); everything else re-enters generation (`queued`), where
- * the worker reuses excerpts whose provider song ids were already persisted.
- */
 export function evaluateGlueResume(job: {
   phase: string;
   retryKind: string | null;
@@ -408,7 +448,6 @@ export function evaluateGlueResume(job: {
   };
 }
 
-/** Cryptographically random nonnegative signed 32-bit seed accepted by each provider. */
 export function randomGlueSeed(): number {
   return randomBytes(4).readUInt32BE(0) & 0x7fffffff;
 }
@@ -434,9 +473,10 @@ function buildResolverItem(row: {
     position: row.position,
     userId: row.userId,
     glueEnabled: row.glueEnabled,
-    glueBeats: row.glueBeats === 2 || row.glueBeats === 4 || row.glueBeats === 8 || row.glueBeats === 16
-      ? row.glueBeats
-      : 4,
+    glueBeats:
+      row.glueBeats === 2 || row.glueBeats === 4 || row.glueBeats === 8 || row.glueBeats === 16
+        ? row.glueBeats
+        : 4,
     glueActiveTakeId: row.glueActiveTakeId,
     updatedAt: row.updatedAt.toISOString(),
     arrangementSteps: row.arrangementSteps,
@@ -454,9 +494,44 @@ function buildResolverItem(row: {
 }
 
 function releaseReservationIfReservedSql() {
-  // Same-statement release so the terminal phase and the released reservation
-  // can never disagree (DB active-phase CHECK).
   return sql`CASE WHEN ${glueJobs.paidReservationState} = 'reserved' THEN 'released' ELSE ${glueJobs.paidReservationState} END`;
+}
+
+
+function occupiedVersionWhere(
+  songsetId: string,
+  userId: number,
+  target: GlueTarget,
+  fromItemId: string
+) {
+  return and(
+    eq(glueJobs.songsetId, songsetId),
+    eq(glueJobs.userId, userId),
+    eq(glueJobs.target, target),
+    target === "junction"
+      ? eq(glueJobs.fromItemId, fromItemId)
+      : sql`${glueJobs.fromItemId} IS NULL`,
+    sql`${glueJobs.dismissedAt} IS NULL`,
+    sql`(${glueJobs.active} OR EXISTS (
+      SELECT 1 FROM ${glueTakes} t
+      WHERE t.id = ${glueJobs.resultingTakeId}
+        AND t.status = 'ready'
+        AND t.purged_at IS NULL
+    ))`
+  );
+}
+
+async function lockJobForRecovery(
+  tx: Parameters<Parameters<typeof mutationDb.transaction>[0]>[0],
+  jobId: string,
+  userId: number
+): Promise<GlueJobRecord | undefined> {
+  const [owner] = await tx.select({ id: users.id }).from(users)
+    .where(eq(users.id, userId)).for("update");
+  if (!owner) return undefined;
+  const [job] = await tx.select().from(glueJobs)
+    .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId))).for("update");
+  return job?.dismissedAt === null ? job : undefined;
 }
 
 export const glueJobRepository: GlueJobRepository = {
@@ -486,30 +561,11 @@ export const glueJobRepository: GlueJobRepository = {
       .orderBy(desc(glueJobs.createdAt));
   },
 
-  async selectNewestReadyTakeId(userId, descriptorKey) {
-    const [row] = await db
-      .select({ id: glueTakes.id })
-      .from(glueTakes)
-      .where(
-        and(
-          eq(glueTakes.userId, userId),
-          eq(glueTakes.descriptorKey, descriptorKey),
-          eq(glueTakes.status, "ready"),
-          isNotNull(glueTakes.r2Key),
-          gt(glueTakes.seconds, 0)
-        )
-      )
-      .orderBy(desc(glueTakes.createdAt))
-      .limit(1);
-    return row?.id ?? null;
-  },
-
-  async createJobAtomically(input) {
+  createJobAtomically: async function createJobAtomically(input, retries = 0) {
     try {
       return await mutationDb.transaction(
         async (tx) => {
-          // One-active-job is the partial unique index; quota is the parent row
-          // lock. Both happen before any insert.
+          // The user row serializes every per-user generation mutation.
           const [owner] = await tx
             .select({ id: users.id })
             .from(users)
@@ -517,32 +573,66 @@ export const glueJobRepository: GlueJobRepository = {
             .for("update");
           if (!owner) return { kind: "inputs-changed" } as const;
 
-          const cutoff = new Date(input.now.getTime() - 24 * 60 * 60 * 1000);
-          const consumed = await tx
-            .select({ consumedAt: gluePaidAttempts.consumedAt })
+          if (input.dismissJobId) {
+            const [previous] = await tx
+              .select()
+              .from(glueJobs)
+              .where(
+                and(
+                  eq(glueJobs.id, input.dismissJobId),
+                  eq(glueJobs.userId, input.userId)
+                )
+              )
+              .for("update");
+            if (
+              !previous ||
+              previous.active ||
+              previous.dismissedAt !== null ||
+              previous.resultingTakeId !== null ||
+              hasGlueRawResponse(previous) ||
+              (previous.phase !== "failed" && previous.phase !== "cancelled")
+            ) {
+              return { kind: "retry-not-eligible" } as const;
+            }
+          }
+
+          const cutoff = new Date(
+            input.now.getTime() - 24 * 60 * 60 * 1000
+          ).toISOString();
+          const attempts = await tx
+            .select({
+              state: gluePaidAttempts.state,
+              createdAt: gluePaidAttempts.createdAt,
+              consumedAt: gluePaidAttempts.consumedAt,
+            })
             .from(gluePaidAttempts)
             .where(
               and(
                 eq(gluePaidAttempts.userId, input.userId),
-                eq(gluePaidAttempts.state, "consumed"),
-                isNotNull(gluePaidAttempts.consumedAt),
-                gte(gluePaidAttempts.consumedAt, cutoff)
+                eq(gluePaidAttempts.mode, input.mode),
+                sql`((${gluePaidAttempts.state} = 'consumed' AND ${gluePaidAttempts.consumedAt} >= ${cutoff}::timestamptz)
+                  OR (${gluePaidAttempts.state} = 'reserved' AND ${gluePaidAttempts.createdAt} >= ${cutoff}::timestamptz))`
               )
             );
+          const counted = attempts
+            .map((row) => (row.state === "consumed" ? row.consumedAt : row.createdAt))
+            .filter((value): value is Date => value instanceof Date);
           const claim = evaluateQuotaClaim(
-            consumed
-              .map((row) => row.consumedAt)
-              .filter((value): value is Date => value instanceof Date),
+            counted,
             input.now,
+            glueModeLimit(input.mode),
             isGlueQuotaExempt(input.userId)
           );
           if (!claim.allowed) {
-            return { kind: "quota", resetAt: claim.resetAt } as const;
+            return {
+              kind: "quota",
+              mode: input.mode,
+              used: claim.used,
+              limit: glueModeLimit(input.mode),
+              resetAt: claim.resetAt,
+            } as const;
           }
 
-          // Re-read the item snapshot and recompute the descriptor inside the
-          // transaction; a racing save must not slip between admission and
-          // reservation.
           const snapshotRows = await tx
             .select({
               itemId: songsetItems.id,
@@ -564,10 +654,7 @@ export const glueJobRepository: GlueJobRepository = {
             })
             .from(songsetItems)
             .innerJoin(songsets, eq(songsets.id, songsetItems.songsetId))
-            .leftJoin(
-              recordings,
-              eq(recordings.hashPrefix, songsetItems.recordingHashPrefix)
-            )
+            .leftJoin(recordings, eq(recordings.hashPrefix, songsetItems.recordingHashPrefix))
             .where(
               and(
                 eq(songsetItems.songsetId, input.songsetId),
@@ -584,24 +671,76 @@ export const glueJobRepository: GlueJobRepository = {
             }));
           const target = input.target ?? "junction";
           const inputs = getGlueTargetItems(items, target, input.fromItemId);
-          if (!inputs?.to || inputs.to.itemId !== input.toItemId) {
-            return { kind: "inputs-changed" } as const;
-          }
+          if (!inputs) return { kind: "inputs-changed" } as const;
           const { from, to } = inputs;
-          if (
-            (target !== "junction" && !from.glueEnabled) ||
-            from.updatedAt !== input.expectedFromUpdatedAt.toISOString() ||
-            to!.updatedAt !== input.expectedToUpdatedAt.toISOString()
-          ) {
-            return { kind: "inputs-changed" } as const;
-          }
-          const derivation = deriveGlueTarget(target, from, to);
+          const derivation = deriveGlueTarget(
+            target,
+            { ...from, glueEnabled: true, glueBeats: input.beats },
+            to
+          );
           if (
             !derivation.ok ||
             derivation.descriptorKey !== input.descriptorKey ||
-            derivation.descriptorJson !== input.descriptorJson
+            derivation.descriptorJson !== input.descriptorJson ||
+            (input.expectedDescriptorKey !== undefined &&
+              derivation.descriptorKey !== input.expectedDescriptorKey)
           ) {
             return { kind: "inputs-changed" } as const;
+          }
+
+          if (input.mode === "fast") {
+            const { cached, rejected } = await loadExcerptKeySets(
+              input.userId,
+              [derivation.fromSide.contentHash, derivation.toSide.contentHash],
+              tx
+            );
+            const blocked = computeGlueQuote(derivation, cached, rejected).blockedSides[0];
+            if (blocked) {
+              throw new GlueJobRequestError(
+                blocked.code,
+                "This recording is unavailable for Fast generation."
+              );
+            }
+          }
+
+          const [occupied] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(glueJobs)
+            .where(
+              occupiedVersionWhere(
+                input.songsetId,
+                input.userId,
+                target,
+                target === "junction" ? input.fromItemId : ""
+              )
+            );
+          if (Number(occupied?.count ?? 0) >= GLUE_TARGET_VERSION_LIMIT) {
+            return {
+              kind: "slots-full",
+              count: Number(occupied?.count ?? 0),
+              jobId: input.dismissJobId ?? "",
+            } as const;
+          }
+
+          if (input.mode === "standard") {
+            const [inFlight] = await tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(glueJobs)
+              .where(
+                and(
+                  eq(glueJobs.userId, input.userId),
+                  eq(glueJobs.active, true),
+                  eq(glueJobs.mode, "standard"),
+                  sql`${glueJobs.dismissedAt} IS NULL`
+                )
+              );
+            if (Number(inFlight?.count ?? 0) >= GLUE_STANDARD_IN_FLIGHT_LIMIT) {
+              return {
+                kind: "in-flight-limit",
+                used: Number(inFlight?.count ?? 0),
+                limit: GLUE_STANDARD_IN_FLIGHT_LIMIT,
+              } as const;
+            }
           }
 
           const [takeMax] = await tx
@@ -626,6 +765,18 @@ export const glueJobRepository: GlueJobRepository = {
             takeMax?.value == null ? null : Number(takeMax.value),
             jobMax?.value == null ? null : Number(jobMax.value)
           );
+          const [versionMax] = await tx
+            .select({ value: sql<number | null>`max(${glueJobs.versionNumber})` })
+            .from(glueJobs)
+            .where(
+              and(
+                eq(glueJobs.songsetId, input.songsetId),
+                eq(glueJobs.target, target),
+                target === "junction"
+                  ? eq(glueJobs.fromItemId, input.fromItemId)
+                  : sql`${glueJobs.fromItemId} IS NULL`
+              )
+            );
 
           const [job] = await tx
             .insert(glueJobs)
@@ -634,16 +785,18 @@ export const glueJobRepository: GlueJobRepository = {
               userId: input.userId,
               songsetId: input.songsetId,
               fromItemId: target === "junction" ? input.fromItemId : null,
-              toItemId: target === "junction" ? input.toItemId : null,
+              toItemId: target === "junction" ? to?.itemId ?? null : null,
               target,
               boundaryItemId: target === "junction" ? null : input.fromItemId,
-              boundaryRevision: target === "junction" ? null : from.boundarySettings?.[target]?.revision,
+              boundaryRevision:
+                target === "junction" ? null : from.boundarySettings?.[target]?.revision,
               clientRequestId: input.clientRequestId,
-              takeMode: input.takeMode,
+              mode: input.mode,
+              versionNumber: Number(versionMax?.value ?? 0) + 1,
               descriptorKey: input.descriptorKey,
               descriptorJson: input.descriptorJson,
               expectedFromUpdatedAt: sql`${from.updatedAtPrecise}::timestamptz`,
-              expectedToUpdatedAt: sql`${to!.updatedAtPrecise}::timestamptz`,
+              expectedToUpdatedAt: sql`${to?.updatedAtPrecise ?? from.updatedAtPrecise}::timestamptz`,
               phase: "queued",
               active: true,
               dispatchState: "pending",
@@ -655,6 +808,7 @@ export const glueJobRepository: GlueJobRepository = {
               paidReservationId: input.reservationId,
               paidReservationState: "reserved",
               providerContacted: false,
+              nextPollAt: new Date(input.now.getTime() + 60_000),
               createdAt: input.now,
               updatedAt: input.now,
             })
@@ -664,32 +818,46 @@ export const glueJobRepository: GlueJobRepository = {
             id: input.reservationId,
             userId: input.userId,
             glueJobId: input.jobId,
+            mode: input.mode,
             state: "reserved",
             createdAt: input.now,
           });
+
+          if (input.dismissJobId) {
+            await tx
+              .update(glueJobs)
+              .set({ dismissedAt: input.now, updatedAt: input.now })
+              .where(
+                and(
+                  eq(glueJobs.id, input.dismissJobId),
+                  eq(glueJobs.userId, input.userId)
+                )
+              );
+            await tx
+              .delete(glueNotifications)
+              .where(eq(glueNotifications.jobId, input.dismissJobId));
+          }
 
           return { kind: "created", job } as const;
         },
         { isolationLevel: "serializable" }
       );
     } catch (error) {
-      const classification = classifyCreateConstraintError(error);
-      if (classification === "duplicate-request") {
+      const constraint = classifyCreateConstraintError(error);
+      if (constraint === "duplicate-request") {
         const existing = await glueJobRepository.findJobByClientRequestId(
           input.userId,
           input.clientRequestId
         );
         if (existing) return { kind: "duplicate", job: existing };
       }
-      if (classification === "active-job") {
-        const [active] = await db
-          .select({ id: glueJobs.id, fromItemId: glueJobs.fromItemId, boundaryItemId: glueJobs.boundaryItemId })
-          .from(glueJobs)
-          .where(and(eq(glueJobs.userId, input.userId), eq(glueJobs.active, true)))
-          .limit(1);
-        if (active) {
-          return { kind: "active-job", jobId: active.id, fromItemId: active.fromItemId ?? active.boundaryItemId ?? "" };
-        }
+      const cause = error instanceof Error && error.cause ? error.cause : error;
+      if (
+        retries < 3 &&
+        (constraint === "duplicate-request" ||
+          (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "40001"))
+      ) {
+        return createJobAtomically(input, retries + 1);
       }
       throw error;
     }
@@ -704,6 +872,7 @@ export const glueJobRepository: GlueJobRepository = {
           phase: "dispatch-failed",
           active: false,
           dispatchState: "failed",
+          nextPollAt: null,
           paidReservationState: releaseReservationIfReservedSql(),
           errorCode: "GLUE_DISPATCH_FAILED",
           errorDetail: sanitizeGlueError(detail) ?? null,
@@ -714,8 +883,6 @@ export const glueJobRepository: GlueJobRepository = {
           and(
             eq(glueJobs.id, jobId),
             eq(glueJobs.userId, userId),
-            // A job a worker already claimed must never be reset by a late
-            // HTTP-retry dispatch failure.
             eq(glueJobs.phase, "queued"),
             eq(glueJobs.dispatchState, "pending"),
             eq(glueJobs.providerContacted, false)
@@ -740,14 +907,12 @@ export const glueJobRepository: GlueJobRepository = {
   async cancelJob(jobId, userId) {
     return mutationDb.transaction(async (tx) => {
       const now = new Date();
-      // One conditional statement: cancel loses to provider contact and to any
-      // terminal phase, and releasing the reservation is part of the same
-      // terminal write (DB active-phase CHECK).
       const [cancelled] = await tx
         .update(glueJobs)
         .set({
           phase: "cancelled",
           active: false,
+          nextPollAt: null,
           paidReservationState: releaseReservationIfReservedSql(),
           finishedAt: now,
           updatedAt: now,
@@ -791,25 +956,16 @@ export const glueJobRepository: GlueJobRepository = {
 
   async prepareRedispatch(jobId, userId, attemptId, now) {
     return mutationDb.transaction(async (tx) => {
-      const [job] = await tx
-        .select()
-        .from(glueJobs)
-        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)))
-        .limit(1);
+      const job = await lockJobForRecovery(tx, jobId, userId);
       if (!job) return { kind: "not-found" };
       if (job.providerContacted) return { kind: "provider-contacted" };
       if (job.phase !== "dispatch-failed") {
         return { kind: "not-redispatchable", phase: job.phase };
       }
-      if (
-        job.paidReservationState !== "reserved" &&
-        job.paidReservationState !== "released"
-      ) {
+      if (job.paidReservationState !== "reserved" && job.paidReservationState !== "released") {
         return { kind: "not-redispatchable", phase: job.phase };
       }
 
-      // A released reservation goes back to `reserved` without a new ledger
-      // row: redispatch is free because the attempt was never consumed.
       const [updated] = await tx
         .update(glueJobs)
         .set({
@@ -819,6 +975,8 @@ export const glueJobRepository: GlueJobRepository = {
           dispatchState: "pending",
           dispatchAttempt: sql`${glueJobs.dispatchAttempt} + 1`,
           paidReservationState: "reserved",
+          nextPollAt: new Date(now.getTime() + 60_000),
+          dismissedAt: null,
           errorCode: null,
           errorDetail: null,
           retryKind: null,
@@ -834,24 +992,28 @@ export const glueJobRepository: GlueJobRepository = {
         )
         .returning();
       if (!updated) return { kind: "not-redispatchable", phase: job.phase };
+      if (job.paidReservationId) {
+        await tx
+          .update(gluePaidAttempts)
+          .set({ state: "reserved", consumedAt: null, releasedAt: null })
+          .where(
+            and(
+              eq(gluePaidAttempts.id, job.paidReservationId),
+              eq(gluePaidAttempts.userId, userId),
+              eq(gluePaidAttempts.glueJobId, jobId)
+            )
+          );
+      }
       return { kind: "prepared", job: updated };
     });
   },
 
   async prepareRetryProcessing(jobId, userId, attemptId, now) {
     return mutationDb.transaction(async (tx) => {
-      const [job] = await tx
-        .select()
-        .from(glueJobs)
-        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)))
-        .limit(1);
+      const job = await lockJobForRecovery(tx, jobId, userId);
       if (!job) return { kind: "not-found" };
       if (job.phase === "ready") return { kind: "already-ready", job };
-      const hasRawResponse =
-        job.rawResponseR2Key !== null &&
-        job.rawResponseBytes !== null &&
-        job.rawResponseSha256 !== null;
-      if (!hasRawResponse) return { kind: "no-raw-response" };
+      if (!hasGlueRawResponse(job)) return { kind: "no-raw-response" };
       if (job.phase === "cancelled") return { kind: "not-retryable", phase: job.phase };
 
       const [updated] = await tx
@@ -862,6 +1024,7 @@ export const glueJobRepository: GlueJobRepository = {
           attemptId,
           dispatchState: "pending",
           dispatchAttempt: sql`${glueJobs.dispatchAttempt} + 1`,
+          nextPollAt: new Date(now.getTime() + 60_000),
           errorCode: null,
           errorDetail: null,
           retryKind: "free",
@@ -878,17 +1041,14 @@ export const glueJobRepository: GlueJobRepository = {
         )
         .returning();
       if (!updated) return { kind: "not-retryable", phase: job.phase };
+      await tx.delete(glueNotifications).where(eq(glueNotifications.jobId, jobId));
       return { kind: "prepared", job: updated };
     });
   },
 
   async prepareResume(jobId, userId, attemptId, now) {
     return mutationDb.transaction(async (tx) => {
-      const [job] = await tx
-        .select()
-        .from(glueJobs)
-        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)))
-        .limit(1);
+      const job = await lockJobForRecovery(tx, jobId, userId);
       if (!job) return { kind: "not-found" };
       const eligibility = evaluateGlueResume(job);
       if (eligibility.kind === "not-resumable") {
@@ -899,7 +1059,6 @@ export const glueJobRepository: GlueJobRepository = {
       }
       const phase = eligibility.phase;
 
-      // The new delivery must be able to claim the job immediately.
       const [updated] = await tx
         .update(glueJobs)
         .set({
@@ -909,6 +1068,7 @@ export const glueJobRepository: GlueJobRepository = {
           dispatchState: "pending",
           dispatchAttempt: sql`${glueJobs.dispatchAttempt} + 1`,
           heartbeatAt: null,
+          nextPollAt: new Date(now.getTime() + 60_000),
           errorCode: null,
           errorDetail: null,
           retryKind: "free",
@@ -926,6 +1086,7 @@ export const glueJobRepository: GlueJobRepository = {
         )
         .returning();
       if (!updated) return { kind: "not-resumable", phase: job.phase };
+      await tx.delete(glueNotifications).where(eq(glueNotifications.jobId, jobId));
       return { kind: "prepared", job: updated, phase };
     });
   },
@@ -938,12 +1099,129 @@ export const glueJobRepository: GlueJobRepository = {
           phase: "failed",
           active: false,
           dispatchState: "failed",
+          nextPollAt: null,
           errorCode: "GLUE_DISPATCH_FAILED",
           errorDetail: sanitizeGlueError(detail) ?? null,
           finishedAt: now,
           updatedAt: now,
         })
         .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)));
+    });
+  },
+
+  async dismissJob(jobId, userId, deleteObjects, now) {
+    return mutationDb.transaction(async (tx) => {
+      const [owner] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for("update");
+      if (!owner) return { kind: "not-found" };
+      const [job] = await tx
+        .select()
+        .from(glueJobs)
+        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)))
+        .for("update");
+      if (!job) return { kind: "not-found" };
+      if (job.active) return { kind: "active", phase: job.phase };
+      if (job.phase !== "failed" && job.phase !== "cancelled" && job.phase !== "dispatch-failed") {
+        return { kind: "not-dismissable", phase: job.phase };
+      }
+      const [take] = job.resultingTakeId
+        ? await tx.select().from(glueTakes).where(eq(glueTakes.id, job.resultingTakeId))
+        : [];
+      if (take && take.status === "ready" && take.purgedAt === null) {
+        return { kind: "not-dismissable", phase: job.phase };
+      }
+      const keys = glueJobObjectKeys(job, take);
+      const retained =
+        job.rawResponseR2Key !== null ||
+        (take !== undefined &&
+          (take.r2Key !== null || take.rawResponseR2Key !== null));
+      // A crash may leave staging audio without any recorded object metadata.
+      await deleteObjects(keys);
+      await tx
+        .update(glueJobs)
+        .set({ dismissedAt: now, updatedAt: now })
+        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)));
+      if (take && take.purgedAt === null) {
+        await tx
+          .update(glueTakes)
+          .set({ purgedAt: now, r2Key: null, rawResponseR2Key: null, updatedAt: now })
+          .where(eq(glueTakes.id, take.id));
+      }
+      await tx.delete(glueNotifications).where(eq(glueNotifications.jobId, jobId));
+      return { kind: retained ? "purged" : "dismissed", jobId };
+    });
+  },
+
+  async deleteReadyVersion(jobId, userId, deleteObjects, now) {
+    return mutationDb.transaction(async (tx) => {
+      const [owner] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for("update");
+      if (!owner) return { kind: "not-found" };
+      const [job] = await tx
+        .select()
+        .from(glueJobs)
+        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)))
+        .for("update");
+      if (!job) return { kind: "not-found" };
+      if (job.active) return { kind: "active", phase: job.phase };
+      const [take] = job.resultingTakeId
+        ? await tx
+            .select()
+            .from(glueTakes)
+            .where(eq(glueTakes.id, job.resultingTakeId))
+            .for("update")
+        : [];
+      if (!take || take.status !== "ready" || take.purgedAt !== null) {
+        return { kind: "not-ready", phase: job.phase };
+      }
+
+      const [itemRef] = await tx
+        .select({ id: songsetItems.id })
+        .from(songsetItems)
+        .where(eq(songsetItems.glueActiveTakeId, take.id))
+        .limit(1);
+      const [legacyRef] = await tx
+        .select({ id: glueJobs.id })
+        .from(glueJobs)
+        .where(eq(glueJobs.activeTakeId, take.id))
+        .limit(1);
+      const songsetRows = await tx
+        .select({ settings: songsets.boundarySettings })
+        .from(songsets)
+        .where(eq(songsets.userId, userId));
+      const boundaryRef = songsetRows.some((row) => {
+        const settings = row.settings as Record<
+          string,
+          { takeId?: string | null; selections?: Record<string, string> } | undefined
+        >;
+        return Object.values(settings).some(
+          (config) =>
+            config?.takeId === take.id ||
+            Object.values(config?.selections ?? {}).includes(take.id)
+        );
+      });
+      if (itemRef || legacyRef || boundaryRef) {
+        return { kind: "in-use", reason: "selection" };
+      }
+
+      const keys = glueJobObjectKeys(job, take);
+      await deleteObjects(keys);
+      await tx
+        .update(glueTakes)
+        .set({ purgedAt: now, r2Key: null, rawResponseR2Key: null, updatedAt: now })
+        .where(eq(glueTakes.id, take.id));
+      await tx
+        .update(glueJobs)
+        .set({ dismissedAt: now, updatedAt: now })
+        .where(and(eq(glueJobs.id, jobId), eq(glueJobs.userId, userId)));
+      await tx.delete(glueNotifications).where(eq(glueNotifications.jobId, jobId));
+      return { kind: "purged", jobId };
     });
   },
 };
@@ -960,9 +1238,10 @@ export interface GlueJobDeps {
   loadJunctions: typeof loadResolvedGlueJunctions;
   selectTake: typeof selectGlueTake;
   selectBoundaryTake: typeof updateSongsetBoundary;
-  isConfigured: (target?: GlueTarget) => boolean;
+  isConfigured: (mode: GlueMode) => boolean;
   dispatch: GlueDispatch;
   readQuota: typeof readGlueQuota;
+  deleteObjects: (keys: readonly string[]) => Promise<void>;
   now: () => Date;
   randomId: () => string;
   randomSeed: () => number;
@@ -975,11 +1254,10 @@ export function createGlueJobDeps(overrides: Partial<GlueJobDeps> = {}): GlueJob
     loadJunctions: loadResolvedGlueJunctions,
     selectTake: selectGlueTake,
     selectBoundaryTake: updateSongsetBoundary,
-    isConfigured: (target) =>
-      (target !== undefined && target !== "junction" && process.env.SOW_GLUE_PROVIDER === "cascade") ||
-      isElevenLabsConfigured(),
+    isConfigured: (mode) => isGlueModeConfigured(mode),
     dispatch: dispatchGlueMessage,
     readQuota: readGlueQuota,
+    deleteObjects: (keys) => createR2ClientFromEnv().deleteObjects(keys),
     now: () => new Date(),
     randomId: () => randomUUID(),
     randomSeed: randomGlueSeed,
@@ -993,15 +1271,12 @@ export interface CreateGlueJobInput {
   songsetId: string;
   userId: number;
   fromItemId: string;
+  beats: GlueBeats;
+  mode: GlueMode;
   clientRequestId: string;
-  expectedFromUpdatedAt: string;
-  expectedToUpdatedAt: string;
-  takeMode: GlueTakeMode;
 }
 
-export type CreateGlueJobOutcome =
-  | { kind: "ready"; takeId: string; cached: true }
-  | { kind: "job"; job: GlueJobStatus };
+export type CreateGlueJobOutcome = { kind: "job"; job: GlueJobStatus };
 
 const MAX_GENERATION_SECONDS = 120;
 const MIN_EXCERPT_SECONDS = 1;
@@ -1016,9 +1291,6 @@ function requireGlueTargetForCreate(
       "GLUE_NOT_READY",
       "The last Song has no next Song to transition into."
     );
-  }
-  if (!from.glueEnabled) {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "Generated Transition is not enabled.");
   }
   const derivation = deriveGlueTarget(target, from, to);
   if (!derivation.ok) {
@@ -1049,96 +1321,41 @@ export async function createGlueJob(
   input: CreateGlueJobInput,
   deps: GlueJobDeps = createGlueJobDeps()
 ): Promise<CreateGlueJobOutcome> {
-  // Step 1: idempotency before any free resolution, selection, or dispatch.
   const existing = await deps.repository.findJobByClientRequestId(
     input.userId,
     input.clientRequestId
   );
   if (existing) {
-    if (existing.phase === "dispatch-failed") {
-      const redispatched = await redispatchGlueJob({ jobId: existing.id, userId: input.userId }, deps);
-      return { kind: "job", job: redispatched };
-    }
-    if (existing.phase === "ready" && existing.resultingTakeId !== null) {
-      return { kind: "ready", takeId: existing.resultingTakeId, cached: true };
-    }
     return { kind: "job", job: await statusOf(existing, deps) };
   }
 
-  const items = (await deps.loadItems([input.songsetId], input.userId)).get(input.songsetId) ?? [];
+  const items =
+    (await deps.loadItems([input.songsetId], input.userId)).get(input.songsetId) ?? [];
   const target = input.target ?? "junction";
   const inputs = getGlueTargetItems(items, target, input.fromItemId);
   if (!inputs) {
     throw new GlueJobRequestError("GLUE_NOT_FOUND", "Songset item not found.");
   }
   const { from, to } = inputs;
-  // Step 2: saved-input validation, in the contract's order.
-  const derivation = requireGlueTargetForCreate(target, from, to);
-  if (to === null) {
-    // Unreachable (requireJunctionForCreate throws), but keeps `to` narrowed.
-    throw new GlueJobRequestError("GLUE_NOT_READY", "No successor.");
-  }
+  const withBeats = { ...from, glueEnabled: true, glueBeats: input.beats };
+  const derivation = requireGlueTargetForCreate(target, withBeats, to);
+  if (to === null) throw new GlueJobRequestError("GLUE_NOT_READY", "No successor.");
   if (
-    from.glueBeats !== 2 &&
-    from.glueBeats !== 4 &&
-    from.glueBeats !== 8 &&
-    from.glueBeats !== 16
-  ) {
-    throw new GlueJobRequestError("GLUE_INVALID_REQUEST", "Invalid beat count.");
-  }
-
-  // Step 3: the client's snapshot must still be the persisted one.
-  if (
-    from.updatedAt !== input.expectedFromUpdatedAt ||
-    to.updatedAt !== input.expectedToUpdatedAt ||
-    (target !== "junction" && input.expectedDescriptorKey !== derivation.descriptorKey)
+    input.expectedDescriptorKey !== undefined &&
+    input.expectedDescriptorKey !== derivation.descriptorKey
   ) {
     throw new GlueJobRequestError(
-      "GLUE_STALE_SNAPSHOT",
-      "The Song sequence changed. Save and try again."
+      "GLUE_INPUTS_CHANGED",
+      "The Song sequence changed. Try again."
     );
   }
-
-  // Step 5: free resolution for `initial` — no quota, no job.
-  if (input.takeMode === "initial") {
-    const junction = target === "junction"
-      ? (await deps.loadJunctions(input.songsetId, input.userId)).find((entry) => entry.fromItemId === input.fromItemId)
-      : undefined;
-    if (junction?.state === "ready" && junction.selectedTake !== null) {
-      return { kind: "ready", takeId: junction.selectedTake.id, cached: true };
-    }
-    const newestTakeId = await deps.repository.selectNewestReadyTakeId(
-      input.userId,
-      derivation.descriptorKey
-    );
-    if (newestTakeId !== null) {
-      const selected = target === "junction"
-        ? await deps.selectTake(input.fromItemId, input.songsetId, input.userId, newestTakeId)
-        : (await deps.selectBoundaryTake(
-            input.songsetId, input.userId, target, { takeId: newestTakeId }, derivation.descriptorKey
-          )) === "saved";
-      if (selected) {
-        logGlueEvent("glue.take.selected", {
-          glueJobId: null,
-          songsetId: input.songsetId,
-          fromItemId: input.fromItemId,
-          takeId: newestTakeId,
-          cached: true,
-        });
-        return { kind: "ready", takeId: newestTakeId, cached: true };
-      }
-    }
-  }
-
-  // Step 6: provider configuration is checked before reserving quota.
-  if (!deps.isConfigured(target)) {
+  if (!deps.isConfigured(input.mode)) {
     throw new GlueJobRequestError(
       "GLUE_NOT_CONFIGURED",
-      "Generated Transitions are not configured on this server."
+      "This generation mode is not configured on this server."
     );
   }
 
-  // Step 7: one serializable transaction (stale reads are re-checked there).
   const now = deps.now();
   const jobId = deps.randomId();
   const result = await deps.repository.createJobAtomically({
@@ -1148,11 +1365,15 @@ export async function createGlueJob(
     fromItemId: input.fromItemId,
     toItemId: to.itemId,
     clientRequestId: input.clientRequestId,
-    takeMode: input.takeMode,
+    mode: input.mode,
+    beats: input.beats,
+    ...(input.expectedDescriptorKey === undefined
+      ? {}
+      : { expectedDescriptorKey: input.expectedDescriptorKey }),
     descriptorKey: derivation.descriptorKey,
     descriptorJson: derivation.descriptorJson,
-    expectedFromUpdatedAt: new Date(input.expectedFromUpdatedAt),
-    expectedToUpdatedAt: new Date(input.expectedToUpdatedAt),
+    expectedFromUpdatedAt: new Date(from.updatedAt),
+    expectedToUpdatedAt: new Date(to.updatedAt),
     jobId,
     attemptId: deps.randomId(),
     pendingTakeId: deps.randomId(),
@@ -1161,43 +1382,50 @@ export async function createGlueJob(
     now,
   });
 
-  if (result.kind === "duplicate") {
-    return result.job.phase === "ready" && result.job.resultingTakeId !== null
-      ? { kind: "ready", takeId: result.job.resultingTakeId, cached: true }
-      : { kind: "job", job: await statusOf(result.job, deps) };
-  }
-  if (result.kind === "active-job") {
-    throw new GlueJobRequestError(
-      "GLUE_ACTIVE_JOB",
-      "A Generated Transition is already being made.",
-      { jobId: result.jobId, detail: `active junction ${result.fromItemId}` }
-    );
-  }
-  if (result.kind === "quota") {
-    throw new GlueJobRequestError(
-      "GLUE_DAILY_LIMIT",
-      "No paid Generated Transitions are left today.",
-      { detail: result.resetAt === null ? undefined : `resets at ${result.resetAt}` }
-    );
-  }
-  if (result.kind === "inputs-changed") {
-    throw new GlueJobRequestError(
-      "GLUE_INPUTS_CHANGED",
-      "The Song sequence changed while this Generated Transition was starting."
-    );
+  switch (result.kind) {
+    case "duplicate":
+      return { kind: "job", job: await statusOf(result.job, deps) };
+    case "slots-full":
+      throw new GlueJobRequestError(
+        "GLUE_SLOTS_FULL",
+        "Three versions already exist here. Delete one before generating another.",
+        { detail: `versions ${result.count}/${GLUE_TARGET_VERSION_LIMIT}` }
+      );
+    case "in-flight-limit":
+      throw new GlueJobRequestError(
+        "GLUE_IN_FLIGHT_LIMIT",
+        "Six Standard generations are already running.",
+        { used: result.used, limit: result.limit }
+      );
+    case "quota":
+      throw new GlueJobRequestError(
+        "GLUE_DAILY_LIMIT",
+        result.mode === "fast"
+          ? "No Fast generations are left today."
+          : "No Standard generations are left today.",
+        {
+          detail: `mode ${result.mode} used ${result.used}/${result.limit}`,
+        }
+      );
+    case "inputs-changed":
+    case "retry-not-eligible":
+      throw new GlueJobRequestError(
+        "GLUE_INPUTS_CHANGED",
+        "The Song sequence changed while this Generated Transition was starting."
+      );
+    case "created":
+      break;
   }
 
-  // Step 8: commit succeeded; dispatch, and take the free-redispatch path on
-  // failure. A worker that already claimed the job is never reset here.
   await dispatchOrFail(result.job, input.userId, deps);
   logGlueEvent("glue.job.created", {
     glueJobId: result.job.id,
     songsetId: result.job.songsetId,
     fromItemId: result.job.fromItemId,
     toItemId: result.job.toItemId,
-    takeMode: result.job.takeMode,
-    ordinal: result.job.takeOrdinal,
-    quotaUsed: null,
+    mode: result.job.mode,
+    versionNumber: result.job.versionNumber,
+    takeOrdinal: result.job.takeOrdinal,
   });
   return { kind: "job", job: await statusOf(result.job, deps) };
 }
@@ -1208,7 +1436,11 @@ async function statusOf(row: GlueJobRecord, deps: GlueJobDeps): Promise<GlueJobS
   return toGlueJobStatus(row, quota, deps.now());
 }
 
-async function dispatchOrFail(row: GlueJobRecord, userId: number, deps: GlueJobDeps): Promise<void> {
+async function dispatchOrFail(
+  row: GlueJobRecord,
+  userId: number,
+  deps: GlueJobDeps
+): Promise<void> {
   const message = {
     kind: "glue.generate" as const,
     jobId: row.id,
@@ -1219,12 +1451,19 @@ async function dispatchOrFail(row: GlueJobRecord, userId: number, deps: GlueJobD
     await deps.dispatch(message, {
       onAsyncFailure: (error) =>
         deps.repository
-          .markDispatchFailed(row.id, userId, error instanceof Error ? error.message : String(error))
+          .markDispatchFailed(
+            row.id,
+            userId,
+            error instanceof Error ? error.message : String(error)
+          )
           .then(() => undefined)
           .catch(() => undefined),
     });
   } catch (error) {
-    logGlueError("glue.dispatch.failed", error, { glueJobId: row.id, songsetId: row.songsetId });
+    logGlueError("glue.dispatch.failed", error, {
+      glueJobId: row.id,
+      songsetId: row.songsetId,
+    });
     await deps.repository.markDispatchFailed(
       row.id,
       userId,
@@ -1278,7 +1517,7 @@ export async function cancelGlueJob(
     case "provider-contacted":
       throw new GlueJobRequestError(
         "GLUE_PAID_NOT_CANCELLABLE",
-        "This paid request can't be cancelled or refunded.",
+        "This request can't be cancelled or refunded.",
         { jobId: args.jobId }
       );
     case "terminal":
@@ -1314,14 +1553,160 @@ export async function redispatchGlueJob(
     });
   }
   if (result.kind === "not-redispatchable") {
-    throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition is not waiting to be retried.", {
-      jobId: args.jobId,
-      detail: result.phase,
-    });
+    throw new GlueJobRequestError(
+      "GLUE_NOT_READY",
+      "This Generated Transition is not waiting to be retried.",
+      { jobId: args.jobId, detail: result.phase }
+    );
   }
 
   await dispatchOrFail(result.job, args.userId, deps);
   return { ...(await statusOf(result.job, deps)), phase: "queued", active: true };
+}
+
+/**
+ * Fresh paid generation from terminal failed/cancelled history (spec §5).
+ * Never a delete-then-create: the old row and its mode/beats context remain if
+ * admission fails, and it is dismissed only in the successful insert's
+ * transaction.
+ */
+export async function retryGlueJob(
+  args: { jobId: string; userId: number; clientRequestId: string },
+  deps: GlueJobDeps = createGlueJobDeps()
+): Promise<CreateGlueJobOutcome> {
+  const previous = await deps.repository.findJob(args.jobId, args.userId);
+  if (!previous) {
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
+      jobId: args.jobId,
+    });
+  }
+  const existing = await deps.repository.findJobByClientRequestId(args.userId, args.clientRequestId);
+  if (existing) return { kind: "job", job: await statusOf(existing, deps) };
+  if (previous.phase === "dispatch-failed") {
+    throw new GlueJobRequestError(
+      "GLUE_NOT_READY",
+      "Use the same-job redispatch route for this request.",
+      { jobId: args.jobId }
+    );
+  }
+  if (
+    previous.active ||
+    previous.dismissedAt !== null ||
+    (previous.phase !== "failed" && previous.phase !== "cancelled")
+  ) {
+    throw new GlueJobRequestError("GLUE_NOT_READY", "This version cannot be retried.", {
+      jobId: args.jobId,
+    });
+  }
+  if (previous.resultingTakeId !== null) {
+    throw new GlueJobRequestError("GLUE_NOT_READY", "This version already has audio.", {
+      jobId: args.jobId,
+    });
+  }
+  if (hasGlueRawResponse(previous)) {
+    throw new GlueJobRequestError(
+      "GLUE_RETRY_PROCESSING_FREE",
+      "Finish this version for free before generating a new one.",
+      { jobId: args.jobId }
+    );
+  }
+
+  const items =
+    (await deps.loadItems([previous.songsetId], args.userId)).get(previous.songsetId) ?? [];
+  const target = previous.target ?? "junction";
+  const fromItemId = previous.fromItemId ?? previous.boundaryItemId ?? "";
+  const inputs = getGlueTargetItems(items, target, fromItemId);
+  if (!inputs) {
+    throw new GlueJobRequestError("GLUE_NOT_FOUND", "Songset item not found.");
+  }
+  const beats = glueJobBeats(previous.descriptorJson);
+  const mode: GlueMode = previous.mode === "fast" ? "fast" : "standard";
+  const derivation = requireGlueTargetForCreate(
+    target,
+    { ...inputs.from, glueEnabled: true, glueBeats: beats },
+    inputs.to
+  );
+  if (inputs.to === null) throw new GlueJobRequestError("GLUE_NOT_READY", "No successor.");
+  if (!deps.isConfigured(mode)) {
+    throw new GlueJobRequestError(
+      "GLUE_NOT_CONFIGURED",
+      "This generation mode is not configured on this server."
+    );
+  }
+
+  const now = deps.now();
+  const jobId = deps.randomId();
+  const result = await deps.repository.createJobAtomically({
+    ...(target === "junction" ? {} : { target }),
+    userId: args.userId,
+    songsetId: previous.songsetId,
+    fromItemId,
+    toItemId: inputs.to.itemId,
+    clientRequestId: args.clientRequestId,
+    mode,
+    beats,
+    descriptorKey: derivation.descriptorKey,
+    descriptorJson: derivation.descriptorJson,
+    expectedFromUpdatedAt: new Date(inputs.from.updatedAt),
+    expectedToUpdatedAt: new Date(inputs.to.updatedAt),
+    jobId,
+    attemptId: deps.randomId(),
+    pendingTakeId: deps.randomId(),
+    reservationId: deps.randomId(),
+    seed: deps.randomSeed(),
+    now,
+    dismissJobId: previous.id,
+  });
+
+  if (result.kind === "duplicate") {
+    return { kind: "job", job: await statusOf(result.job, deps) };
+  }
+  if (result.kind === "slots-full") {
+    throw new GlueJobRequestError(
+      "GLUE_SLOTS_FULL",
+      "Three versions already exist here. Delete one before generating another.",
+      { jobId: previous.id }
+    );
+  }
+  if (result.kind === "in-flight-limit") {
+    throw new GlueJobRequestError(
+      "GLUE_IN_FLIGHT_LIMIT",
+      "Six Standard generations are already running.",
+      { jobId: previous.id, used: result.used, limit: result.limit }
+    );
+  }
+  if (result.kind === "quota") {
+    throw new GlueJobRequestError(
+      "GLUE_DAILY_LIMIT",
+      mode === "fast"
+        ? "No Fast generations are left today."
+        : "No Standard generations are left today.",
+      { jobId: previous.id, detail: `mode ${result.mode} used ${result.used}/${result.limit}` }
+    );
+  }
+  if (result.kind === "inputs-changed") {
+    throw new GlueJobRequestError(
+      "GLUE_INPUTS_CHANGED",
+      "The Song sequence changed. Try again.",
+      { jobId: previous.id }
+    );
+  }
+  if (result.kind === "retry-not-eligible") {
+    throw new GlueJobRequestError(
+      "GLUE_NOT_READY",
+      "This version is no longer retryable. Refresh and try again.",
+      { jobId: previous.id }
+    );
+  }
+
+  await dispatchOrFail(result.job, args.userId, deps);
+  logGlueEvent("glue.job.retried", {
+    glueJobId: result.job.id,
+    previousJobId: previous.id,
+    songsetId: result.job.songsetId,
+    mode,
+  });
+  return { kind: "job", job: await statusOf(result.job, deps) };
 }
 
 export async function retryGlueProcessing(
@@ -1340,11 +1725,9 @@ export async function retryGlueProcessing(
     });
   }
   if (result.kind === "no-raw-response") {
-    throw new GlueJobRequestError(
-      "GLUE_NOT_READY",
-      "There is no saved AI response to finish.",
-      { jobId: args.jobId }
-    );
+    throw new GlueJobRequestError("GLUE_NOT_READY", "There is no saved AI response to finish.", {
+      jobId: args.jobId,
+    });
   }
   if (result.kind === "not-retryable") {
     throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition cannot be retried.", {
@@ -1378,10 +1761,7 @@ export async function retryGlueProcessing(
       }
     );
   } catch (error) {
-    logGlueError("glue.dispatch.failed", error, {
-      glueJobId: args.jobId,
-      mode: "staging",
-    });
+    logGlueError("glue.dispatch.failed", error, { glueJobId: args.jobId, mode: "staging" });
     await deps.repository.markRetryDispatchFailed(
       args.jobId,
       args.userId,
@@ -1416,11 +1796,9 @@ export async function resumeGlueJob(
   }
   const eligibility = evaluateGlueResume(current);
   if (eligibility.kind === "requires-paid-retry") {
-    throw new GlueJobRequestError(
-      "GLUE_RETRY_PAID",
-      "This attempt needs a new paid request.",
-      { jobId: args.jobId }
-    );
+    throw new GlueJobRequestError("GLUE_RETRY_PAID", "This attempt needs a new paid request.", {
+      jobId: args.jobId,
+    });
   }
   if (eligibility.kind === "not-resumable") {
     throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition cannot be resumed.", {
@@ -1429,31 +1807,22 @@ export async function resumeGlueJob(
     });
   }
 
-  // Revalidate the saved inputs before replaying the same identity, including
-  // the definitely-unsent post-contact case (persisted uploads are reused by
-  // descriptor, so a changed Song would silently attach the wrong take).
-  const items = (await deps.loadItems([current.songsetId], args.userId)).get(current.songsetId) ?? [];
+  const items =
+    (await deps.loadItems([current.songsetId], args.userId)).get(current.songsetId) ?? [];
   const target = current.target ?? "junction";
-  const inputs = getGlueTargetItems(items, target, current.fromItemId ?? current.boundaryItemId ?? undefined);
-  if (
-    !inputs?.to ||
-    (target !== "junction" && !inputs.from.glueEnabled) ||
-    (target !== "junction" &&
-      (inputs.from.boundarySettings?.[target]?.revision ?? null) !== (current.boundaryRevision ?? null)) ||
-    inputs.from.updatedAt !== current.expectedFromUpdatedAt.toISOString() ||
-    inputs.to.updatedAt !== current.expectedToUpdatedAt.toISOString()
-  ) {
+  const inputs = getGlueTargetItems(
+    items,
+    target,
+    current.fromItemId ?? current.boundaryItemId ?? undefined
+  );
+  const beats = glueJobBeats(current.descriptorJson);
+  const derivation = inputs
+    ? deriveGlueTarget(target, { ...inputs.from, glueEnabled: true, glueBeats: beats }, inputs.to)
+    : null;
+  if (!inputs || !derivation || !derivation.ok || derivation.descriptorKey !== current.descriptorKey) {
     throw new GlueJobRequestError(
       "GLUE_INPUTS_CHANGED",
-      "The Song sequence changed. Save and try again.",
-      { jobId: args.jobId }
-    );
-  }
-  const derivation = deriveGlueTarget(target, inputs.from, inputs.to);
-  if (!derivation.ok || derivation.descriptorKey !== current.descriptorKey) {
-    throw new GlueJobRequestError(
-      "GLUE_INPUTS_CHANGED",
-      "The Song sequence changed. Save and try again.",
+      "The Song sequence changed. Try again.",
       { jobId: args.jobId }
     );
   }
@@ -1470,11 +1839,9 @@ export async function resumeGlueJob(
     });
   }
   if (result.kind === "requires-paid-retry") {
-    throw new GlueJobRequestError(
-      "GLUE_RETRY_PAID",
-      "This attempt needs a new paid request.",
-      { jobId: args.jobId }
-    );
+    throw new GlueJobRequestError("GLUE_RETRY_PAID", "This attempt needs a new paid request.", {
+      jobId: args.jobId,
+    });
   }
   if (result.kind === "not-resumable") {
     throw new GlueJobRequestError("GLUE_NOT_READY", "This Generated Transition cannot be resumed.", {
@@ -1487,7 +1854,7 @@ export async function resumeGlueJob(
   return { ...(await statusOf(result.job, deps)), phase: result.phase, active: true };
 }
 
-/** One SSE snapshot (no percent field; the client renders phase + elapsed). */
+/** Legacy SSE snapshot kept readable during the rollout drain. */
 export async function glueJobStreamSnapshot(
   jobId: string,
   userId: number,
@@ -1498,20 +1865,108 @@ export async function glueJobStreamSnapshot(
   return statusOf(row, deps);
 }
 
+export async function dismissGlueJob(
+  args: { jobId: string; userId: number },
+  deps: GlueJobDeps = createGlueJobDeps()
+): Promise<{ jobId: string; dismissed?: true; purged?: true }> {
+  let result: Awaited<ReturnType<GlueJobRepository["dismissJob"]>>;
+  try {
+    result = await deps.repository.dismissJob(
+      args.jobId,
+      args.userId,
+      deps.deleteObjects,
+      deps.now()
+    );
+  } catch (error) {
+    logGlueError("glue.dismiss.failed", error, { glueJobId: args.jobId });
+    throw new GlueJobRequestError(
+      "GLUE_DELETE_FAILED",
+      "Could not delete the Generated Transition audio. Try again.",
+      {
+        jobId: args.jobId,
+        detail: error instanceof Error ? error.message : undefined,
+      }
+    );
+  }
+  switch (result.kind) {
+    case "dismissed":
+      return { jobId: result.jobId, dismissed: true };
+    case "purged":
+      return { jobId: result.jobId, purged: true };
+    case "active":
+      throw new GlueJobRequestError("GLUE_ACTIVE_JOB", "Cancel this version before deleting it.", {
+        jobId: args.jobId,
+      });
+    case "not-dismissable":
+      throw new GlueJobRequestError(
+        "GLUE_VERSION_IN_USE",
+        "Turn off this version before deleting it.",
+        { jobId: args.jobId }
+      );
+    case "not-found":
+      throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
+        jobId: args.jobId,
+      });
+  }
+}
+
+export async function deleteGlueVersion(
+  args: { jobId: string; userId: number },
+  deps: GlueJobDeps = createGlueJobDeps()
+): Promise<{ jobId: string; purged?: true; dismissed?: true }> {
+  let result: Awaited<
+    ReturnType<GlueJobRepository["deleteReadyVersion"]>
+  >;
+  try {
+    result = await deps.repository.deleteReadyVersion(
+      args.jobId,
+      args.userId,
+      deps.deleteObjects,
+      deps.now()
+    );
+  } catch (error) {
+    logGlueError("glue.delete.failed", error, { glueJobId: args.jobId });
+    throw new GlueJobRequestError(
+      "GLUE_DELETE_FAILED",
+      "Could not delete the Generated Transition audio. Try again.",
+      {
+        jobId: args.jobId,
+        detail: error instanceof Error ? error.message : undefined,
+      }
+    );
+  }
+  switch (result.kind) {
+    case "purged":
+      return { jobId: result.jobId, purged: true };
+    case "active":
+      throw new GlueJobRequestError("GLUE_ACTIVE_JOB", "Cancel this version before deleting it.", {
+        jobId: args.jobId,
+      });
+    case "in-use":
+      throw new GlueJobRequestError(
+        "GLUE_VERSION_IN_USE",
+        "Turn off this version before deleting it.",
+        { jobId: args.jobId }
+      );
+    case "not-ready":
+      return dismissGlueJob(args, deps);
+    case "not-found":
+      throw new GlueJobRequestError("GLUE_NOT_FOUND", "Generated Transition not found.", {
+        jobId: args.jobId,
+      });
+  }
+}
+
 export interface GlueErrorBody {
   code: string;
   message: string;
   jobId?: string;
   providerStatus?: number;
   detail?: string;
+  used?: number;
+  limit?: number;
 }
 
-/**
- * Maps any Glue operation failure to the stable JSON contract. Unexpected
- * failures are logged with sanitized detail and answered with the generic
- * `GLUE_PROVIDER_UNKNOWN` code — a provider body, URL, or stack never reaches
- * the client.
- */
 export function describeGlueError(error: unknown): { status: number; body: GlueErrorBody } {
   if (error instanceof GlueJobRequestError) {
     return {
@@ -1522,6 +1977,8 @@ export function describeGlueError(error: unknown): { status: number; body: GlueE
         ...(error.jobId === undefined ? {} : { jobId: error.jobId }),
         ...(error.providerStatus === undefined ? {} : { providerStatus: error.providerStatus }),
         ...(error.detail === undefined ? {} : { detail: error.detail }),
+        ...(error.used === undefined ? {} : { used: error.used }),
+        ...(error.limit === undefined ? {} : { limit: error.limit }),
       },
     };
   }

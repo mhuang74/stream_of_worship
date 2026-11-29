@@ -614,6 +614,7 @@ def test_execute_glue_job_drives_stage_to_storing_response(monkeypatch, tmp_path
         descriptor_key=key,
         phase="preparing",
         seed=123456789,
+        mode="fast",
         expected_from_updated_at=updated_at,
         expected_to_updated_at=updated_at,
         provider_contacted=False,
@@ -651,7 +652,10 @@ def test_execute_glue_job_drives_stage_to_storing_response(monkeypatch, tmp_path
 
     monkeypatch.setattr(glue_jobs, "claim_glue_job", lambda *a, **k: (job, True))
     monkeypatch.setattr(glue_jobs, "read_songset_items_for_glue", lambda *a, **k: items())
-    monkeypatch.setattr(glue_jobs, "record_provider_contact", lambda *a, **k: True)
+    import sow_render_worker.glue_delivery as delivery
+
+    monkeypatch.setattr(delivery.db, "record_provider_contact", lambda *a, **k: True)
+    monkeypatch.setattr(delivery.db, "save_glue_route", lambda *a, **k: True)
     monkeypatch.setattr(glue_jobs, "heartbeat_glue_job", lambda *a, **k: True)
     monkeypatch.setattr(glue_jobs, "_sleep", lambda _s: None)
     # The spine re-reads the row after the stage; return the post-stage facts
@@ -669,9 +673,9 @@ def test_execute_glue_job_drives_stage_to_storing_response(monkeypatch, tmp_path
     spine_reads: list[str] = []
     def read_job(conn, job_id, user_id):
         spine_reads.append(job_id)
-        return job if len(spine_reads) == 1 else post_stage
+        return post_stage
 
-    monkeypatch.setattr(glue_jobs, "get_glue_job", read_job)
+    monkeypatch.setattr(delivery.db, "get_glue_job", read_job)
     monkeypatch.setattr(
         glue_jobs,
         "finish_glue_job",
@@ -710,8 +714,9 @@ def test_execute_glue_job_drives_stage_to_storing_response(monkeypatch, tmp_path
         )
 
     monkeypatch.setattr(glue_jobs, "prepare_excerpt", prepare_excerpt)
+    staged = []
     monkeypatch.setattr(
-        glue_jobs, "_load_staging_stage", lambda: (_ for _ in ()).throw(ImportError("absent"))
+        delivery, "staging", lambda conn, current, log, **kwargs: staged.append(current)
     )
 
     transport = FakeTransport()
@@ -734,9 +739,10 @@ def test_execute_glue_job_drives_stage_to_storing_response(monkeypatch, tmp_path
     assert recorded[0]["r2_key"] == f"glues/7/jobs/{JOB_ID}/response.pcm"
     assert phases[-1] == "storing-response"
     assert "storing-response" in phases
-    # The spine re-read the persisted row, found the durable response, and
-    # stopped at storing-response because staging is absent: never "failed".
-    assert len(spine_reads) >= 2, "the spine must re-read the job after the provider stage"
+    # Fast runs the real provider stage once, persists the route, then hands the
+    # durable raw response to free staging; it never falls back to a GPU.
+    assert len(spine_reads) >= 1, "the spine must re-read the job after the provider stage"
+    assert len(staged) == 1
     assert finished == []
 
 

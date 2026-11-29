@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { useLocale } from "@/hooks/useLocale";
 import { useConnectivity } from "@/hooks/useConnectivity";
 import type { SongTheme } from "@/lib/constants";
+import type { GlueCounts } from "@/lib/db/songsets";
 import {
   MoreVertical,
   Edit,
@@ -62,6 +63,7 @@ export interface SongsetRowProps {
   lastCompletedRenderJobId: string | null;
   renderErrorMessage?: string | null;
   failedAt?: Date | null;
+  glueCounts?: GlueCounts;
   onRender?: () => void;
   /** Present ⇒ the kebab shows "Cancel render" instead of "Render" while a
    * job is active. */
@@ -105,6 +107,7 @@ export function SongsetRow({
   lastCompletedRenderJobId,
   renderErrorMessage,
   failedAt,
+  glueCounts = { active: 0, ready: 0, failed: 0 },
   onRender,
   onCancelRender,
   isCancellingRender = false,
@@ -384,6 +387,46 @@ export function SongsetRow({
                   </Badge>
                 )}
               </div>
+              {(glueCounts.active > 0 || glueCounts.ready > 0 || glueCounts.failed > 0) && (
+                <div
+                  className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+                  data-testid="songset-glue-counts"
+                >
+                  {glueCounts.active > 0 && (
+                    <Link
+                      href={`/songsets/${id}`}
+                      className="text-sky-700 hover:underline"
+                    >
+                      {t("glue.counts.generating").replace(
+                        "{count}",
+                        String(glueCounts.active)
+                      )}
+                    </Link>
+                  )}
+                  {glueCounts.ready > 0 && (
+                    <Link
+                      href={`/songsets/${id}`}
+                      className="text-emerald-700 hover:underline"
+                    >
+                      {t("glue.counts.ready").replace(
+                        "{count}",
+                        String(glueCounts.ready)
+                      )}
+                    </Link>
+                  )}
+                  {glueCounts.failed > 0 && (
+                    <Link
+                      href={`/songsets/${id}`}
+                      className="text-amber-700 hover:underline"
+                    >
+                      {t("glue.counts.failed").replace(
+                        "{count}",
+                        String(glueCounts.failed)
+                      )}
+                    </Link>
+                  )}
+                </div>
+              )}
           </div>
         </div>
       </CardContent>

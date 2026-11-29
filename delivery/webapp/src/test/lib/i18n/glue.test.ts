@@ -18,7 +18,10 @@ describe("glue i18n", () => {
     expect(messages["zh-Hant"]["glue.title"]).toBe("生成轉場");
     for (const locale of LOCALES) {
       for (const key of GLUE_KEYS) {
-        const value = messages[locale][key as keyof typeof messages.en].toLowerCase();
+        // "can take an hour or longer" is approved product copy, not the take noun.
+        const value = messages[locale][key as keyof typeof messages.en]
+          .toLowerCase()
+          .replace("can take an hour or longer", "");
         for (const term of JARGON) {
           expect(value, `${locale}:${key}`).not.toContain(term);
         }

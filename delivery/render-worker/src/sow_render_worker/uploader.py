@@ -176,6 +176,54 @@ class R2Uploader:
             except Exception as e:
                 logger.warning("Failed to delete %s: %s", key, e)
 
+    def delete_render_glue_artifacts(self, render_job_id: str) -> None:
+        """Delete only this Render's frozen Glue snapshot copies.
+
+        Lists the exact `renders/{renderJobId}/glue/` prefix (never a sibling
+        such as `renders/{id}/glue-other/`) and deletes the returned keys in
+        bounded batches through the configured client. Successful outputs live
+        outside the prefix and are untouched.
+        """
+        prefix = f"renders/{render_job_id}/glue/"
+        keys: list[str] = []
+        continuation_token: str | None = None
+        while True:
+            params: dict[str, Any] = {
+                "Bucket": self._bucket_name,
+                "Prefix": prefix,
+            }
+            if continuation_token is not None:
+                params["ContinuationToken"] = continuation_token
+            response = self._client.list_objects_v2(**params)
+            for entry in response.get("Contents") or []:
+                key = entry.get("Key")
+                if isinstance(key, str) and key.startswith(prefix):
+                    keys.append(key)
+            if not response.get("IsTruncated"):
+                break
+            continuation_token = response.get("NextContinuationToken")
+            if not continuation_token:
+                break
+
+        for start in range(0, len(keys), 1000):
+            batch = keys[start:start + 1000]
+            result = self._client.delete_objects(
+                Bucket=self._bucket_name,
+                Delete={
+                    "Objects": [{"Key": key} for key in batch],
+                    "Quiet": True,
+                },
+            )
+            errors = (result or {}).get("Errors") or []
+            if errors:
+                detail = ", ".join(
+                    f"{error.get('Key', '?')}:{error.get('Code', 'unknown')}"
+                    for error in errors
+                )
+                raise RuntimeError(
+                    f"Failed to delete {len(errors)} render Glue object(s): {detail}"
+                )
+
     def _put_object(
         self,
         key: str,

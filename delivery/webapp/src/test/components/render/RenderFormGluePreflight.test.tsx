@@ -18,20 +18,16 @@ const preflight: GlueRenderPreflight = {
       toItemId: "item-b",
       fromTitle: "Amazing Grace",
       toTitle: "Holy Holy Holy",
-      reasonCode: "GLUE_PROVIDER_UNKNOWN",
-      jobId: "job-1",
-      jobPhase: "failed",
-      retryKind: "paid",
+      reasonCode: "GLUE_NOT_READY",
+      staleChange: null,
     },
     {
       fromItemId: "item-b",
       toItemId: "item-c",
       fromTitle: "Holy Holy Holy",
       toTitle: "Great Is Thy Faithfulness",
-      reasonCode: "GLUE_RETRY_PROCESSING_FREE",
-      jobId: "job-2",
-      jobPhase: "staging",
-      retryKind: "free",
+      reasonCode: "GLUE_STALE_SNAPSHOT",
+      staleChange: null,
     },
   ],
 }
@@ -77,12 +73,12 @@ describe("RenderForm AI-transition preflight", () => {
     ])
     const links = screen.getAllByRole("link", { name: "Open editor" })
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
-      "/songsets/test-songset#songset-intro",
-      "/songsets/test-songset#songset-outro",
+      "/songsets/test-songset?glueTarget=intro",
+      "/songsets/test-songset?glueTarget=outro",
     ])
   })
 
-  it("renders a blocking panel per Junction with reason, phase, job, and actions", () => {
+  it("renders a blocking panel per Junction with a reason and remedies", () => {
     renderForm()
 
     expect(screen.getByTestId("render-glue-preflight")).toBeInTheDocument()
@@ -91,14 +87,12 @@ describe("RenderForm AI-transition preflight", () => {
     expect(screen.getAllByText("Holy Holy Holy")).toHaveLength(2)
     expect(
       screen.getByText(
-        "The Generated Transition service did not respond. Try another (paid) or open the editor."
+        "The selected Generated Transition audio is unavailable."
       )
     ).toBeInTheDocument()
-    expect(screen.getAllByTestId("render-glue-preflight-phase")[0]).toHaveTextContent("Status: The last attempt did not finish")
-    expect(screen.getAllByTestId("render-glue-preflight-job")[0]).toHaveTextContent("Job: job-1")
 
-    expect(screen.getByRole("button", { name: "Retry (free)" })).toBeInTheDocument()
-    expect(screen.getAllByRole("link", { name: "Try another (paid)" })).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: "Retry (free)" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Try another (paid)" })).not.toBeInTheDocument()
     expect(screen.getAllByRole("link", { name: "Open editor" })[0]).toHaveAttribute(
       "href",
       "/songsets/test-songset?glueItem=item-a"
@@ -118,26 +112,12 @@ describe("RenderForm AI-transition preflight", () => {
 
     expect(screen.getByText("生成轉場需要處理")).toBeInTheDocument()
     expect(
-      screen.getByText("生成轉場服務沒有回應，請再試一次（付費）或開啟編輯器。")
+      screen.getByText("目前無法使用已選取的生成轉場音訊。")
     ).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "免費重試" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "免費重試" })).not.toBeInTheDocument()
     expect(
       screen.getAllByRole("button", { name: "關閉生成轉場，改用一般轉場" })
     ).toHaveLength(2)
-  })
-
-  it("retries a free Junction through the resume endpoint, then re-resolves", async () => {
-    renderForm()
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry (free)" }))
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/glue-jobs/job-2/resume",
-        expect.objectContaining({ method: "POST" })
-      )
-    })
-    await waitFor(() => expect(onGluePreflightChanged).toHaveBeenCalledTimes(1))
   })
 
   it("confirms disabling one Junction and patches only its item", async () => {
@@ -162,7 +142,7 @@ describe("RenderForm AI-transition preflight", () => {
         "/api/songsets/test-songset/items",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ itemId: "item-a", glueEnabled: false }),
+          body: JSON.stringify({ itemId: "item-a", glueActiveTakeId: null }),
         })
       )
     })

@@ -3,10 +3,11 @@ import { auth } from "@/lib/auth";
 import {
   addSongsetItem,
   updateSongsetItem,
-  deleteSongsetItem,
   GlueSelectionError,
   SongsetRenderValidationError,
 } from "@/lib/db/songsets";
+import { deleteSongsetItemWithGlue } from "@/lib/glue/cleanup";
+import { GlueJobRequestError } from "@/lib/glue/errors";
 import { z } from "zod";
 
 const createSongsetItemSchema = z.object({
@@ -19,7 +20,8 @@ const createSongsetItemSchema = z.object({
   tempoRatio: z.number().positive().optional(),
 });
 
-const updateSongsetItemSchema = z.object({
+const updateSongsetItemSchema = z
+  .object({
   itemId: z.string().min(1),
   songId: z.string().min(1).optional(),
   recordingHashPrefix: z.string().optional(),
@@ -28,10 +30,9 @@ const updateSongsetItemSchema = z.object({
   crossfadeDurationSeconds: z.number().optional(),
   keyShiftSemitones: z.number().int().min(-12).max(12).optional(),
   tempoRatio: z.number().positive().optional(),
-  glueEnabled: z.boolean().optional(),
-  glueBeats: z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)]).optional(),
   glueActiveTakeId: z.string().uuid().nullable().optional(),
-});
+})
+  .strict();
 
 export async function POST(
   request: NextRequest,
@@ -158,7 +159,11 @@ export async function DELETE(
     }
 
     const { id } = await params;
-    const deleted = await deleteSongsetItem(itemId, id, Number(session.user.id));
+    const deleted = await deleteSongsetItemWithGlue(
+      itemId,
+      id,
+      Number(session.user.id)
+    );
 
     if (!deleted) {
       return NextResponse.json(
@@ -169,6 +174,12 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof GlueJobRequestError) {
+      return NextResponse.json(
+        { code: error.code, message: error.message },
+        { status: error.status }
+      );
+    }
     console.error("Error deleting songset item:", error);
     return NextResponse.json(
       { error: "Failed to delete songset item" },

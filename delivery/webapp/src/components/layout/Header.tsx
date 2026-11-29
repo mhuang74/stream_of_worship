@@ -18,12 +18,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { LanguageSwitcher } from "@/components/layout/LanguageSwitcher";
+import { GlueNotificationsBell } from "@/components/layout/GlueNotificationsBell";
 import { LogOut, Settings, User, Home } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getMarketingUrl } from "@/lib/marketing-url";
 import { cacheWorshipListDocument } from "@/lib/offline/document-cache";
 
-export function Header() {
+export function Header({ enableGlueVersions = false }: { enableGlueVersions?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const { t, locale } = useLocale();
@@ -108,7 +109,9 @@ export function Header() {
         </nav>
         <div className="ml-auto flex items-center gap-2">
           {user ? (
-            <DropdownMenu>
+            <>
+              {enableGlueVersions && <GlueNotificationsBell />}
+              <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon-sm" className="rounded-full size-8">
                   <Avatar className="size-8">
@@ -154,6 +157,7 @@ export function Header() {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+            </>
           ) : (
             <>
               <Link

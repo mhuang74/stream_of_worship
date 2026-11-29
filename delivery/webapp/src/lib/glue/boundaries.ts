@@ -3,11 +3,12 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/db";
-import { glueJobs, glueTakes, songsets } from "@/db/schema";
+import { glueJobs, glueTakes, songsets, users } from "@/db/schema";
 import { defaultBoundarySettings, songsetBoundaries, type BoundarySettings, type SongsetBoundary, type SongsetBoundarySettings } from "./boundary-types";
 import { deriveGlueTarget, getGlueTargetItems, loadExcerptKeySets, loadGlueItemRows, type GlueResolverItem } from "./quote";
+import type { GlueBeats } from "./descriptor";
 import { readGlueQuota } from "./quota";
-import { glueTakeSelectionError, jobRowFromDb, resolveSongsetBoundaries, takeRowFromDb, type ResolvedSongsetBoundary } from "./resolve";
+import { jobRowFromDb, resolveSongsetBoundaries, takeRowFromDb, type ResolvedSongsetBoundary } from "./resolve";
 
 export async function loadSongsetBoundaries(
   songsetId: string,
@@ -56,42 +57,109 @@ export async function updateSongsetBoundary(
   songsetId: string,
   userId: number,
   target: SongsetBoundary,
-  patch: Partial<BoundarySettings>,
-  expectedDescriptorKey?: string
+  patch: { takeId: string | null }
 ): Promise<"saved" | "not-found" | "stale"> {
   const { mutationDb } = await import("@/db/mutation-db");
   return mutationDb.transaction(async (tx) => {
-    const owner = and(eq(songsets.id, songsetId), eq(songsets.userId, userId));
-    const [row] = await tx.select({ settings: songsets.boundarySettings }).from(songsets)
-      .where(owner).for("update");
+    const [owner] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
+      .for("update");
+    if (!owner) return "not-found";
+    const ownerClause = and(eq(songsets.id, songsetId), eq(songsets.userId, userId));
+    const [row] = await tx
+      .select({ settings: songsets.boundarySettings })
+      .from(songsets)
+      .where(ownerClause)
+      .for("update");
     if (!row) return "not-found";
     const previous = row.settings[target] ?? defaultBoundarySettings;
-    const next = { ...previous, ...patch, revision: randomUUID() };
-    if (patch.takeId) {
+    const next = { ...previous, revision: randomUUID() };
+    const now = new Date();
+
+    if (patch.takeId === null) {
+      // Turn off: clear enabled and both selection pointers, retain beats.
+      next.enabled = false;
+      next.takeId = null;
+      const cleared = previous.takeId;
+      if (next.selections) {
+        next.selections = Object.fromEntries(
+          Object.entries(next.selections).filter(
+            ([, value]) => value !== cleared
+          )
+        );
+      }
+    } else {
       const items = (await loadGlueItemRows([songsetId], userId, tx)).get(songsetId) ?? [];
       const inputs = getGlueTargetItems(items, target);
       if (!inputs) return "stale";
-      const derivation = deriveGlueTarget(target, inputs.from, inputs.to);
-      if (!derivation.ok || (expectedDescriptorKey && derivation.descriptorKey !== expectedDescriptorKey)) {
+      const [take] = await tx
+        .select()
+        .from(glueTakes)
+        .where(and(eq(glueTakes.id, patch.takeId), eq(glueTakes.userId, userId)))
+        .for("share");
+      if (!take || take.status !== "ready" || take.purgedAt !== null || take.r2Key === null) {
         return "stale";
       }
-      const [take] = await tx.select().from(glueTakes)
-        .where(and(eq(glueTakes.id, patch.takeId), eq(glueTakes.userId, userId)));
-      if (glueTakeSelectionError({
-        glueEnabled: next.enabled,
-        hasSuccessor: true,
-        derivation,
-        take: take ? takeRowFromDb(take) : null,
-        ownerUserId: userId,
-      })) return "stale";
-      next.selections = { ...previous.selections, [derivation.descriptorKey]: patch.takeId };
+      const beats = boundaryTakeBeats(take);
+      const audioSha256 = boundaryTakeChecksum(take);
+      if (!((take.seconds ?? 0) > 0) || audioSha256 === null) return "stale";
+      const derivation = deriveGlueTarget(
+        target,
+        { ...inputs.from, glueEnabled: true, glueBeats: beats },
+        inputs.to
+      );
+      if (!derivation.ok || derivation.descriptorJson !== take.descriptorJson) {
+        return "stale";
+      }
+      next.enabled = true;
+      next.beats = beats;
+      next.takeId = take.id;
+      next.selections = {
+        ...previous.selections,
+        [derivation.descriptorKey]: take.id,
+      };
     }
-    const now = new Date();
-    await tx.update(songsets).set({
-      boundarySettings: { ...row.settings, [target]: next },
-      boundaryUpdatedAt: now,
-      updatedAt: now,
-    }).where(owner);
+
+    await tx
+      .update(songsets)
+      .set({
+        boundarySettings: { ...row.settings, [target]: next },
+        boundaryUpdatedAt: now,
+        updatedAt: now,
+      })
+      .where(ownerClause);
     return "saved";
   });
+}
+
+function boundaryTakeBeats(take: typeof glueTakes.$inferSelect): GlueBeats {
+  try {
+    const descriptor: unknown = JSON.parse(take.descriptorJson);
+    if (typeof descriptor === "object" && descriptor !== null && "beats" in descriptor) {
+      const value = descriptor.beats;
+      if (value === 2 || value === 4 || value === 8 || value === 16) return value;
+    }
+  } catch {
+    // fall through
+  }
+  return 8;
+}
+
+function boundaryTakeChecksum(take: typeof glueTakes.$inferSelect): string | null {
+  try {
+    const metrics: unknown = JSON.parse(take.metricsJson);
+    if (
+      typeof metrics === "object" &&
+      metrics !== null &&
+      "audioSha256" in metrics &&
+      typeof metrics.audioSha256 === "string"
+    ) {
+      return metrics.audioSha256;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }

@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePostgresSmokeDb, db, schema } from "@/db";
-import { deleteSongset, deleteSongsetItem } from "@/lib/db/songsets";
-import { glueJobRepository } from "@/lib/glue/jobs";
+import { deleteSongset, deleteSongsetItem, listSongsetSummaries } from "@/lib/db/songsets";
+import { createGlueJobDeps, deleteGlueVersion, describeGlueError, dismissGlueJob, glueJobRepository } from "@/lib/glue/jobs";
 import { readGlueQuota } from "@/lib/glue/quota";
 import { getGlueQuote } from "@/lib/glue/quote";
 import { loadSongsetBoundaries, updateSongsetBoundary } from "@/lib/glue/boundaries";
 import { createRenderGlueSnapshot } from "@/lib/db/songsets";
+import { deleteSongsetItemWithGlue } from "@/lib/glue/cleanup";
 import { preciseTimestamp } from "@/lib/db/timestamps";
 
 vi.mock("@/db/mutation-db", async () => ({ mutationDb: (await import("@/db")).db }));
@@ -18,6 +19,12 @@ let songId: string;
 let songsetId: string;
 let fromItemId: string;
 let toItemId: string;
+
+const snapshotStorage = {
+  headObject: async () => ({ contentLength: 1000, eTag: null }),
+  copyObject: async () => undefined,
+  deleteObjects: async () => undefined,
+};
 
 beforeEach(async () => {
   const [{ id }] = await db.insert(schema.users).values({
@@ -60,7 +67,8 @@ function jobInput() {
     attemptId: randomUUID(),
     pendingTakeId: randomUUID(),
     reservationId: randomUUID(),
-    takeMode: "new-take",
+    mode: "standard" as const,
+    beats: 4 as const,
     descriptorKey: "d".repeat(64),
     descriptorJson: "{}",
     expectedFromUpdatedAt: now,
@@ -76,6 +84,7 @@ async function insertFailedJob(takeOrdinal: number) {
     ...fields,
     id: jobId,
     takeOrdinal,
+    versionNumber: takeOrdinal,
     active: false,
     phase: "failed",
     dispatchState: "dispatched",
@@ -90,6 +99,7 @@ async function insertFailedJob(takeOrdinal: number) {
     id: reservationId,
     userId,
     glueJobId: jobId,
+    mode: "standard",
     state: "consumed",
     consumedAt: failedAt,
   });
@@ -113,9 +123,8 @@ describe("Glue jobs on Postgres", () => {
           steps: [{ sectionIndex: 0, label: "Verse", startSeconds: 0, endSeconds: 12, manualBounds: true }],
         }),
       }).where(eq(schema.songsetItems.id, fromItemId));
-      expect(await updateSongsetBoundary(songsetId, userId, "intro", { enabled: true })).toBe("saved");
-      const quote = await getGlueQuote({ songsetId, userId, target: "intro", takeMode: "new-take" });
-      expect(quote).toMatchObject({ fromItemId, toItemId: fromItemId, generationSeconds: 4 });
+      const quote = await getGlueQuote({ songsetId, userId, target: "intro", beats: 8 });
+      expect(quote).toMatchObject({ fromItemId, toItemId: fromItemId, seconds: 4 });
       const [{ boundarySettings }] = await db.select().from(schema.songsets)
         .where(eq(schema.songsets.id, songsetId));
       const [boundary] = await loadSongsetBoundaries(songsetId, userId, boundarySettings);
@@ -126,14 +135,17 @@ describe("Glue jobs on Postgres", () => {
         beats: 8, toTempoBpm: 120, recording: { contentHash: hash, steps: [[0, 12]] },
       });
       expect(await glueJobRepository.createJobAtomically({
-        ...input, target: "intro", toItemId: fromItemId, descriptorKey: quote!.descriptorKey, descriptorJson,
+        ...input, target: "intro", toItemId: fromItemId, beats: 8,
+        descriptorKey: quote!.descriptorKey, descriptorJson,
       })).toMatchObject({ kind: "created", job: { target: "intro", boundaryItemId: fromItemId } });
       const [stored] = await db.select({
         expected: preciseTimestamp(schema.glueJobs.expectedFromUpdatedAt),
       }).from(schema.glueJobs).where(eq(schema.glueJobs.id, input.jobId));
       expect(stored.expected).toBe("2026-11-23T00:00:00.000099Z");
-      expect(await db.transaction((tx) => createRenderGlueSnapshot(tx, songsetId, userId)))
-        .toMatchObject({ preflight: { glues: [{ target: "intro" }] }, snapshot: [] });
+      expect(await db.transaction((tx) => createRenderGlueSnapshot(
+        tx, songsetId, userId, randomUUID(), snapshotStorage
+      )))
+        .toMatchObject({ preflight: null, snapshot: [] });
       const takeId = randomUUID();
       await db.insert(schema.glueTakes).values({
         id: takeId, userId, descriptorKey: boundary.descriptorKey!, descriptorJson, ordinal: 1,
@@ -143,7 +155,9 @@ describe("Glue jobs on Postgres", () => {
       await db.update(schema.glueJobs).set({ active: false, phase: "ready" })
         .where(eq(schema.glueJobs.id, input.jobId));
       expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId })).toBe("saved");
-      expect(await db.transaction((tx) => createRenderGlueSnapshot(tx, songsetId, userId)))
+      expect(await db.transaction((tx) => createRenderGlueSnapshot(
+        tx, songsetId, userId, randomUUID(), snapshotStorage
+      )))
         .toMatchObject({
           preflight: null,
           snapshot: [{
@@ -153,7 +167,9 @@ describe("Glue jobs on Postgres", () => {
         });
       expect(await deleteSongsetItem(fromItemId, songsetId, userId)).toBe(true);
       expect(await glueJobRepository.findJob(input.jobId, userId)).toMatchObject({ target: "intro" });
-      expect(await db.transaction((tx) => createRenderGlueSnapshot(tx, songsetId, userId)))
+      expect(await db.transaction((tx) => createRenderGlueSnapshot(
+        tx, songsetId, userId, randomUUID(), snapshotStorage
+      )))
         .toEqual({ preflight: null, snapshot: [] });
     } finally {
       await db.delete(schema.recordings).where(eq(schema.recordings.contentHash, hash));
@@ -178,17 +194,193 @@ describe("Glue jobs on Postgres", () => {
     ["incoming junction item", () => deleteSongsetItem(toItemId, songsetId, userId)],
     ["songset", () => deleteSongset(songsetId, userId)],
   ])("keeps quota consumed after deleting the %s", async (_, remove) => {
-    for (let ordinal = 1; ordinal <= 5; ordinal++) {
+    for (let ordinal = 1; ordinal <= 10; ordinal++) {
       await insertFailedJob(ordinal);
     }
 
     expect(await remove()).toBe(true);
     expect(await glueJobRepository.listJobsForSongset(songsetId, userId)).toEqual([]);
     const resetAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
-    expect(await readGlueQuota(userId, now)).toMatchObject({ used: 5, remaining: 0, resetAt });
+    expect(await readGlueQuota(userId, now)).toMatchObject({
+      standard: { used: 10, remaining: 0, resetAt },
+      fast: { used: 0, remaining: 2, resetAt: null },
+    });
     expect(await glueJobRepository.createJobAtomically(jobInput())).toEqual({
       kind: "quota",
+      mode: "standard",
+      used: 10,
+      limit: 10,
       resetAt,
     });
+  });
+});
+
+describe("Glue deletion cleanup", () => {
+  async function insertActiveJob(versionNumber: number) {
+    const input = jobInput();
+    await db.insert(schema.glueJobs).values({
+      ...input,
+      id: input.jobId,
+      versionNumber,
+      takeOrdinal: versionNumber,
+      active: true,
+      phase: "queued",
+      dispatchState: "pending",
+      paidReservationState: "reserved",
+      heartbeatAt: null,
+      nextPollAt: new Date(now.getTime() + 60_000),
+      rawResponseR2Key: `glues/${userId}/jobs/${input.jobId}/response.pcm`,
+    });
+    await db.insert(schema.gluePaidAttempts).values({
+      id: input.reservationId,
+      userId,
+      glueJobId: input.jobId,
+      mode: "standard",
+      state: "reserved",
+    });
+    return input;
+  }
+
+  it("cancels, releases, and deletes pending keys before the item cascade", async () => {
+    const input = await insertActiveJob(20);
+    const deleted: string[] = [];
+    expect(
+      await deleteSongsetItemWithGlue(fromItemId, songsetId, userId, async (keys) => {
+        deleted.push(...keys);
+      })
+    ).toBe(true);
+    expect(deleted).toContain(
+      `glue-simdps-tmp/staged/${userId}/jobs/${input.jobId}/${input.pendingTakeId}.wav`
+    );
+    expect(deleted).toContain(`glues/${userId}/jobs/${input.jobId}/response.pcm`);
+    expect(await glueJobRepository.findJob(input.jobId, userId)).toBeNull();
+    const attempts = await db
+      .select()
+      .from(schema.gluePaidAttempts)
+      .where(eq(schema.gluePaidAttempts.id, input.reservationId));
+    expect(attempts[0]).toMatchObject({ state: "released", glueJobId: null });
+  });
+
+  it("rolls back and keeps the job when R2 deletion fails", async () => {
+    const input = await insertActiveJob(21);
+    await expect(
+      deleteSongsetItemWithGlue(fromItemId, songsetId, userId, async () => {
+        throw new Error("r2 unavailable");
+      })
+    ).rejects.toMatchObject({ code: "GLUE_DELETE_FAILED" });
+    expect(await glueJobRepository.findJob(input.jobId, userId)).toMatchObject({
+      active: true,
+      phase: "queued",
+    });
+    expect(
+      await db.select().from(schema.songsetItems).where(eq(schema.songsetItems.id, fromItemId))
+    ).toHaveLength(1);
+  });
+
+  it("keeps a boundary job when its item is deleted but tombstones its take", async () => {
+    const input = jobInput();
+    const descriptorJson = JSON.stringify({
+      v: 1, target: "intro", model: "music_v2_5", promptVersion: 1, excerptSeconds: 12,
+      simdps: { model: "acestep-v15-base", steps: 100, outerContextSeconds: 2 },
+      beats: 4, toTempoBpm: 120, recording: { contentHash: "a".repeat(64), steps: [[0, 12]] },
+    });
+    const takeId = randomUUID();
+    await db.insert(schema.glueTakes).values({
+      id: takeId, userId, descriptorKey: "boundary-descriptor", descriptorJson, ordinal: 40,
+      seed: 1, status: "ready", r2Key: "glues/boundary.wav", seconds: 4,
+      metricsJson: JSON.stringify({ audioSha256: "a".repeat(64) }),
+    });
+    await db.insert(schema.glueJobs).values({
+      ...input, id: input.jobId, target: "intro", fromItemId: null, toItemId: null,
+      boundaryItemId: fromItemId, versionNumber: 30, takeOrdinal: 30,
+      active: false, phase: "ready",
+      dispatchState: "dispatched", resultingTakeId: takeId, finishedAt: now,
+      descriptorKey: "boundary-descriptor", descriptorJson,
+    });
+    await db.insert(schema.glueNotifications).values({
+      id: randomUUID(), userId, songsetId, jobId: input.jobId, kind: "ready",
+    });
+    const deleted: string[] = [];
+    expect(
+      await deleteSongsetItemWithGlue(fromItemId, songsetId, userId, async (keys) => {
+        deleted.push(...keys);
+      })
+    ).toBe(true);
+    expect(deleted).toContain("glues/boundary.wav");
+    expect(await db.select().from(schema.glueTakes).where(eq(schema.glueTakes.id, takeId)))
+      .toMatchObject([{ purgedAt: expect.any(Date), r2Key: null }]);
+    expect(await glueJobRepository.findJob(input.jobId, userId)).toMatchObject({
+      target: "intro", boundaryItemId: null,
+    });
+    expect(await db.select().from(schema.glueNotifications)
+      .where(eq(schema.glueNotifications.jobId, input.jobId))).toEqual([]);
+  });
+
+  it("retries a failed R2 purge and deletes unrecorded staging keys on dismissal", async () => {
+    const jobId = await insertFailedJob(1);
+    const job = await glueJobRepository.findJob(jobId, userId);
+    const deleteObjects = vi.fn<(keys: readonly string[]) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("R2 unavailable"))
+      .mockResolvedValue(undefined);
+    const deps = { ...createGlueJobDeps(), deleteObjects };
+    await expect(dismissGlueJob({ jobId, userId }, deps).catch(describeGlueError))
+      .resolves.toMatchObject({ status: 502, body: { code: "GLUE_DELETE_FAILED" } });
+    expect(await glueJobRepository.findJob(jobId, userId)).toMatchObject({ dismissedAt: null });
+    await expect(dismissGlueJob({ jobId, userId }, deps)).resolves.toEqual({ jobId, dismissed: true });
+    expect(deleteObjects).toHaveBeenLastCalledWith(expect.arrayContaining([
+      `glue-simdps-tmp/staged/${userId}/jobs/${jobId}/${job?.pendingTakeId}.wav`,
+      `glues/${userId}/${job?.descriptorKey}/take-${job?.pendingTakeId}.wav`,
+    ]));
+  });
+
+  it("counts active, auditionable and failed versions, excluding all saved selections", async () => {
+    const selectedItem = randomUUID();
+    const selectedBoundary = randomUUID();
+    const selectedByDescriptor = randomUUID();
+    const auditionable = randomUUID();
+    const purged = randomUUID();
+    const readyIds = [selectedItem, selectedBoundary, selectedByDescriptor, auditionable, purged];
+    for (const [index, takeId] of readyIds.entries()) {
+      const input = jobInput();
+      await db.insert(schema.glueTakes).values({
+        id: takeId, userId, descriptorKey: input.descriptorKey, descriptorJson: "{}",
+        ordinal: index + 1, seed: 1, status: "ready", seconds: 4,
+        r2Key: takeId === purged ? null : `glues/${takeId}.wav`,
+        purgedAt: takeId === purged ? now : null,
+      });
+      await db.insert(schema.glueJobs).values({
+        ...input, id: input.jobId, versionNumber: index + 1, takeOrdinal: index + 1,
+        pendingTakeId: null, active: false, phase: "ready", dispatchState: "dispatched",
+        resultingTakeId: takeId, finishedAt: now,
+      });
+    }
+    await db.update(schema.songsetItems).set({ glueActiveTakeId: selectedItem })
+      .where(eq(schema.songsetItems.id, fromItemId));
+    await db.update(schema.songsets).set({
+      boundarySettings: {
+        intro: { enabled: true, beats: 4, takeId: selectedBoundary },
+        outro: {
+          enabled: true, beats: 4, takeId: null, selections: { descriptor: selectedByDescriptor },
+        },
+      },
+    }).where(eq(schema.songsets.id, songsetId));
+    await insertActiveJob(20);
+    await insertFailedJob(21);
+    const dismissed = await insertFailedJob(22);
+    await db.update(schema.glueJobs).set({ dismissedAt: now })
+      .where(eq(schema.glueJobs.id, dismissed));
+
+    expect(await listSongsetSummaries(userId, 10, 0)).toMatchObject({
+      songsets: [{ id: songsetId, glueCounts: { active: 1, ready: 1, failed: 1 } }],
+    });
+
+    const [{ id: readyJobId }] = await db.select({ id: schema.glueJobs.id }).from(schema.glueJobs)
+      .where(eq(schema.glueJobs.resultingTakeId, auditionable));
+    const deleteObjects = vi.fn().mockRejectedValue(new Error("R2 unavailable"));
+    const deps = { ...createGlueJobDeps(), deleteObjects };
+    await expect(deleteGlueVersion({ jobId: readyJobId, userId }, deps).catch(describeGlueError))
+      .resolves.toMatchObject({ status: 502, body: { code: "GLUE_DELETE_FAILED" } });
+    expect(await db.select().from(schema.glueTakes).where(eq(schema.glueTakes.id, auditionable)))
+      .toMatchObject([{ purgedAt: null, r2Key: `glues/${auditionable}.wav` }]);
   });
 });

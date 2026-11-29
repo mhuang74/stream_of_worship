@@ -1,9 +1,9 @@
 import "server-only";
 
-import { and, asc, eq, gt, inArray, isNotNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "@/db";
-import { glueJobs, glueTakes, songsetItems } from "@/db/schema";
+import { glueJobs, glueTakes, songsetItems, songsets } from "@/db/schema";
 import { canonicalSixDp } from "@/lib/glue/canonical";
 import type { GlueBeats } from "@/lib/glue/descriptor";
 import {
@@ -20,7 +20,13 @@ import {
   type GlueResolverItem,
 } from "@/lib/glue/quote";
 import { defaultBoundarySettings, hasEnabledBoundary, songsetBoundaries, type GlueTarget, type SongsetBoundary, type SongsetBoundarySettings } from "./boundary-types";
-import { readGlueQuota, type GlueQuota } from "@/lib/glue/quota";
+import {
+  GLUE_STANDARD_IN_FLIGHT_LIMIT,
+  readGlueQuota,
+  type GlueMode,
+  type GlueModeQuota,
+  type GlueQuota,
+} from "@/lib/glue/quota";
 import { describeGlueDescriptorDrift, type GlueStaleChangeDetail } from "@/lib/glue/stale";
 import type { SongsetItemDetail } from "@/lib/db/songsets";
 
@@ -93,6 +99,7 @@ export interface ResolvedGlueJunction {
   glueBeats: GlueBeats;
   descriptorKey: string | null;
   state: ResolvedGlueState;
+  inUseTakeId?: string | null;
   selectedTake: ResolvedGlueTake | null;
   /** What changed since the selected take was made; null unless `state === "stale"`. */
   staleChange: GlueStaleChangeDetail | null;
@@ -127,12 +134,17 @@ export interface GlueTakeRow {
   ordinal: number;
   status: string;
   r2Key: string | null;
+  rawResponseR2Key?: string | null;
   seconds: number | null;
   /** Staged WAV checksum (`metrics_json.audioSha256`); null until ready. */
   audioSha256: string | null;
   metricsJson: string;
   reasonsJson: string;
   createdAt: string;
+  /** Tombstone: the ready audio was permanently deleted. */
+  purgedAt?: string | null;
+  /** Staged WAV byte length, persisted when the take becomes ready. */
+  audioBytes?: number | null;
 }
 
 /** Job row shape accepted by the pure resolver (spec §5.1). */
@@ -142,8 +154,13 @@ export interface GlueJobRow {
   userId: number;
   fromItemId: string;
   toItemId: string;
-  takeMode: string;
+  takeMode?: string;
+  mode?: GlueMode;
+  versionNumber?: number | null;
+  dismissedAt?: string | null;
+  nextPollAt?: string | null;
   descriptorKey: string;
+  descriptorJson: string;
   phase: string;
   active: boolean;
   attemptId: string;
@@ -153,6 +170,7 @@ export interface GlueJobRow {
   errorCode: string | null;
   errorDetail: string | null;
   retryKind: string | null;
+  rawResponseR2Key?: string | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -164,7 +182,7 @@ export interface ResolveGlueJunctionsArgs {
   items: GlueResolverItem[];
   takes: GlueTakeRow[];
   jobs: GlueJobRow[];
-  quota: GlueQuota;
+  quota: GlueQuota | GlueModeQuota;
   cachedExcerptKeys: ReadonlySet<string>;
   rejectedExcerptKeys: ReadonlySet<string>;
 }
@@ -330,8 +348,13 @@ function toJunctionQuote(
  * enabled + ready status + same owner + stored descriptor exactly equal to the
  * freshly derived descriptor.
  */
+function standardQuota(quota: GlueQuota | GlueModeQuota): GlueModeQuota {
+  return "standard" in quota ? quota.standard : quota;
+}
+
 export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGlueJunction[] {
   const { items, takes, jobs, quota, cachedExcerptKeys, rejectedExcerptKeys } = args;
+  const quotaSnapshot = standardQuota(quota);
   const anyActiveJob = jobs.some((job) => job.active);
   const target = args.target ?? "junction";
   const targetJobs = jobs.filter((job) => (job.target ?? "junction") === target);
@@ -344,10 +367,11 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
       toItemId: to?.itemId ?? null,
       glueEnabled: item.glueEnabled,
       glueBeats: item.glueBeats,
-      quotaLimit: quota.limit,
-      quotaUsed: quota.used,
-      quotaRemaining: quota.remaining,
-      quotaResetAt: quota.resetAt,
+      inUseTakeId: item.glueActiveTakeId,
+      quotaLimit: quotaSnapshot.limit,
+      quotaUsed: quotaSnapshot.used,
+      quotaRemaining: quotaSnapshot.remaining,
+      quotaResetAt: quotaSnapshot.resetAt,
       expectedFromUpdatedAt: item.updatedAt,
       expectedToUpdatedAt: to?.updatedAt ?? null,
     } satisfies Partial<ResolvedGlueJunction>;
@@ -397,9 +421,10 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
           .map(toAvailableTake)
       : [];
 
-    if (!item.glueEnabled) {
+    if (!item.glueEnabled && (target !== "junction" || selectedId === null)) {
       return {
         ...base,
+        inUseTakeId: null,
         descriptorKey,
         state: "disabled",
         selectedTake: null,
@@ -415,11 +440,12 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
     if (!derivation.ok) {
       return {
         ...base,
+        inUseTakeId: selectedId,
         descriptorKey: null,
-        state: activeJob
-          ? (activeJob.phase as ResolvedGlueState)
-          : selectedRow
-            ? "stale"
+        state: selectedRow
+          ? "stale"
+          : activeJob
+            ? (activeJob.phase as ResolvedGlueState)
             : "needs-generation",
         selectedTake: null,
         // The rail shows the derivation reason here, not a descriptor diff.
@@ -433,7 +459,7 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
     }
 
     const selectionError = glueTakeSelectionError({
-      glueEnabled: item.glueEnabled,
+      glueEnabled: item.glueEnabled || selectedId !== null,
       hasSuccessor: true,
       derivation,
       take: selectedRow,
@@ -446,10 +472,7 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
     let unavailableReason: GlueUnavailableReason | null = null;
     let staleChange: GlueStaleChangeDetail | null = null;
     let staleTake: ResolvedGlueTake | null = null;
-    if (activeJob) {
-      state = activeJob.phase as ResolvedGlueState;
-      unavailableReason = "active-job";
-    } else if (selectedTake !== null) {
+    if (selectedTake !== null) {
       state = "ready";
     } else if (selectedRow !== null) {
       state = "stale";
@@ -458,6 +481,9 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
         derivation.descriptorJson
       ) : null;
       staleTake = toResolvedTake(selectedRow);
+    } else if (activeJob) {
+      state = activeJob.phase as ResolvedGlueState;
+      unavailableReason = "active-job";
     } else if (
       latestJob !== null &&
       latestJob.phase === "failed" &&
@@ -466,12 +492,13 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
       state = "failed";
     } else {
       state = "needs-generation";
-      if (quota.remaining <= 0) unavailableReason = "quota";
+      if (quotaSnapshot.remaining <= 0) unavailableReason = "quota";
       else if (anyActiveJob) unavailableReason = "active-job";
     }
 
     return {
       ...base,
+      inUseTakeId: selectedId,
       descriptorKey,
       state,
       selectedTake,
@@ -519,10 +546,10 @@ export function resolveSongsetBoundaries(
           availableTakes: [],
           activeJob: null,
           quote: null,
-          quotaLimit: args.quota.limit,
-          quotaUsed: args.quota.used,
-          quotaRemaining: args.quota.remaining,
-          quotaResetAt: args.quota.resetAt,
+          quotaLimit: standardQuota(args.quota).limit,
+          quotaUsed: standardQuota(args.quota).used,
+          quotaRemaining: standardQuota(args.quota).remaining,
+          quotaResetAt: standardQuota(args.quota).resetAt,
           expectedFromUpdatedAt: inputs?.from.updatedAt ?? null,
           expectedToUpdatedAt: inputs?.to?.updatedAt ?? null,
           unavailableReason: null,
@@ -565,11 +592,14 @@ export function takeRowFromDb(row: typeof glueTakes.$inferSelect): GlueTakeRow {
     ordinal: row.ordinal,
     status: row.status,
     r2Key: row.r2Key,
+    rawResponseR2Key: row.rawResponseR2Key,
     seconds: row.seconds,
     audioSha256,
     metricsJson: row.metricsJson,
     reasonsJson: row.reasonsJson,
     createdAt: row.createdAt.toISOString(),
+    purgedAt: toIso(row.purgedAt),
+    audioBytes: row.audioBytes === null ? null : Number(row.audioBytes),
   };
 }
 
@@ -580,8 +610,12 @@ export function jobRowFromDb(row: typeof glueJobs.$inferSelect): GlueJobRow {
     target: row.target,
     fromItemId: row.fromItemId ?? row.boundaryItemId ?? "",
     toItemId: row.toItemId ?? row.boundaryItemId ?? "",
-    takeMode: row.takeMode,
+    mode: row.mode === "fast" ? "fast" : "standard",
+    versionNumber: row.versionNumber,
+    dismissedAt: toIso(row.dismissedAt),
+    nextPollAt: toIso(row.nextPollAt),
     descriptorKey: row.descriptorKey,
+    descriptorJson: row.descriptorJson,
     phase: row.phase,
     active: row.active,
     attemptId: row.attemptId,
@@ -591,6 +625,7 @@ export function jobRowFromDb(row: typeof glueJobs.$inferSelect): GlueJobRow {
     errorCode: row.errorCode,
     errorDetail: row.errorDetail,
     retryKind: row.retryKind,
+    rawResponseR2Key: row.rawResponseR2Key,
     createdAt: row.createdAt.toISOString(),
     startedAt: toIso(row.startedAt),
     finishedAt: toIso(row.finishedAt),
@@ -735,4 +770,352 @@ export async function selectGlueTake(
   // loaded at call time, after both modules have initialized.
   const { selectGlueTake: select } = await import("@/lib/db/songsets");
   return select(itemId, songsetId, userId, takeId);
+}
+
+// ---------------------------------------------------------------------------
+// Stable-target version list (spec: specs/async_ai_transition_with_slots_v2.md §4)
+// ---------------------------------------------------------------------------
+
+export interface ResolvedGlueSlotTake {
+  id: string;
+  seconds: number;
+  createdAt: string;
+  status: "ready" | "check";
+  stale: boolean;
+}
+
+export interface ResolvedGlueSlot {
+  jobId: string;
+  mode: GlueMode;
+  beats: GlueBeats;
+  phase: GlueJobPhaseWire;
+  active: boolean;
+  elapsedSeconds: number;
+  createdAt: string;
+  errorCode: string | null;
+  errorDetail: string | null;
+  take: ResolvedGlueSlotTake | null;
+  inUse: boolean;
+  /** Dismissing this history row also deletes retained raw/staged objects. */
+  willPurge?: boolean;
+}
+
+export type GlueJobPhaseWire =
+  | "queued"
+  | "preparing"
+  | "uploading"
+  | "composing"
+  | "storing-response"
+  | "staging"
+  | "ready"
+  | "failed"
+  | "cancelled"
+  | "dispatch-failed";
+
+export interface ResolvedGlueTargetSlots {
+  target: GlueTarget;
+  fromItemId: string;
+  toItemId: string | null;
+  inUseTakeId: string | null;
+  versions: ResolvedGlueSlot[];
+  history: ResolvedGlueSlot | null;
+  unavailableReason: GlueUnavailableReason | null;
+}
+
+/** Stable target identity: junctions by outgoing item, boundaries by Songset. */
+export function glueTargetIdentityKey(target: GlueTarget, fromItemId: string | null): string {
+  return target === "junction" ? `junction:${fromItemId ?? ""}` : target;
+}
+
+const UNSUCCESSFUL_HISTORY_PHASES = new Set(["failed", "cancelled", "dispatch-failed"]);
+
+function parseJobBeats(row: GlueJobRow): GlueBeats {
+  return descriptorJsonBeats(row.descriptorJson);
+}
+
+function parseTakeDescriptorBeats(take: GlueTakeRow): GlueBeats {
+  const beats = parseTakeBeats(take);
+  return beats === 2 || beats === 4 || beats === 8 || beats === 16 ? beats : 4;
+}
+
+function descriptorJsonBeats(descriptorJson: string): GlueBeats {
+  try {
+    const descriptor: unknown = JSON.parse(descriptorJson);
+    if (typeof descriptor === "object" && descriptor !== null && "beats" in descriptor) {
+      const beats = (descriptor as { beats?: unknown }).beats;
+      if (beats === 2 || beats === 4 || beats === 8 || beats === 16) return beats;
+    }
+  } catch {
+    // fall through
+  }
+  return 4;
+}
+
+function takeQaStatus(take: GlueTakeRow): "ready" | "check" {
+  try {
+    const metrics: unknown = JSON.parse(take.metricsJson);
+    if (
+      typeof metrics === "object" &&
+      metrics !== null &&
+      "status" in metrics &&
+      metrics.status === "check"
+    ) {
+      return "check";
+    }
+  } catch {
+    // treat unreadable metrics as ready
+  }
+  return "ready";
+}
+
+function takeIsReady(take: GlueTakeRow | undefined): take is GlueTakeRow {
+  return (
+    take !== undefined &&
+    take.status === "ready" &&
+    take.r2Key !== null &&
+    (take.seconds ?? 0) > 0 &&
+    (take.purgedAt ?? null) === null
+  );
+}
+
+function slotElapsed(job: GlueJobRow, now: Date): number {
+  const end = job.finishedAt === null ? now.getTime() : new Date(job.finishedAt).getTime();
+  return Math.max(0, Math.floor((end - new Date(job.createdAt).getTime()) / 1000));
+}
+
+function slotTakeStaleness(args: {
+  target: GlueTarget;
+  take: GlueTakeRow;
+  from: GlueResolverItem;
+  to: GlueResolverItem | null;
+}): boolean {
+  const beats = parseTakeDescriptorBeats(args.take);
+  const derivation = deriveGlueTarget(
+    args.target,
+    { ...args.from, glueBeats: beats, glueEnabled: true },
+    args.to
+  );
+  return !derivation.ok || derivation.descriptorJson !== args.take.descriptorJson;
+}
+
+function unavailableReasonFor(
+  target: GlueTarget,
+  items: readonly GlueResolverItem[],
+  from: GlueResolverItem | undefined,
+  to: GlueResolverItem | null
+): GlueUnavailableReason | null {
+  if (target === "junction" && to === null) return "no-next";
+  if (from === undefined) return "no-analysis";
+  const derivation = deriveGlueTarget(target, from, to);
+  return derivation.ok ? null : derivation.reason;
+}
+
+export interface ResolveGlueTargetSlotsArgs {
+  items: GlueResolverItem[];
+  takes: GlueTakeRow[];
+  jobs: GlueJobRow[];
+  settings?: SongsetBoundarySettings;
+  now?: Date;
+}
+
+/**
+ * Pure stable-target projection. Version capacity counts active requests and
+ * retained ready takes; failed/cancelled/dispatch-failed jobs are outside the
+ * cap and surface as at most one newest history entry.
+ */
+export function resolveGlueTargetSlots(
+  args: ResolveGlueTargetSlotsArgs
+): ResolvedGlueTargetSlots[] {
+  const now = args.now ?? new Date();
+  const takesById = new Map(args.takes.map((take) => [take.id, take] as const));
+  const targets: Array<{
+    target: GlueTarget;
+    fromItemId: string;
+    toItemId: string | null;
+    inUseTakeId: string | null;
+    from: GlueResolverItem | undefined;
+    to: GlueResolverItem | null;
+  }> = [];
+
+  for (let index = 0; index < args.items.length; index += 1) {
+    const item = args.items[index];
+    targets.push({
+      target: "junction",
+      fromItemId: item.itemId,
+      toItemId: args.items[index + 1]?.itemId ?? null,
+      inUseTakeId: item.glueActiveTakeId,
+      from: item,
+      to: args.items[index + 1] ?? null,
+    });
+  }
+  for (const target of songsetBoundaries) {
+    const inputs = getGlueTargetItems(args.items, target);
+    const config = args.settings?.[target] ?? defaultBoundarySettings;
+    const derivation = inputs ? deriveGlueTarget(target, inputs.from, inputs.to) : null;
+    const selectedByDescriptor =
+      derivation?.ok ? config.selections?.[derivation.descriptorKey] ?? null : null;
+    targets.push({
+      target,
+      fromItemId: inputs?.from.itemId ?? "",
+      toItemId: null,
+      inUseTakeId: config.enabled ? selectedByDescriptor ?? config.takeId : null,
+      from: inputs?.from,
+      to: inputs?.to ?? null,
+    });
+  }
+
+  return targets.map((target) => {
+    const targetJobs = args.jobs.filter((job) => {
+      const jobTarget = job.target ?? "junction";
+      if (jobTarget !== target.target) return false;
+      return target.target !== "junction" || job.fromItemId === target.fromItemId;
+    });
+    // `job.fromItemId` for boundaries is the boundary item, which is not
+    // identity; only target distinguishes Intro/Outro history.
+    const visible = targetJobs
+      .filter((job) => (job.dismissedAt ?? null) === null)
+      .filter((job) => {
+        if (job.active) return true;
+        const take = job.resultingTakeId ? takesById.get(job.resultingTakeId) : undefined;
+        return takeIsReady(take);
+      })
+      .sort((left, right) =>
+        new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
+      );
+
+    const toSlot = (job: GlueJobRow): ResolvedGlueSlot => {
+      const take = job.resultingTakeId ? takesById.get(job.resultingTakeId) : undefined;
+      const ready = takeIsReady(take);
+      return {
+        jobId: job.id,
+        mode: job.mode ?? "standard",
+        beats: parseJobBeats(job),
+        phase: job.phase as GlueJobPhaseWire,
+        active: job.active,
+        elapsedSeconds: slotElapsed(job, now),
+        createdAt: job.createdAt,
+        errorCode: job.errorCode,
+        errorDetail: job.errorDetail,
+        take: ready
+          ? {
+              id: take.id,
+              seconds: canonicalSixDp(take.seconds ?? 0),
+              createdAt: take.createdAt,
+              status: takeQaStatus(take),
+              stale:
+                target.from === undefined ||
+                slotTakeStaleness({
+                  target: target.target,
+                  take,
+                  from: target.from,
+                  to: target.to,
+                }),
+            }
+          : null,
+        inUse: target.inUseTakeId !== null && take !== undefined && take.id === target.inUseTakeId,
+        willPurge:
+          (job.rawResponseR2Key ?? null) !== null ||
+          (take !== undefined &&
+            ((take.r2Key ?? null) !== null || (take.rawResponseR2Key ?? null) !== null)),
+      };
+    };
+
+    const versions = visible
+      .map(toSlot)
+      .sort((left, right) => {
+        if (left.inUse !== right.inUse) return left.inUse ? -1 : 1;
+        return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
+      });
+
+    const historyJob = targetJobs
+      .filter((job) => (job.dismissedAt ?? null) === null)
+      .filter((job) => UNSUCCESSFUL_HISTORY_PHASES.has(job.phase))
+      .filter((job) => {
+        const take = job.resultingTakeId ? takesById.get(job.resultingTakeId) : undefined;
+        return !takeIsReady(take);
+      })
+      .sort((left, right) =>
+        new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
+      )[0];
+
+    return {
+      target: target.target,
+      fromItemId: target.fromItemId,
+      toItemId: target.toItemId,
+      inUseTakeId: target.inUseTakeId,
+      versions,
+      history: historyJob ? toSlot(historyJob) : null,
+      unavailableReason: unavailableReasonFor(target.target, args.items, target.from, target.to),
+    };
+  });
+}
+
+/** The only DB reader for the stable-target version projection. */
+export async function loadResolvedGlueTargets(
+  songsetId: string,
+  userId: number
+): Promise<{
+  targets: ResolvedGlueTargetSlots[];
+  quota: GlueQuota;
+  standardInFlight: { used: number; limit: number };
+}> {
+  const [owned] = await db
+    .select({ id: songsets.id })
+    .from(songsets)
+    .where(and(eq(songsets.id, songsetId), eq(songsets.userId, userId)))
+    .limit(1);
+  if (!owned) throw new Error("Songset not found");
+  const items = (await loadGlueItemRows([songsetId], userId)).get(songsetId) ?? [];
+  const [jobRows, quota, [standardActive]] = await Promise.all([
+    db
+      .select()
+      .from(glueJobs)
+      .where(and(eq(glueJobs.songsetId, songsetId), eq(glueJobs.userId, userId)))
+      .orderBy(desc(glueJobs.createdAt)),
+    readGlueQuota(userId),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(glueJobs)
+      .where(
+        and(
+          eq(glueJobs.userId, userId),
+          eq(glueJobs.active, true),
+          eq(glueJobs.mode, "standard"),
+          isNull(glueJobs.dismissedAt)
+        )
+      ),
+  ]);
+  const jobs = jobRows.map(jobRowFromDb);
+  const takeIds = new Set<string>();
+  for (const job of jobs) {
+    if (job.resultingTakeId) takeIds.add(job.resultingTakeId);
+  }
+  for (const item of items) {
+    if (item.glueActiveTakeId) takeIds.add(item.glueActiveTakeId);
+  }
+  const settings = items[0]?.boundarySettings;
+  if (settings) {
+    for (const target of songsetBoundaries) {
+      const config = settings[target];
+      if (config?.takeId) takeIds.add(config.takeId);
+      for (const id of Object.values(config?.selections ?? {})) takeIds.add(id);
+    }
+  }
+  const takeRows =
+    takeIds.size > 0
+      ? await db.select().from(glueTakes).where(inArray(glueTakes.id, [...takeIds]))
+      : [];
+  return {
+    targets: resolveGlueTargetSlots({
+      items,
+      takes: takeRows.map(takeRowFromDb),
+      jobs,
+      settings,
+    }),
+    quota,
+    standardInFlight: {
+      used: Number(standardActive?.count ?? 0),
+      limit: GLUE_STANDARD_IN_FLIGHT_LIMIT,
+    },
+  };
 }

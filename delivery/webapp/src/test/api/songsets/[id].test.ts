@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { GET, PATCH, DELETE } from "@/app/api/songsets/[id]/route";
 import { auth } from "@/lib/auth";
-import { getSongsetEditorData, updateSongset, deleteSongset } from "@/lib/db/songsets";
+import { getSongsetEditorData, updateSongset } from "@/lib/db/songsets";
+import { deleteSongsetWithGlue } from "@/lib/glue/cleanup";
 import { NextRequest } from "next/server";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -17,8 +18,8 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/db/songsets", () => ({
   getSongsetEditorData: vi.fn(),
   updateSongset: vi.fn(),
-  deleteSongset: vi.fn(),
 }));
+vi.mock("@/lib/glue/cleanup", () => ({ deleteSongsetWithGlue: vi.fn() }));
 
 function createMockRequest(url: string, options?: RequestInit): NextRequest {
   const request = new Request(url, options) as unknown as NextRequest;
@@ -323,7 +324,7 @@ describe("DELETE /api/songsets/[id]", () => {
       user: { id: 1 },
     } as any);
 
-    vi.mocked(deleteSongset).mockResolvedValue(true);
+    vi.mocked(deleteSongsetWithGlue).mockResolvedValue(true);
 
     const request = createMockRequest("http://localhost:3000/api/songsets/songset-1", {
       method: "DELETE",
@@ -333,6 +334,7 @@ describe("DELETE /api/songsets/[id]", () => {
     expect(response.status).toBe(200);
     const data = await response.json();
     expect(data.success).toBe(true);
+    expect(deleteSongsetWithGlue).toHaveBeenCalledWith("songset-1", 1);
   });
 
   it("returns 404 when songset not found", async () => {
@@ -340,7 +342,7 @@ describe("DELETE /api/songsets/[id]", () => {
       user: { id: 1 },
     } as any);
 
-    vi.mocked(deleteSongset).mockResolvedValue(false);
+    vi.mocked(deleteSongsetWithGlue).mockResolvedValue(false);
 
     const request = createMockRequest("http://localhost:3000/api/songsets/songset-1", {
       method: "DELETE",
@@ -357,7 +359,7 @@ describe("DELETE /api/songsets/[id]", () => {
       user: { id: 1 },
     } as any);
 
-    vi.mocked(deleteSongset).mockRejectedValue(new Error("Database error"));
+    vi.mocked(deleteSongsetWithGlue).mockRejectedValue(new Error("Database error"));
 
     const request = createMockRequest("http://localhost:3000/api/songsets/songset-1", {
       method: "DELETE",

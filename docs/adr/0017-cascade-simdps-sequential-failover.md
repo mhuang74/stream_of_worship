@@ -1,5 +1,7 @@
 # Cascade Failover Is Strictly Sequential and Starts With RunPod
 
+ADR 0020 supersedes this ADR's synchronous cascade order and timing windows for Standard jobs: Standard is Modal then RunPod, submitted asynchronously and recovered by a durable sweep. ElevenLabs is Fast-only, never a Standard stage. The salvage-only, no-resubmission, and one-submission-per-backend rules remain in force.
+
 ADR 0016 authorized ElevenLabs followed by a Modal-first GPU hedge. Replace that with `cascade-simdps`: RunPod gets `SOW_GLUE_SIMDPS_SECONDS` (default 120) from its own submission, Modal gets the same window after RunPod produced no verified result, and ElevenLabs gets `SOW_GLUE_ELEVENLABS_SECONDS` (default 60) last. The provider selector, deploy scripts and webapp quote are unchanged; the policy name lives in the route's `policy` field and fresh routes are written as version 3.
 
 The hedge in ADR 0016 starts two L4 calls before the first is cancelled, so a slow queue bills twice for one Job. Sequential windows cost at most one GPU call at a time and make the order match cost and latency expectations: RunPod is the cheaper queue, Modal is the fallback for a RunPod outage or queue stall, and ElevenLabs is the last resort. The tradeoff is a longer worst case — RunPod's 120 seconds are always spent before Modal starts — which the two-window arithmetic against the 780-second Lambda budget bounds.

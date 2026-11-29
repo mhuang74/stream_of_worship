@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { SongsetEditor } from "@/components/songset/SongsetEditor";
@@ -8,7 +8,8 @@ import { SongCardData } from "@/components/songset/SongCard";
 import { SongListItem } from "@/components/songset/SongList";
 import type { SongArrangement, RecordingSection, ArrangementItemInput } from "@/lib/arrangements";
 import type { ResolvedGlueJunction, ResolvedSongsetBoundary } from "@/lib/glue/resolve";
-import type { BoundarySettings, SongsetBoundary } from "@/lib/glue/boundary-types";
+import type { SongsetBoundary } from "@/lib/glue/boundary-types";
+import { songsetBoundaryRowId } from "@/lib/glue/boundary-types";
 import { glueForAdjacency } from "@/lib/glue/draft";
 import {
   buildSnappedSteps,
@@ -29,6 +30,8 @@ import { OfflineStatus } from "@/components/play/OfflineStatus";
 import { unlockAudioContext } from "@/lib/audio/audio-context";
 import { useSongsetListen } from "@/contexts/SongsetListenContext";
 import { useRenderJobWatch, type RenderJobSnapshot } from "@/hooks/useRenderJobWatch";
+import { useGlueSlots } from "@/hooks/useGlueSlots";
+import type { GlueApiError } from "@/lib/glue/client";
 import { isOfflineSupportedOnCurrentDevice } from "@/lib/offline/artifact-cache";
 import { downloadOfflineArtifacts, NoArtifactsError } from "@/lib/offline/download-offline";
 import { SONGSET_MAX_SONGS } from "@/lib/constants";
@@ -138,6 +141,7 @@ interface SongsetEditorClientProps {
   songsetId: string;
   initialData: ApiResponse;
   enableSongsetBoundaries?: boolean;
+  enableGlueVersions?: boolean;
 }
 
 /** Arrangement input shape shared with the canonical duration helpers. */
@@ -357,7 +361,12 @@ function applySavedArrangement(
   };
 }
 
-export function SongsetEditorClient({ songsetId, initialData, enableSongsetBoundaries = false }: SongsetEditorClientProps) {
+export function SongsetEditorClient({
+  songsetId,
+  initialData,
+  enableSongsetBoundaries = false,
+  enableGlueVersions = false,
+}: SongsetEditorClientProps) {
   const router = useRouter();
   const backToList = useSongsetListBack();
   const { t } = useLocale();
@@ -368,6 +377,7 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
   const isNew = searchParams.get("new") === "true";
   const highlightSongParam = searchParams.get("highlightSong");
   const glueItemParam = searchParams.get("glueItem");
+  const glueTargetParam = searchParams.get("glueTarget");
   const [highlightSongId, setHighlightSongId] = useState<string | null>(
     highlightSongParam
   );
@@ -390,7 +400,6 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
     latestRenderJobEstimatedTotalSeconds: initialData.latestRenderJobEstimatedTotalSeconds,
   }));
   const [items, setItems] = useState<SongListItem[]>(() => initialData.items.map(toSongListItem));
-  const [boundaries, setBoundaries] = useState(initialData.boundaries ?? []);
   // Offline index record (client-only): cached ⇒ offline-copy play entry.
   const [isOfflineAvailable, setIsOfflineAvailable] = useState(false);
   useEffect(() => {
@@ -466,6 +475,11 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
   }, []);
   const isItemMutationPending = pendingItemMutations > 0;
   const isSongsetFull = items.length >= SONGSET_MAX_SONGS;
+  const glueSlots = useGlueSlots(songsetId, {
+    enabled: enableGlueVersions,
+    songsetName: songset?.name ?? initialData.name,
+  });
+  const standardInFlight = glueSlots.standardInFlight;
   const [shareDialogOpen, setShareDialogOpen] = useState(searchParams.get("share") === "true");
   const autoOpenDoneRef = useRef(false);
   const isShare = searchParams.get("share") === "true";
@@ -686,11 +700,40 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
     const target = items.find((item) => item.id === glueItemParam);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot deep-link open; the ephemeral param is stripped immediately after
     if (target) setEditingArrangementItemId(target.id);
+    if (target) {
+      window.setTimeout(() => {
+        document
+          .getElementById("arrangement-glue")
+          ?.scrollIntoView({ block: "center", behavior: "smooth" });
+      }, 100);
+    }
     const next = new URLSearchParams(searchParams.toString());
     next.delete("glueItem");
     const query = next.toString();
     router.replace(`/songsets/${songsetId}${query ? `?${query}` : ""}`);
   }, [glueItemParam, items, songsetId, searchParams, router]);
+
+  // A notification for Intro/Outro lands on the corresponding boundary list.
+  useEffect(() => {
+    if (!glueTargetParam) return;
+    const rowId =
+      glueTargetParam === "intro"
+        ? songsetBoundaryRowId("intro")
+        : glueTargetParam === "outro"
+          ? songsetBoundaryRowId("outro")
+          : null;
+    if (rowId) {
+      window.setTimeout(() => {
+        const element = document.getElementById(rowId);
+        element?.scrollIntoView({ block: "center", behavior: "smooth" });
+        element?.focus();
+      }, 100);
+    }
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete("glueTarget");
+    const query = next.toString();
+    router.replace(`/songsets/${songsetId}${query ? `?${query}` : ""}`);
+  }, [glueTargetParam, songsetId, searchParams, router]);
 
   const touchUpdatedAt = useCallback(() => {
     const now = new Date().toISOString();
@@ -730,7 +773,6 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
     if (!response.ok) throw new Error("Songset refresh failed");
     const authoritative: ApiResponse = await response.json();
     commitItems(authoritative.items.map(toSongListItem));
-    setBoundaries(authoritative.boundaries ?? []);
     setSongset((prev) =>
       prev
         ? {
@@ -760,29 +802,44 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
     await readItemLayout().catch(reportRefreshFailure);
   }, [readItemLayout, runItemMutation, t]);
 
-  const updateBoundary = useCallback(async (target: SongsetBoundary, patch: Partial<BoundarySettings>) => {
-    await runItemMutation(async () => {
-      const response = await fetch(`/api/songsets/${songsetId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ boundary: { target, ...patch } }),
-      });
-      if (!response.ok) throw new Error("Boundary update failed");
-      const authoritative: ApiResponse = await response.json();
-      commitItems(authoritative.items.map(toSongListItem));
-      setBoundaries(authoritative.boundaries ?? []);
-      setSongset((previous) => previous && {
-        ...previous,
-        updatedAt: authoritative.updatedAt,
-        durationSeconds: authoritative.durationSeconds,
-        renderState: authoritative.renderState,
-        isArtifactsStale: authoritative.renderState === "stale",
-      });
-    });
-  }, [commitItems, runItemMutation, songsetId]);
-
-  const refreshBoundaries = useCallback(
-    () => runItemMutation(refreshItemLayout), [runItemMutation, refreshItemLayout]
+  const updateBoundary = useCallback(
+    (target: SongsetBoundary, takeId: string | null): Promise<GlueApiError | null> =>
+      runItemMutation(async () => {
+        const response = await fetch(`/api/songsets/${songsetId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ boundary: { target, takeId } }),
+        });
+        if (!response.ok) {
+          const body = (await response.json().catch(() => null)) as {
+            code?: unknown;
+            message?: unknown;
+            error?: unknown;
+          } | null;
+          return {
+            httpStatus: response.status,
+            code: typeof body?.code === "string" ? body.code : "GLUE_ERROR",
+            message:
+              typeof body?.message === "string"
+                ? body.message
+                : typeof body?.error === "string"
+                  ? body.error
+                  : "Boundary update failed",
+          };
+        }
+        const authoritative: ApiResponse = await response.json();
+        commitItems(authoritative.items.map(toSongListItem));
+        setSongset((previous) => previous && {
+          ...previous,
+          updatedAt: authoritative.updatedAt,
+          durationSeconds: authoritative.durationSeconds,
+          renderState: authoritative.renderState,
+          isArtifactsStale: authoritative.renderState === "stale",
+        });
+        await glueSlots.refresh();
+        return null;
+      }),
+    [commitItems, glueSlots, runItemMutation, songsetId]
   );
 
   // Handle item reorder (optimistic)
@@ -982,41 +1039,60 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
     [commitItemLayout, runItemMutation, songsetId, markStale, t]
   );
 
-  // Generated Transition switch/beat changes: free PATCH, no job and no quota. The
-  // sheet rolls its optimistic state back when this rejects.
+  // Generated Transition selection: `Use` persists one take id, `Turn off`
+  // sends null. The full songset refresh follows so duration and render state
+  // update from the server, not from an item-only echo.
   const handleUpdateGlue = useCallback(
-    async (
-      itemId: string,
-      patch: {
-        glueEnabled?: boolean;
-        glueBeats?: 2 | 4 | 8 | 16;
-        glueActiveTakeId?: string | null;
-      }
-    ) => runItemMutation(async () => {
-      let response: Response;
-      try {
-        response = await fetch(`/api/songsets/${songsetId}/items`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ itemId, ...patch }),
-        });
-      } catch {
-        throw new Error(t("glue.error.save"));
-      }
+    async (itemId: string, takeId: string | null): Promise<GlueApiError | null> => {
+      const result = await runItemMutation(async () => {
+        let response: Response;
+        try {
+          response = await fetch(`/api/songsets/${songsetId}/items`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ itemId, glueActiveTakeId: takeId }),
+          });
+        } catch {
+          return {
+            httpStatus: 0,
+            code: "GLUE_NETWORK",
+            message: t("glue.error.save"),
+          } satisfies GlueApiError;
+        }
 
-      if (!response.ok) {
-        throw new Error(t("glue.error.save"));
-      }
+        if (!response.ok) {
+          const body = (await response.json().catch(() => null)) as {
+            code?: unknown;
+            message?: unknown;
+            error?: unknown;
+          } | null;
+          return {
+            httpStatus: response.status,
+            code: typeof body?.code === "string" ? body.code : "GLUE_ERROR",
+            message:
+              typeof body?.message === "string"
+                ? body.message
+                : typeof body?.error === "string"
+                  ? body.error
+                  : t("glue.error.save"),
+          } satisfies GlueApiError;
+        }
 
-      const detail = (await response.json().catch(() => null)) as
-        | ApiSongsetItem
-        | null;
-      if (detail) {
-        commitItemLayout(applyItemWriteDetail(itemsRef.current, itemId, detail));
+        const detail = (await response.json().catch(() => null)) as
+          | ApiSongsetItem
+          | null;
+        if (detail) {
+          commitItemLayout(applyItemWriteDetail(itemsRef.current, itemId, detail));
+        }
+        return null;
+      });
+      if (result === null) {
+        await refreshItemLayout();
+        await glueSlots.refresh();
       }
-      markStale();
-    }),
-    [commitItemLayout, runItemMutation, songsetId, markStale, t]
+      return result;
+    },
+    [commitItemLayout, glueSlots, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   // Save the sheet's draft as this item's arrangement (one PUT; no autosave,
@@ -1106,9 +1182,6 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
         });
         commitItemLayout(applyItemWriteDetail(nextItems, savedItemId, detail));
         markStale();
-        if (enableSongsetBoundaries && arrangementChanged) {
-          setBoundaries((previous) => previous.filter((boundary) => boundary.fromItemId !== savedItemId));
-        }
         if (needsGlueRefresh || (enableSongsetBoundaries && arrangementChanged)) await refreshItemLayout();
       });
       toast.success(
@@ -1344,6 +1417,28 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
   }
   return (
     <>
+      {enableGlueVersions && (
+        <p role="status" aria-live="polite" className="sr-only" data-testid="glue-slots-summary">
+          {glueSlots.summary ?? ""}
+        </p>
+      )}
+      {glueSlots.canRefresh && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-800"
+          data-testid="glue-slots-refresh"
+        >
+          <span>{t("glue.slots.loadFailed")}</span>
+          <button
+            type="button"
+            onClick={() => void glueSlots.refresh()}
+            disabled={glueSlots.refreshing}
+            className="rounded-md border border-border bg-background px-2 py-1 text-[11px] disabled:opacity-60"
+          >
+            {t("glue.slots.refresh")}
+          </button>
+        </div>
+      )}
       <SongsetEditor
         songset={songset}
         items={items}
@@ -1371,12 +1466,12 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
         highlightSongId={highlightSongId}
         onHighlightConsumed={() => setHighlightSongId(null)}
         isOfflineAvailable={isOfflineAvailable}
-        boundaryRows={enableSongsetBoundaries ? {
+        boundaryRows={enableSongsetBoundaries && enableGlueVersions ? {
           songsetId,
-          boundaries,
           disabled: isItemMutationPending || connectivity !== "online",
-          onSave: updateBoundary,
-          onRefresh: refreshBoundaries,
+          onSelect: updateBoundary,
+          glue: glueSlots,
+          standardInFlight,
         } : undefined}
         offlineStatusSlot={
           songset && renderJobR2Keys ? (
@@ -1414,6 +1509,9 @@ export function SongsetEditorClient({ songsetId, initialData, enableSongsetBound
           items={items}
           onSave={handleSaveArrangement}
           songsetId={songsetId}
+          glueSlots={enableGlueVersions ? glueSlots : undefined}
+          glueTarget={glueSlots.targetFor("junction", editingArrangementItem.id)}
+          standardInFlight={standardInFlight}
           onUpdateGlue={handleUpdateGlue}
         />
       )}

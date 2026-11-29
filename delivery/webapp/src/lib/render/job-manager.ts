@@ -4,6 +4,7 @@ import { renderJobs, songsets } from "@/db/schema";
 import { eq, and, lt, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { normalizeFontFamily } from "@/lib/constants";
+import { createR2ClientFromEnv } from "@/lib/r2/client";
 import {
   createRenderGlueSnapshot,
   getSongsetRenderMetrics,
@@ -155,9 +156,11 @@ export async function createRenderJob(
   // Revalidate the selected Glue takes and freeze their snapshot inside the
   // same transaction that writes the job: a later take selection can never
   // mutate an already-created job (spec §5.5).
+  let snapshotCopied = false;
   const job = await mutationDb.transaction(async (tx) => {
-    const gluePlan = await createRenderGlueSnapshot(tx, input.songsetId, userId);
+    const gluePlan = await createRenderGlueSnapshot(tx, input.songsetId, userId, id);
     requireGlueRenderReady(input.songsetId, userId, gluePlan.preflight, "create");
+    snapshotCopied = gluePlan.snapshot.length > 0;
 
     const [inserted] = await tx
       .insert(renderJobs)
@@ -204,6 +207,11 @@ export async function createRenderJob(
       .where(eq(songsets.id, input.songsetId));
 
     return inserted;
+  }).catch(async (error) => {
+    // A later insert/update failure rolls back the Render row but the copies
+    // were made outside the database. Remove them for the uncommitted id.
+    if (snapshotCopied) await deleteRenderGlueArtifacts(id);
+    throw error;
   });
 
   return mapRowToRenderJob(job);
@@ -319,6 +327,22 @@ export async function completeRenderJob(
   if (!result) return null;
 
   return mapRowToRenderJob(result);
+}
+
+/**
+ * Best-effort removal of the frozen Glue snapshot copies for one Render.
+ * Prefix-scoped to `renders/{jobId}/glue/`, so successful outputs survive.
+ * Cleanup failure is logged and never masks the terminal job result.
+ */
+export async function deleteRenderGlueArtifacts(renderJobId: string): Promise<void> {
+  try {
+    await createR2ClientFromEnv().deleteRenderGlueArtifacts(renderJobId);
+  } catch (error) {
+    console.error(
+      `Failed to delete Glue snapshot copies for render job ${renderJobId}:`,
+      error
+    );
+  }
 }
 
 export async function failRenderJob(

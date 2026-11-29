@@ -46,6 +46,12 @@ const FROM_UPDATED_AT = "2026-11-22T10:00:00.000Z";
 const TO_UPDATED_AT = "2026-11-22T10:01:00.000Z";
 const PRECISE_UPDATED_AT = ["2026-11-22T10:00:00.000099Z", "2026-11-22T10:01:00.000000Z"];
 
+const RENDER_JOB_ID = "render-job-1";
+const snapshotStorage = {
+  headObject: vi.fn(async () => ({ contentLength: 1000, eTag: null })),
+  copyObject: vi.fn(async () => undefined),
+  deleteObjects: vi.fn(async () => undefined),
+};
 const API_KEY_AT_LOAD = process.env.SOW_ELEVENLABS_API_KEY;
 const fetchSpy = vi.fn(() => {
   throw new Error("network access is disabled in the journey");
@@ -161,7 +167,7 @@ const ITEM_IDENTITIES: GlueRenderItemIdentity[] = fixture.songs.map((source) => 
   title: source.title,
 }));
 
-const QUOTA = buildGlueQuota([]);
+const QUOTA = buildGlueQuota({ fast: [], standard: [] });
 
 /**
  * UTF-8 byte equality: any normalization, transliteration, or truncation of a
@@ -231,31 +237,19 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
       songsetId: SONGSET_ID,
       userId: OWNER_ID,
       fromItemId: fixture.songs[0].itemId,
-      takeMode: "initial",
+      beats: 4,
     });
     expect(quote).not.toBeNull();
     if (quote === null) return;
 
     expect(quote.descriptorKey).toBe(DESCRIPTOR_KEY);
-    expect(quote.generationSeconds).toBe(3.0);
-    expect(quote.generationSeconds).toBe(fixture.glue[0].generationSeconds);
-    // Both excerpts are 12 s of arranged audio, so upload credits are the
-    // module's 15-credits-per-second rate times 24 s; generation is 15 x 3 s.
-    expect(quote.uncachedSides.map((side) => side.side)).toEqual(["A", "B"]);
-    for (const side of quote.uncachedSides) {
-      expect(side.seconds).toBe(12);
-      expect(side.credits).toBe(15 * side.seconds);
-    }
-    expect(quote.uploadCredits).toBe(15 * 24);
-    expect(quote.generationCredits).toBe(15 * 3);
-    expect(quote.estimatedNewCredits).toBe(quote.uploadCredits + quote.generationCredits);
-    expect(quote.blockedSides).toEqual([]);
-    expect(quote.quotaLimit).toBe(5);
-    expect(quote.quotaUsed).toBe(0);
-    expect(quote.quotaRemaining).toBe(5);
-    expect(quote.quotaResetAt).toBeNull();
-    expect(quote.expectedFromUpdatedAt).toBe(FROM_UPDATED_AT);
-    expect(quote.expectedToUpdatedAt).toBe(TO_UPDATED_AT);
+    expect(quote.beats).toBe(4);
+    expect(quote.seconds).toBe(3.0);
+    expect(quote.seconds).toBe(fixture.glue[0].generationSeconds);
+    expect(quote.fast.limit).toBe(2);
+    expect(quote.fast.remaining).toBe(2);
+    expect(quote.standard.limit).toBe(10);
+    expect(quote.standard.remaining).toBe(10);
   });
 
   it("resolves the selected take as ready and lays out A 0-12, Glue 12-15, B 15-33", () => {
@@ -331,7 +325,7 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
     expectByteIdentical(fixture.songs[1].title, "祢的信實廣大");
 
     const unresolvedItems = [
-      resolverItem(fixture.songs[0], FROM_UPDATED_AT, null),
+      resolverItem(fixture.songs[0], FROM_UPDATED_AT, TAKE_ID),
       resolverItem(fixture.songs[1], TO_UPDATED_AT, null),
     ];
     const unresolvedJunctions = resolveGlueJunctions({
@@ -345,7 +339,6 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
     const unresolvedPreflight = buildGlueRenderPreflight({
       junctions: unresolvedJunctions,
       items: ITEM_IDENTITIES,
-      jobs: [],
     });
     expect(unresolvedPreflight).not.toBeNull();
     if (unresolvedPreflight === null) return;
@@ -380,9 +373,6 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
         fromItemId: glue.fromItemId,
         toItemId: glue.toItemId,
         reasonCode: glue.reasonCode,
-        jobId: glue.jobId,
-        jobPhase: glue.jobPhase,
-        retryKind: glue.retryKind,
       })),
     ]);
     for (const source of fixture.songs) {
@@ -396,7 +386,7 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
   it("blocks the render with an ordered preflight until the take is effective", () => {
     const unresolvedJunctions = resolveGlueJunctions({
       items: [
-        resolverItem(fixture.songs[0], FROM_UPDATED_AT, null),
+        resolverItem(fixture.songs[0], FROM_UPDATED_AT, TAKE_ID),
         resolverItem(fixture.songs[1], TO_UPDATED_AT, null),
       ],
       takes: [],
@@ -409,7 +399,6 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
     const blocked = buildGlueRenderPreflight({
       junctions: unresolvedJunctions,
       items: ITEM_IDENTITIES,
-      jobs: [],
     });
     expect(blocked).toEqual({
       code: "GLUE_NOT_READY",
@@ -421,9 +410,6 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
           toTitle: fixture.songs[1].title,
           reasonCode: "GLUE_NOT_READY",
           staleChange: null,
-          jobId: null,
-          jobPhase: null,
-          retryKind: null,
         },
       ],
     });
@@ -440,7 +426,7 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
       rejectedExcerptKeys: new Set<string>(),
     });
     expect(
-      buildGlueRenderPreflight({ junctions: readyJunctions, items: ITEM_IDENTITIES, jobs: [] })
+      buildGlueRenderPreflight({ junctions: readyJunctions, items: ITEM_IDENTITIES })
     ).toBeNull();
   });
 
@@ -479,6 +465,8 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
         metricsJson: JSON.stringify({ audioSha256: fixture.glue[0].sha256 }),
         reasonsJson: "[]",
         errorCode: null,
+        purgedAt: null,
+        audioBytes: 1000,
         createdAt: new Date(FROM_UPDATED_AT),
         updatedAt: new Date(FROM_UPDATED_AT),
       },
@@ -486,9 +474,11 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
 
     installDbRows([[]]); // readGlueQuota: empty ledger
     plan = await createRenderGlueSnapshot(
-      installTxRows([itemRows, takeRows, []]),
+      installTxRows([[{ id: OWNER_ID }], itemRows, takeRows, []]),
       SONGSET_ID,
-      OWNER_ID
+      OWNER_ID,
+      RENDER_JOB_ID,
+      snapshotStorage
     );
 
     expect(plan.preflight).toBeNull();
@@ -504,6 +494,7 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
       "r2_key",
       "seconds",
       "sha256",
+      "audio_bytes",
     ]);
     expect(entry).toEqual({
       from_item_id: fixture.songs[0].itemId,
@@ -512,9 +503,10 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
       to_updated_at: PRECISE_UPDATED_AT[1],
       take_id: TAKE_ID,
       descriptor_key: DESCRIPTOR_KEY,
-      r2_key: R2_KEY,
+      r2_key: `renders/${RENDER_JOB_ID}/glue/${TAKE_ID}.wav`,
       seconds: 3.0,
       sha256: fixture.glue[0].sha256,
+      audio_bytes: 1000,
     });
     // No title or lyric crosses into the worker snapshot (spec §5.5).
     const serialized = JSON.stringify(plan.snapshot);
@@ -537,6 +529,7 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
     installDbRows([[]]);
     const laterPlan = await createRenderGlueSnapshot(
       installTxRows([
+        [{ id: OWNER_ID }],
         itemRows.map((row) =>
           row.id === fixture.songs[0].itemId
             ? { ...row, glueActiveTakeId: laterTake.id }
@@ -553,7 +546,9 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
         [],
       ]),
       SONGSET_ID,
-      OWNER_ID
+      OWNER_ID,
+      RENDER_JOB_ID,
+      snapshotStorage
     );
     expect(laterPlan.snapshot[0].take_id).toBe(laterTake.id);
     expect(JSON.stringify(plan.snapshot)).toBe(storedSnapshot);

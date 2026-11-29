@@ -8,6 +8,7 @@ import { GlobalAudioPlayer } from "@/components/audio/GlobalAudioPlayer";
 import { Toaster } from "@/components/ui/sonner";
 import { LocaleProvider } from "@/contexts/LocaleContext";
 import { resolveUserLocale } from "@/lib/i18n/server";
+import { isGlueVersionUiEnabled } from "@/lib/glue/rollout";
 import { ServiceWorkerRegistrar } from "@/components/system/ServiceWorkerRegistrar";
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
@@ -47,7 +48,7 @@ export default async function RootLayout({
         <LocaleProvider initialLocale={locale}>
           <DeploymentBanner />
           <GlobalAudioPlayer>
-            <Header />
+            <Header enableGlueVersions={isGlueVersionUiEnabled()} />
             <main className="flex-1 pb-16 lg:pb-0">{children}</main>
             <BottomNav />
           </GlobalAudioPlayer>
