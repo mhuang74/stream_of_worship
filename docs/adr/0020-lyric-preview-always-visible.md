@@ -1,0 +1,5 @@
+# Lyrics always show the next line
+
+A Lyrics Video pins the lyric block under the Song title and fits the sung and preview rows together in the top-two-thirds Safe Area, including the full height of tall glyphs. The preview uses the preset base size, wraps at 80 % of the sung block's width, and reads the next non-blank Lyric line. PR 357 dropped 72 of 82 previews on Songset `2ZV5SHjAzw7ceJE-nREs2` at 1080p/L. Moving the block up from the old one-third anchor preserves larger sung type alongside the preview.
+
+For an unusually tall pair, the sung type shrinks in 4 px steps to a preferred floor of 48 px. If the pair still exceeds the pinned band, the sung line takes priority. It may rise to the top of the Safe Area and shrink further to 1 px to preserve the full text. The Song title yields when the raised lyrics enter its space. During a blank interval, the fading sung line keeps its live layout. Once the preview appears alone, it fits from the pinned band top in 4 px steps from its own preset size, with 1 px as the final candidate. A render job fails if the full sung line or standalone preview still cannot fit at 1 px.

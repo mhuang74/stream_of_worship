@@ -155,20 +155,28 @@ def test_mixed_onsets_held_video_frames_and_chapters(tmp_path, monkeypatch, card
         pytest.approx([recorded_start + 1.5, recorded_start + 2.5]) if lyrics else []
     )
 
-    monkeypatch.setitem(RESOLUTION_MAP, "test", (320, 180))
-    engine = VideoEngine(assets, resolution="test", fps=12, include_title_card=card)
+    width, height = 640, 348
+    monkeypatch.setitem(RESOLUTION_MAP, "test", (width, height))
+    engine = VideoEngine(
+        assets, resolution="test", fps=12, include_title_card=card, font_size_preset="S"
+    )
     video = tmp_path / "video.mp4"
     engine.generate_video(
         str(audio_path), list(audio.segments), str(video), first_lyrics_hold_start=hold,
         outro_start=audio.outro_start,
     )
     frames = np.frombuffer(decode(video, "-an", "-f", "rawvideo", "-pix_fmt", "rgb24"), dtype=np.uint8)
-    frames = frames.reshape(-1, 180, 320, 3)
+    frames = frames.reshape(-1, height, width, 3)
     opening = frames[round((hold + 0.25) * 12)].astype(float)
     held = frames[round((recorded_start + 0.75) * 12)].astype(float)
     ending = frames[round((audio.outro_start + 0.25) * 12)].astype(float)
     assert np.abs(opening - held).mean() < 2
     if lyrics:
+        first_live = frames[int(np.ceil((recorded_start + 1.5) * 12))].astype(float)
+        # Test the ink pixels directly so missing preview text cannot hide in the mean.
+        ink = first_live[:, :, 0] > engine.template.background_color[0] + 35
+        assert ink[180:].any()
+        assert np.abs(opening - first_live)[ink].mean() < 5
         assert np.abs(opening - ending).mean() > 0.4
         closing = frames[round((recorded_start + 3.5) * 12)].astype(float)
         assert np.abs(closing - ending).mean() < 2
