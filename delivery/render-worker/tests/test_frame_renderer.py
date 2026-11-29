@@ -1497,7 +1497,7 @@ class TestGlueWindowVisualState:
         bbox = _ink_bbox(img)
         assert bbox is not None, "the incoming title must be drawn"
 
-        lyric_top = int(img.height * 0.33)
+        lyric_top = renderer._lyric_band_top(img.height)
         assert bbox[1] >= 0
         assert bbox[3] < lyric_top, "no lyric ink may appear in the lyric band"
 
@@ -1529,7 +1529,7 @@ class TestGlueWindowVisualState:
         fixture, segments, lyrics, _windows = _tc_frame_inputs()
         first_lyric = fixture["expectedTimeline"]["firstLyricGlobalSeconds"]["item-b"]
         renderer = FrameRenderer(template=VIDEO_TEMPLATES["midnight"])
-        lyric_top = int(1080 * 0.33)
+        lyric_top = renderer._lyric_band_top(1080)
 
         before = renderer.render_frame(lyrics, segments, first_lyric - 0.001)
         at = renderer.render_frame(lyrics, segments, first_lyric)
@@ -1691,8 +1691,8 @@ class TestGlueWindowVisualState:
         assert first.tobytes() != second.tobytes()
         assert first.tobytes() == renderer.render_frame(lyrics, segments, 12.0).tobytes()
         assert second.tobytes() == renderer.render_frame(lyrics, segments, 25.0).tobytes()
-        assert _ink_bbox(first)[3] < int(first.height * 0.33)
-        assert _ink_bbox(second)[3] < int(second.height * 0.33)
+        assert _ink_bbox(first)[3] < renderer._lyric_band_top(first.height)
+        assert _ink_bbox(second)[3] < renderer._lyric_band_top(second.height)
         first.close()
         second.close()
 
