@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { SongsetEditor } from "@/components/songset/SongsetEditor";
@@ -9,7 +9,6 @@ import { SongListItem } from "@/components/songset/SongList";
 import type { SongArrangement, RecordingSection, ArrangementItemInput } from "@/lib/arrangements";
 import type { ResolvedGlueJunction, ResolvedSongsetBoundary } from "@/lib/glue/resolve";
 import type { SongsetBoundary } from "@/lib/glue/boundary-types";
-import { songsetBoundaryRowId } from "@/lib/glue/boundary-types";
 import { glueForAdjacency } from "@/lib/glue/draft";
 import {
   buildSnappedSteps,
@@ -413,6 +412,8 @@ export function SongsetEditorClient({
   }, [songsetId]);
   const [isBrowseSheetOpen, setIsBrowseSheetOpen] = useState(false);
   // Item whose arrangement draft the bottom sheet owns (null = sheet closed).
+  const [revealedBoundary, setRevealedBoundary] = useState<{ target: SongsetBoundary; request: number } | null>(null);
+  const [revealedJunction, setRevealedJunction] = useState<string | null>(null);
   const [editingArrangementItemId, setEditingArrangementItemId] = useState<string | null>(null);
   // Render job R2 keys for the offline download control (moved from the
   // deleted Play screen, issue #211 follow-up Q16). Fetched once when the
@@ -698,14 +699,10 @@ export function SongsetEditorClient({
   useEffect(() => {
     if (!glueItemParam) return;
     const target = items.find((item) => item.id === glueItemParam);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot deep-link open; the ephemeral param is stripped immediately after
-    if (target) setEditingArrangementItemId(target.id);
     if (target) {
-      window.setTimeout(() => {
-        document
-          .getElementById("arrangement-glue")
-          ?.scrollIntoView({ block: "center", behavior: "smooth" });
-      }, 100);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- consume the deep link before stripping it from the URL
+      setEditingArrangementItemId(target.id);
+      setRevealedJunction(target.id);
     }
     const next = new URLSearchParams(searchParams.toString());
     next.delete("glueItem");
@@ -716,18 +713,9 @@ export function SongsetEditorClient({
   // A notification for Intro/Outro lands on the corresponding boundary list.
   useEffect(() => {
     if (!glueTargetParam) return;
-    const rowId =
-      glueTargetParam === "intro"
-        ? songsetBoundaryRowId("intro")
-        : glueTargetParam === "outro"
-          ? songsetBoundaryRowId("outro")
-          : null;
-    if (rowId) {
-      window.setTimeout(() => {
-        const element = document.getElementById(rowId);
-        element?.scrollIntoView({ block: "center", behavior: "smooth" });
-        element?.focus();
-      }, 100);
+    if (glueTargetParam === "intro" || glueTargetParam === "outro") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- consume this deep-link request before stripping it from the URL
+      setRevealedBoundary((previous) => ({ target: glueTargetParam, request: (previous?.request ?? 0) + 1 }));
     }
     const next = new URLSearchParams(searchParams.toString());
     next.delete("glueTarget");
@@ -1184,13 +1172,15 @@ export function SongsetEditorClient({
         markStale();
         if (needsGlueRefresh || (enableSongsetBoundaries && arrangementChanged)) await refreshItemLayout();
       });
+      if (enableGlueVersions) await glueSlots.refresh();
       toast.success(
         arrangement === null
           ? t("arrangement.toast.reset")
           : t("arrangement.toast.saved")
       );
+      return savedSteps;
     },
-    [commitItemLayout, editingArrangementItemId, enableSongsetBoundaries, markStale, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, editingArrangementItemId, enableSongsetBoundaries, enableGlueVersions, glueSlots, markStale, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   // Handle render
@@ -1470,6 +1460,7 @@ export function SongsetEditorClient({
           songsetId,
           disabled: isItemMutationPending || connectivity !== "online",
           onSelect: updateBoundary,
+          revealTarget: revealedBoundary,
           glue: glueSlots,
           standardInFlight,
         } : undefined}
@@ -1503,7 +1494,10 @@ export function SongsetEditorClient({
           key={editingArrangementItem.id}
           isOpen
           onOpenChange={(open) => {
-            if (!open) setEditingArrangementItemId(null);
+            if (!open) {
+              setEditingArrangementItemId(null);
+              setRevealedJunction(null);
+            }
           }}
           item={editingArrangementItem}
           items={items}
@@ -1513,6 +1507,9 @@ export function SongsetEditorClient({
           glueTarget={glueSlots.targetFor("junction", editingArrangementItem.id)}
           standardInFlight={standardInFlight}
           onUpdateGlue={handleUpdateGlue}
+          showBoundaries={enableSongsetBoundaries && enableGlueVersions}
+          revealJunction={revealedJunction === editingArrangementItem.id}
+          onUpdateBoundary={updateBoundary}
         />
       )}
       <ShareDialog

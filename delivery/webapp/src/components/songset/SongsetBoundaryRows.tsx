@@ -30,28 +30,15 @@ export interface SongsetBoundaryRowsProps {
   onSelect: (target: SongsetBoundary, takeId: string | null) => Promise<GlueApiError | null>;
   glue: UseGlueSlotsResult;
   standardInFlight?: { used: number; limit: number } | null;
+  revealTarget?: { target: SongsetBoundary; request: number } | null;
 }
 
-export function SongsetBoundaryRows({
-  songsetId,
-  disabled,
-  onSelect,
-  glue,
-  standardInFlight = null,
-  items,
-  children,
-}: SongsetBoundaryRowsProps & {
-  items: readonly SongListItem[];
-  children: (rows: Partial<Record<SongsetBoundary, ReactNode>>) => ReactNode;
-}) {
+export function useBoundaryPreview(items: readonly SongListItem[]) {
   const player = useAudioPlayerContext();
   const listen = useSongsetListen();
-  const { t } = useLocale();
   const previewRef = useRef<{ session: SongsetAudioSession; takeId: string; itemId: string } | null>(null);
   const [previewTakeId, setPreviewTakeId] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const edges = { intro: items[0], outro: items.at(-1) };
-
   const stopPreview = useCallback(() => {
     previewRef.current?.session.destroy();
     previewRef.current = null;
@@ -62,7 +49,7 @@ export function SongsetBoundaryRows({
   const preview = useCallback(
     (target: SongsetBoundary, slot: ResolvedGlueTargetSlots, takeId: string) => {
       const take = slot.versions.find((version) => version.take?.id === takeId)?.take;
-      const item = edges[target];
+      const item = target === "intro" ? items[0] : items.at(-1);
       if (!take || !item || item.id !== slot.fromItemId) return;
       if (previewRef.current?.takeId === takeId) {
         stopPreview();
@@ -106,9 +93,27 @@ export function SongsetBoundaryRows({
       });
       void session.startAtSeconds(start).catch(reportFailure);
     },
-    [edges, listen, player, stopPreview]
+    [items, listen, player, stopPreview]
   );
 
+  return { preview, previewTakeId, previewError, stopPreview };
+}
+
+export function SongsetBoundaryRows({
+  songsetId,
+  disabled,
+  onSelect,
+  glue,
+  standardInFlight = null,
+  items,
+  children,
+  revealTarget,
+}: SongsetBoundaryRowsProps & {
+  items: readonly SongListItem[];
+  children: (rows: Partial<Record<SongsetBoundary, ReactNode>>) => ReactNode;
+}) {
+  const { preview, previewTakeId, previewError, stopPreview } = useBoundaryPreview(items);
+  const edges = { intro: items[0], outro: items.at(-1) };
   const rows: Partial<Record<SongsetBoundary, ReactNode>> = {};
   for (const target of songsetBoundaries) {
     const edge = edges[target];
@@ -119,6 +124,7 @@ export function SongsetBoundaryRows({
     rows[target] = (
       <BoundaryRow
         key={rowKey}
+        reveal={revealTarget?.target === target ? revealTarget.request : false}
         songsetId={songsetId}
         target={target}
         slot={slot}
@@ -136,7 +142,7 @@ export function SongsetBoundaryRows({
   return <>{children(rows)}</>;
 }
 
-function BoundaryRow({
+export function BoundaryRow({
   songsetId,
   target,
   slot,
@@ -148,11 +154,19 @@ function BoundaryRow({
   previewingTakeId,
   previewFailed,
   onStopPreview,
+  reveal,
+  rowId: customRowId,
+  disabledReason,
+  arrangementActionsDisabled,
 }: {
   songsetId: string;
   target: SongsetBoundary;
   slot: ResolvedGlueTargetSlots;
   disabled: boolean;
+  reveal?: boolean | number;
+  rowId?: string;
+  disabledReason?: string;
+  arrangementActionsDisabled?: boolean;
   glue: UseGlueSlotsResult;
   standardInFlight: { used: number; limit: number } | null;
   onSelect: (target: SongsetBoundary, takeId: string | null) => Promise<GlueApiError | null>;
@@ -163,7 +177,7 @@ function BoundaryRow({
 }) {
   const { t } = useLocale();
   const label = t(`glue.boundary.${target}`);
-  const rowId = songsetBoundaryRowId(target);
+  const rowId = customRowId ?? songsetBoundaryRowId(target);
   const headingId = `${rowId}-versions`;
 
   const useTake = useCallback(
@@ -186,19 +200,18 @@ function BoundaryRow({
       data-testid={rowId}
       className="scroll-mt-24 border-border/50 transition-colors hover:border-border"
     >
-      <CardContent className="space-y-2 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">{label}</h3>
-        </div>
+      <CardContent className="p-1">
         <GlueVersionList
           songsetId={songsetId}
           target={slot}
           headingId={headingId}
           title={label}
+          reveal={reveal}
+          arrangementActionsDisabled={arrangementActionsDisabled}
           quota={glue.quota}
           standardInFlight={standardInFlight}
           generateDisabled={disabled || glue.isGenerating(target, slot.fromItemId)}
-          generateDisabledReason={disabled ? t("glue.slots.waitForSave") : null}
+          generateDisabledReason={disabled ? disabledReason ?? t("glue.slots.waitForSave") : null}
           onPreview={onPreview}
           previewingTakeId={previewingTakeId}
           pendingGenerate={glue.isGenerating(target, slot.fromItemId)}

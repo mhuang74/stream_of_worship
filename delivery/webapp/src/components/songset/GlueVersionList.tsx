@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Clock,
+  ChevronDown,
+  Info,
   Loader2,
   Pause,
   Play,
@@ -31,6 +32,34 @@ import { GLUE_BEAT_CHOICES } from "@/lib/glue/timing";
 import { useLocale } from "@/hooks/useLocale";
 import type { TranslationKey } from "@/lib/i18n/messages";
 
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+
+function Help({ label, children }: { label: string; children: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        type="button"
+        openOnHover
+        aria-label={label}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) setOpen(true);
+        }}
+        className="inline-flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted"
+      >
+        <Info className="size-3.5" aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent className="max-w-64 px-3 py-2 text-xs" initialFocus={false}>
+        {children}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 const VERSION_LIMIT = 3;
 const QUOTE_DEBOUNCE_MS = 300;
 
@@ -45,6 +74,8 @@ export interface GlueVersionListProps {
   target: ResolvedGlueTargetSlots;
   headingId: string;
   title: string;
+  reveal?: boolean | number;
+  arrangementActionsDisabled?: boolean;
   quota: GlueQuota | null;
   /** Known per-user active Standard count when the server reports the cap. */
   standardInFlight?: { used: number; limit: number } | null;
@@ -84,10 +115,6 @@ const UNAVAILABLE_REASON_KEYS: Record<GlueUnavailableReason, TranslationKey> = {
   "active-job": "glue.reason.activeJob",
 };
 
-function formatSeconds(value: number): string {
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value);
-}
-
 function relativeTimeLabel(iso: string, locale: string): string {
   const seconds = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
   const formatter = new Intl.RelativeTimeFormat(locale === "zh-Hant" ? "zh-Hant" : "en", {
@@ -102,7 +129,6 @@ function relativeTimeLabel(iso: string, locale: string): string {
 
 function VersionCard({
   slot,
-  title,
   locale,
   t,
   pending,
@@ -119,9 +145,10 @@ function VersionCard({
   pendingSelection,
   historyStatus,
   onActionError,
+  arrangementActionsDisabled,
+  onConfirmDelete,
 }: {
   slot: ResolvedGlueSlot;
-  title: string;
   locale: string;
   t: (key: TranslationKey) => string;
   pending: boolean;
@@ -137,6 +164,8 @@ function VersionCard({
   onUse: (takeId: string) => Promise<GlueApiError | null>;
   pendingSelection: boolean;
   historyStatus: GlueJobStatus | null;
+  arrangementActionsDisabled: boolean;
+  onConfirmDelete: (jobId: string, label: string) => void;
   onActionError: (error: GlueApiError | null) => void;
 }) {
   const take = slot.take;
@@ -159,43 +188,20 @@ function VersionCard({
       data-testid={`glue-version-${slot.jobId}`}
       data-phase={slot.phase}
       className={cn(
-        "space-y-2 rounded-md border p-2",
+        "flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border px-2 py-1",
         inUse ? "border-sky-600/60 bg-sky-500/5" : "border-border/70 bg-muted/20"
       )}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-[11px] font-medium text-foreground">{label}</p>
-          <p className="text-[11px] leading-relaxed text-muted-foreground" title={title}>
-            {take !== null
-              ? t("glue.slots.takeSeconds").replace("{seconds}", formatSeconds(take.seconds))
-              : t(phaseKey(slot.phase))}
-          </p>
-        </div>
-        {inUse && (
-          <span
-            data-testid="glue-version-in-use"
-            className="shrink-0 rounded-full border border-sky-600/50 px-2 py-0.5 text-[10px] font-medium text-sky-700"
-          >
-            {t("glue.slots.inUse")}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="font-medium">{label}</span>
+        {!take && <span className="text-muted-foreground">{t(phaseKey(slot.phase))}</span>}
+        {inUse && <span data-testid="glue-version-in-use" className="text-sky-700">{t("glue.slots.inUse")}</span>}
+        {stale && (
+          <span data-testid="glue-version-stale">
+            <Help label={t("glue.slots.stale")}>{t("glue.slots.staleExplain")}</Help>
           </span>
         )}
       </div>
-
-      {slot.active && (
-        <p
-          className="font-mono text-[11px] tabular-nums text-muted-foreground"
-          data-testid="glue-version-elapsed"
-        >
-          {t("glue.slots.elapsed").replace("{seconds}", String(slot.elapsedSeconds))}
-        </p>
-      )}
-
-      {take !== null && stale && (
-        <p className="text-[11px] leading-relaxed text-amber-700" data-testid="glue-version-stale">
-          {t("glue.slots.staleExplain")}
-        </p>
-      )}
 
       {slot.phase === "failed" && slot.errorCode !== null && (
         <p className="flex items-start gap-1 text-[11px] leading-relaxed text-amber-700">
@@ -221,7 +227,7 @@ function VersionCard({
           <button
             type="button"
             data-testid="glue-version-preview"
-            disabled={actionDisabled || previewLoading}
+            disabled={actionDisabled || arrangementActionsDisabled || previewLoading}
             onClick={() => onPreview(take.id)}
             className="flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-foreground transition-colors hover:bg-muted disabled:opacity-60"
           >
@@ -242,7 +248,7 @@ function VersionCard({
           <button
             type="button"
             data-testid="glue-version-use"
-            disabled={actionDisabled}
+            disabled={actionDisabled || arrangementActionsDisabled}
             onClick={() => void run(() => onUse(take.id))}
             className="h-7 rounded-md border border-primary bg-primary/10 px-2 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 disabled:opacity-60"
           >
@@ -267,7 +273,6 @@ function VersionCard({
             type="button"
             data-testid="glue-version-delete"
             disabled
-            aria-describedby={`glue-delete-hint-${slot.jobId}`}
             className="h-7 rounded-md border border-border px-2 text-[11px] text-muted-foreground opacity-60"
           >
             {t("glue.slots.delete")}
@@ -278,7 +283,7 @@ function VersionCard({
             type="button"
             data-testid="glue-version-delete"
             disabled={actionDisabled}
-            onClick={() => void run(() => onDelete(slot.jobId))}
+            onClick={() => onConfirmDelete(slot.jobId, label)}
             className="flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
           >
             <Trash2 className="size-3" aria-hidden="true" />
@@ -286,12 +291,7 @@ function VersionCard({
           </button>
         )}
         {take !== null && inUse && (
-          <p
-            id={`glue-delete-hint-${slot.jobId}`}
-            className="w-full text-[11px] leading-relaxed text-muted-foreground"
-          >
-            {t("glue.slots.deleteInUse")}
-          </p>
+          <Help label={t("glue.slots.deleteInUse")}>{t("glue.slots.deleteInUse")}</Help>
         )}
 
         {slot.phase === "cancelled" && (
@@ -299,7 +299,9 @@ function VersionCard({
             type="button"
             data-testid="glue-version-dismiss"
             disabled={actionDisabled}
-            onClick={() => void run(() => onDelete(slot.jobId))}
+            onClick={() => slot.willPurge
+              ? onConfirmDelete(slot.jobId, label)
+              : void run(() => onDelete(slot.jobId))}
             className="h-7 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
           >
             {t(slot.willPurge ? "glue.slots.delete" : "glue.slots.dismiss")}
@@ -349,7 +351,9 @@ function VersionCard({
             type="button"
             data-testid="glue-version-delete-history"
             disabled={actionDisabled}
-            onClick={() => void run(() => onDelete(slot.jobId))}
+            onClick={() => slot.willPurge
+              ? onConfirmDelete(slot.jobId, label)
+              : void run(() => onDelete(slot.jobId))}
             className="flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
           >
             {slot.willPurge && <Trash2 className="size-3" aria-hidden="true" />}
@@ -425,6 +429,8 @@ export function GlueVersionList({
   target,
   headingId,
   title,
+  reveal = false,
+  arrangementActionsDisabled = false,
   quota,
   standardInFlight = null,
   generateDisabled = false,
@@ -446,7 +452,22 @@ export function GlueVersionList({
   isJobPending,
 }: GlueVersionListProps) {
   const { t, locale } = useLocale();
-  const [beats, setBeats] = useState<GlueBeats>(4);
+  const [beats, setBeats] = useState<GlueBeats>(8);
+  const [open, setExpanded] = useState(false);
+  const [dismissedReveal, setDismissedReveal] = useState<boolean | number>(false);
+  const expanded = open || Boolean(reveal && reveal !== dismissedReveal);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const contentId = useId();
+  const [confirmation, setConfirmation] = useState<
+    { kind: "generate"; args: GlueGenerateArgs } | { kind: "delete"; jobId: string; label: string } | null
+  >(null);
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (!reveal) return;
+    toggleRef.current?.focus({ preventScroll: true });
+    toggleRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal]);
   const [quote, setQuote] = useState<{ key: string; quote: GlueQuoteFields } | null>(null);
   const [quoteError, setQuoteError] = useState(false);
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -456,7 +477,7 @@ export function GlueVersionList({
   const quotaKey = `${quota?.fast.remaining ?? ""}:${quota?.standard.remaining ?? ""}`;
 
   useEffect(() => {
-    if (generateDisabled) return;
+    if (!expanded || generateDisabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       timer = null;
@@ -483,7 +504,7 @@ export function GlueVersionList({
     };
     // quotaKey intentionally refreshes the quote after consumption.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [songsetId, target.target, target.fromItemId, beats, generateDisabled, quotaKey]);
+  }, [songsetId, target.target, target.fromItemId, beats, expanded, generateDisabled, quotaKey]);
 
   const currentQuote = quote?.key === quoteKey ? quote.quote : null;
   const standardUsed = standardInFlight?.used ?? null;
@@ -509,253 +530,288 @@ export function GlueVersionList({
   const fastReason = currentQuote?.fast.reason ?? null;
   const standardReason = currentQuote?.standard.reason ?? null;
 
+  const selected = target.versions.find((version) => version.inUse);
+  const count = t("glue.slots.used")
+    .replace("{count}", String(target.versions.length))
+    .replace("{limit}", String(VERSION_LIMIT));
+  const generateLabel = (mode: GlueMode) =>
+    t(mode === "fast" ? "glue.slots.generateFast" : "glue.slots.generateStandard");
+  const generateBlocked = (mode: GlueMode) =>
+    generateRegionDisabled || !currentQuote?.[mode].available ||
+    (mode === "standard" && standardBusy);
+  const askToGenerate = (mode: GlueMode) => {
+    if (generateBlocked(mode) || !currentQuote) return;
+    setConfirmation({ kind: "generate", args: { beats, mode, expectedDescriptorKey: currentQuote.descriptorKey } });
+  };
+  const confirmDelete = (jobId: string, label: string) => {
+    setConfirmation({ kind: "delete", jobId, label });
+  };
+  const confirmedVersion = confirmation?.kind === "delete"
+    ? [...target.versions, target.history].find((version) => version?.jobId === confirmation.jobId)
+    : null;
+  const confirmationBlocked = confirmation?.kind === "generate"
+    ? generateBlocked(confirmation.args.mode) || currentQuote?.descriptorKey !== confirmation.args.expectedDescriptorKey
+    : !confirmedVersion || confirmedVersion.inUse || confirmedVersion.active ||
+      pendingSelection || isJobPending(confirmedVersion.jobId);
+  const submitConfirmation = async () => {
+    if (submitting.current || !confirmation || confirmationBlocked) return;
+    submitting.current = true;
+    setConfirmation(null);
+    setActionError(null);
+    try {
+      const error = confirmation.kind === "generate"
+        ? await onGenerate(confirmation.args)
+        : await onDelete(confirmation.jobId);
+      setActionError(error);
+    } finally {
+      submitting.current = false;
+    }
+  };
+
   return (
-    <section
-      aria-labelledby={headingId}
-      className="space-y-2 border-t border-border/60 pt-3"
-      data-testid={`glue-version-list-${target.target}`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h4 id={headingId} className="text-xs font-semibold">
-            {title}
-          </h4>
-          <p className="text-[11px] text-muted-foreground" data-testid="glue-versions-used">
-            {t("glue.slots.used")
-              .replace("{count}", String(target.versions.length))
-              .replace("{limit}", String(VERSION_LIMIT))}
-          </p>
-        </div>
-        {target.inUseTakeId !== null && (
-          <button
-            type="button"
-            data-testid="glue-versions-turn-off"
-            disabled={pendingSelection}
-            onClick={() => void turnOff()}
-            className="h-6 shrink-0 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
-          >
-            {t("glue.slots.turnOff")}
-          </button>
+    <section aria-labelledby={headingId} data-testid={`glue-version-list-${target.target}`}>
+      <h4 id={headingId}>
+        <button
+          ref={toggleRef}
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          data-testid={`glue-toggle-${target.target}`}
+          onClick={() => {
+            setDismissedReveal(reveal);
+            setExpanded(!expanded);
+          }}
+          className="flex w-full flex-wrap items-center gap-x-2 rounded px-1 py-1 text-left text-xs hover:bg-muted"
+        >
+          <ChevronDown className={cn("size-4 shrink-0", !expanded && "-rotate-90")} aria-hidden="true" />
+          <span className="font-semibold">{title}</span>
+          {selected && (
+            <span className="text-muted-foreground">
+              {t("glue.slots.inUse")} · {t(`glue.mode.${selected.mode}`)} · {t("glue.beatsOption").replace("{beats}", String(selected.beats))}
+            </span>
+          )}
+          {!selected && target.inUseTakeId && <span>{t("glue.slots.inUse")}</span>}
+          <span className="ml-auto text-[11px] text-muted-foreground" data-testid="glue-versions-used">{count}</span>
+        </button>
+      </h4>
+
+      <div id={contentId} hidden={!expanded} className="space-y-2 px-1 pb-1 pt-1">
+        {target.inUseTakeId !== null && !selected && (
+          <div className="flex items-center justify-between rounded-md border px-2 py-1 text-xs">
+            {t("glue.slots.inUse")}
+            <button type="button" disabled={pendingSelection} onClick={() => void turnOff().then(setActionError)}>
+              {t("glue.slots.turnOff")}
+            </button>
+          </div>
         )}
-      </div>
-
-      {target.versions.length > 0 ? (
-        <ul role="list" className="space-y-1.5">
-          {[...target.versions]
-            .sort((a, b) => Number(b.inUse) - Number(a.inUse))
-            .map((slot) => (
-            <VersionCard
-              key={slot.jobId}
-              slot={slot}
-              title={title}
-              locale={locale}
-              t={t}
-              pending={isJobPending(slot.jobId)}
-              previewing={previewingTakeId !== null && previewingTakeId === slot.take?.id}
-              previewLoading={previewLoading && previewingTakeId === slot.take?.id}
-              onPreview={onPreview}
-              onDelete={onDelete}
-              onCancel={onCancel}
-              onFinish={onFinish}
-              onRetryPaid={onRetryPaid}
-              onRedispatch={onRedispatch}
-              onTurnOff={turnOff}
-              onUse={useTake}
-              pendingSelection={pendingSelection}
-              historyStatus={historyStatus}
-              onActionError={setActionError}
-            />
-          ))}
-        </ul>
-      ) : (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          {t("glue.slots.noneYet")}
-        </p>
-      )}
-
-      {target.history !== null && (
-        <div className="space-y-1 border-t border-border/40 pt-2">
-          <ul role="list">
-            <VersionCard
-              slot={target.history}
-              title={title}
-              locale={locale}
-              t={t}
-              pending={isJobPending(target.history.jobId)}
-              previewing={false}
-              previewLoading={false}
-              onDelete={onDelete}
-              onCancel={onCancel}
-              onFinish={onFinish}
-              onRetryPaid={onRetryPaid}
-              onRedispatch={onRedispatch}
-              onTurnOff={turnOff}
-              onUse={useTake}
-              pendingSelection={pendingSelection}
-              historyStatus={historyStatus}
-              onActionError={setActionError}
-            />
+        {target.versions.length > 0 ? (
+          <ul role="list" className="space-y-1.5">
+            {[...target.versions]
+              .sort((a, b) => Number(b.inUse) - Number(a.inUse))
+              .map((slot) => (
+              <VersionCard
+                key={slot.jobId}
+                slot={slot}
+                arrangementActionsDisabled={arrangementActionsDisabled}
+                onConfirmDelete={confirmDelete}
+                locale={locale}
+                t={t}
+                pending={isJobPending(slot.jobId)}
+                previewing={previewingTakeId !== null && previewingTakeId === slot.take?.id}
+                previewLoading={previewLoading && previewingTakeId === slot.take?.id}
+                onPreview={onPreview}
+                onDelete={onDelete}
+                onCancel={onCancel}
+                onFinish={onFinish}
+                onRetryPaid={onRetryPaid}
+                onRedispatch={onRedispatch}
+                onTurnOff={turnOff}
+                onUse={useTake}
+                pendingSelection={pendingSelection}
+                historyStatus={historyStatus}
+                onActionError={setActionError}
+              />
+            ))}
           </ul>
-        </div>
-      )}
-
-      <div className="space-y-2 border-t border-border/40 pt-2" data-testid="glue-generate-region">
-        {unavailableReason !== null ? (
-          <p className="text-[11px] leading-relaxed text-amber-600" data-testid="glue-generate-reason">
-            {t(UNAVAILABLE_REASON_KEYS[unavailableReason])}
-          </p>
         ) : (
-          <>
-            <div
-              role="radiogroup"
-              aria-label={t("glue.beatsLabel")}
-              className="flex items-center gap-1"
-            >
-              {GLUE_BEAT_CHOICES.map((choice) => (
-                <button
-                  key={choice}
-                  type="button"
-                  role="radio"
-                  aria-checked={beats === choice}
-                  data-testid={`glue-beats-${choice}`}
-                  disabled={generateRegionDisabled}
-                  onClick={() => setBeats(choice)}
-                  className={cn(
-                    "h-7 flex-1 rounded-md border text-[11px] tabular-nums transition-colors disabled:opacity-60",
-                    beats === choice
-                      ? "border-primary bg-primary/10 text-primary"
-                      : "border-border text-muted-foreground hover:bg-muted"
-                  )}
-                >
-                  {t("glue.beatsOption").replace("{beats}", String(choice))}
-                </button>
-              ))}
-            </div>
-
-            <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="glue-quote-seconds">
-              {currentQuote !== null
-                ? t("glue.slots.quoteSeconds").replace(
-                    "{seconds}",
-                    formatSeconds(currentQuote.seconds)
-                  )
-                : quoteError
-                  ? t("glue.slots.quoteUnavailable")
-                  : quoteLoading
-                    ? t("glue.slots.quoteLoading")
-                    : t("glue.slots.quotePending")}
-            </p>
-
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                data-testid="glue-generate-fast"
-                disabled={
-                  generateRegionDisabled || currentQuote === null || !currentQuote.fast.available
-                }
-                onClick={() =>
-                  void onGenerate({
-                    beats,
-                    mode: "fast",
-                    ...(currentQuote?.descriptorKey
-                      ? { expectedDescriptorKey: currentQuote.descriptorKey }
-                      : {}),
-                  }).then(setActionError)
-                }
-                className="w-full rounded-md border border-border p-2 text-left transition-colors hover:bg-muted disabled:opacity-60"
-              >
-                <span className="block text-[11px] font-medium text-foreground">
-                  {t("glue.slots.generateFast")}
-                </span>
-                <span className="block text-[10px] text-muted-foreground">
-                  {currentQuote !== null
-                    ? t("glue.slots.fastRemaining")
-                        .replace("{remaining}", String(currentQuote.fast.remaining))
-                        .replace("{limit}", String(currentQuote.fast.limit))
-                    : t("glue.slots.fastLimit")}
-                </span>
-              </button>
-              {fastReason !== null && (
-                <p className="text-[11px] leading-relaxed text-amber-600" data-testid="glue-fast-reason">
-                  {t(
-                    fastReason === "quota"
-                      ? "glue.slots.fastQuota"
-                      : fastReason === "recording-blocked"
-                        ? "glue.reason.copyright"
-                        : "glue.slots.fastUnavailable"
-                  )}
-                </p>
-              )}
-
-              <button
-                type="button"
-                data-testid="glue-generate-standard"
-                disabled={
-                  generateRegionDisabled ||
-                  currentQuote === null ||
-                  !currentQuote.standard.available ||
-                  standardBusy
-                }
-                onClick={() =>
-                  void onGenerate({
-                    beats,
-                    mode: "standard",
-                    ...(currentQuote?.descriptorKey
-                      ? { expectedDescriptorKey: currentQuote.descriptorKey }
-                      : {}),
-                  }).then(setActionError)
-                }
-                className="w-full rounded-md border border-primary/60 bg-primary/5 p-2 text-left transition-colors hover:bg-primary/10 disabled:opacity-60"
-              >
-                <span className="block text-[11px] font-medium text-foreground">
-                  {t("glue.slots.generateStandard")}
-                </span>
-                <span className="block text-[10px] text-muted-foreground">
-                  {standardBusy
-                    ? t("glue.slots.standardBusy")
-                        .replace("{used}", String(standardUsed))
-                        .replace("{limit}", String(standardLimit))
-                    : currentQuote !== null
-                      ? t("glue.slots.standardRemaining")
-                          .replace("{remaining}", String(currentQuote.standard.remaining))
-                          .replace("{limit}", String(currentQuote.standard.limit))
-                      : t("glue.slots.standardLimit")}
-                </span>
-              </button>
-              {standardReason !== null && !standardBusy && (
-                <p
-                  className="text-[11px] leading-relaxed text-amber-600"
-                  data-testid="glue-standard-reason"
-                >
-                  {t(
-                    standardReason === "quota"
-                      ? "glue.error.dailyLimit"
-                      : "glue.slots.standardUnavailable"
-                  )}
-                </p>
-              )}
-              <p className="text-[10px] leading-relaxed text-muted-foreground">
-                {t("glue.slots.modeCopy")}
-              </p>
-            </div>
-
-            {(versionsFull || generateDisabledReason !== null) && (
-              <p className="text-[11px] leading-relaxed text-amber-600" data-testid="glue-generate-blocked">
-                {versionsFull ? t("glue.slots.full") : generateDisabledReason}
-              </p>
-            )}
-          </>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {t("glue.slots.noneYet")}
+          </p>
         )}
-        <p className="flex items-start gap-1 text-[11px] leading-relaxed text-muted-foreground">
-          <Clock className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-          <span>{t("glue.slots.leavePage")}</span>
-        </p>
-      </div>
 
-      {actionError !== null && (
-        <p role="alert" className="text-[11px] leading-relaxed text-destructive" data-testid="glue-action-error">
-          {t(glueErrorMessageKey(actionError.code) as TranslationKey)}
-        </p>
-      )}
+        {target.history !== null && (
+          <div className="space-y-1 border-t border-border/40 pt-2">
+            <ul role="list">
+              <VersionCard
+                slot={target.history}
+                arrangementActionsDisabled={arrangementActionsDisabled}
+                onConfirmDelete={confirmDelete}
+                locale={locale}
+                t={t}
+                pending={isJobPending(target.history.jobId)}
+                previewing={false}
+                previewLoading={false}
+                onDelete={onDelete}
+                onCancel={onCancel}
+                onFinish={onFinish}
+                onRetryPaid={onRetryPaid}
+                onRedispatch={onRedispatch}
+                onTurnOff={turnOff}
+                onUse={useTake}
+                pendingSelection={pendingSelection}
+                historyStatus={historyStatus}
+                onActionError={setActionError}
+              />
+            </ul>
+          </div>
+        )}
+
+        <div className="space-y-2 border-t border-border/40 pt-2" data-testid="glue-generate-region">
+          {unavailableReason !== null ? (
+            <p className="text-[11px] leading-relaxed text-amber-600" data-testid="glue-generate-reason">
+              {t(UNAVAILABLE_REASON_KEYS[unavailableReason])}
+            </p>
+          ) : (
+            <>
+              <div
+                role="radiogroup"
+                aria-label={t("glue.beatsLabel")}
+                className="flex items-center gap-1"
+              >
+                {GLUE_BEAT_CHOICES.map((choice) => (
+                  <label key={choice} className="flex-1">
+                    <input
+                      className="peer sr-only"
+                      type="radio"
+                      name={contentId}
+                      checked={beats === choice}
+                      data-testid={`glue-beats-${choice}`}
+                      disabled={generateRegionDisabled}
+                      onChange={() => setBeats(choice)}
+                    />
+                    <span className="flex h-7 items-center justify-center rounded-md border px-1 text-[11px] tabular-nums peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-60">
+                      {t("glue.beatsOption").replace("{beats}", String(choice))}
+                    </span>
+                  </label>
+                ))}
+              </div>
+
+              {currentQuote === null && !generateRegionDisabled && (quoteError || quoteLoading) && (
+                <p role="status" className="text-[11px] text-muted-foreground">
+                  {t(quoteError ? "glue.slots.quoteUnavailable" : "glue.slots.quoteLoading")}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="glue-generate-fast"
+                  disabled={generateBlocked("fast")}
+                  onClick={() => askToGenerate("fast")}
+                  className="rounded-md border border-border p-1.5 text-left transition-colors hover:bg-muted disabled:opacity-60"
+                >
+                  <span className="block text-[11px] font-medium">{generateLabel("fast")}</span>
+                  {currentQuote && (
+                    <span className="block text-[10px] text-muted-foreground">
+                      {t("glue.slots.fastRemaining").replace("{remaining}", String(currentQuote.fast.remaining)).replace("{limit}", String(currentQuote.fast.limit))}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="glue-generate-standard"
+                  disabled={generateBlocked("standard")}
+                  onClick={() => askToGenerate("standard")}
+                  className="w-full rounded-md border border-primary/60 bg-primary/5 p-2 text-left transition-colors hover:bg-primary/10 disabled:opacity-60"
+                >
+                  <span className="block text-[11px] font-medium text-foreground">
+                    {t("glue.slots.generateStandard")}
+                  </span>
+                  <span className="block text-[10px] text-muted-foreground">
+                    {standardBusy
+                      ? t("glue.slots.standardBusy")
+                          .replace("{used}", String(standardUsed))
+                          .replace("{limit}", String(standardLimit))
+                      : currentQuote !== null
+                        ? t("glue.slots.standardRemaining")
+                            .replace("{remaining}", String(currentQuote.standard.remaining))
+                            .replace("{limit}", String(currentQuote.standard.limit))
+                        : t("glue.slots.standardLimit")}
+                  </span>
+                </button>
+                {fastReason !== null && (
+                  <p className="text-[11px] leading-relaxed text-amber-600" data-testid="glue-fast-reason">
+                    {t(
+                      fastReason === "quota"
+                        ? "glue.slots.fastQuota"
+                        : fastReason === "recording-blocked"
+                          ? "glue.reason.copyright"
+                          : "glue.slots.fastUnavailable"
+                    )}
+                  </p>
+                )}
+
+                {standardReason !== null && !standardBusy && (
+                  <p
+                    className="text-[11px] leading-relaxed text-amber-600"
+                    data-testid="glue-standard-reason"
+                  >
+                    {t(
+                      standardReason === "quota"
+                        ? "glue.error.dailyLimit"
+                        : "glue.slots.standardUnavailable"
+                    )}
+                  </p>
+                )}
+              </div>
+
+              {(versionsFull || generateDisabledReason !== null) && (
+                <p className="text-[11px] leading-relaxed text-amber-600" data-testid="glue-generate-blocked">
+                  {versionsFull ? t("glue.slots.full") : generateDisabledReason}
+                </p>
+              )}
+            </>
+          )}
+          <Help label={t("glue.slots.generationHelp")}>
+            {`${t("glue.slots.modeCopy")} ${t("glue.slots.leavePage")}`}
+          </Help>
+        </div>
+
+        {actionError !== null && (
+          <p role="alert" className="text-[11px] leading-relaxed text-destructive" data-testid="glue-action-error">
+            {t(glueErrorMessageKey(actionError.code) as TranslationKey)}
+          </p>
+        )}
+      </div>
+      <AlertDialog open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmation?.kind === "generate"
+                ? `${generateLabel(confirmation.args.mode)}?`
+                : t("glue.slots.confirmDeleteTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmation?.kind === "generate"
+                ? t("glue.confirm.body")
+                    .replace("{beats}", String(confirmation.args.beats))
+                    .replace("{remaining}", String(currentQuote?.[confirmation.args.mode].remaining ?? 0))
+                    .replace("{limit}", String(currentQuote?.[confirmation.args.mode].limit ?? 0))
+                : t("glue.slots.confirmDeleteBody").replace("{version}", confirmation?.label ?? "")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("glue.slots.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant={confirmation?.kind === "delete" ? "destructive" : "default"}
+              disabled={confirmationBlocked}
+              onClick={() => void submitConfirmation()}
+            >
+              {confirmation?.kind === "generate" ? generateLabel(confirmation.args.mode) : t("glue.slots.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

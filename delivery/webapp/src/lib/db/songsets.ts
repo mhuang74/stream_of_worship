@@ -38,7 +38,7 @@ import {
 } from "@/lib/glue/quote";
 import type { GlueBeats } from "@/lib/glue/descriptor";
 import type { GlueStaleChangeDetail } from "@/lib/glue/stale";
-import { eq, and, desc, gt, sql, asc, ilike, or, inArray, isNull, isNotNull } from "drizzle-orm";
+import { eq, and, desc, gt, sql, asc, ilike, or, inArray, isNull, isNotNull, exists } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { SONGSET_MAX_DURATION_SECONDS, SONGSET_MAX_SONGS } from "@/lib/constants";
 import {
@@ -1863,7 +1863,7 @@ export async function duplicateSongsetItem(
 
     const nextId = nanoid();
     const now = new Date();
-    const activeTakeIds = [...visibleRows, source]
+    const activeTakeIds = visibleRows
       .map((row) => row.glueActiveTakeId)
       .filter((id): id is string => id !== null);
     const takeRows = activeTakeIds.length > 0
@@ -1873,11 +1873,6 @@ export async function duplicateSongsetItem(
           .where(and(eq(glueTakes.userId, userId), inArray(glueTakes.id, [...new Set(activeTakeIds)])))
       : [];
     const takesById = new Map(takeRows.map((row) => [row.id, takeRowFromDb(row)] as const));
-    const copiedTakeId =
-      source.glueActiveTakeId !== null && takesById.get(source.glueActiveTakeId)?.userId === userId
-        ? source.glueActiveTakeId
-        : null;
-
     // Resolve the prospective adjacency. The source and copy have distinct
     // outgoing junctions even when they play the same audio.
     const projectedRows = [...visibleRows];
@@ -1888,7 +1883,8 @@ export async function duplicateSongsetItem(
         id: nextId,
         position: source.position + 1,
         updatedAt: now,
-        glueActiveTakeId: copiedTakeId,
+        glueEnabled: false,
+        glueActiveTakeId: null,
       });
     }
     const resolverItems: GlueResolverItem[] = projectedRows.map((row) => ({
@@ -1957,9 +1953,9 @@ export async function duplicateSongsetItem(
       keyShiftSemitones: source.keyShiftSemitones,
       tempoRatio: source.tempoRatio,
       arrangementSteps: source.arrangementSteps,
-      glueEnabled: source.glueEnabled,
+      glueEnabled: false,
       glueBeats: source.glueBeats,
-      glueActiveTakeId: copiedTakeId,
+      glueActiveTakeId: null,
       updatedAt: now,
     });
     await tx.update(songsets).set({ updatedAt: now }).where(eq(songsets.id, songsetId));
@@ -2080,7 +2076,18 @@ export async function updateSongsetItem(
         const [take] = await tx
           .select()
           .from(glueTakes)
-          .where(and(eq(glueTakes.id, glueActiveTakeId), eq(glueTakes.userId, userId)))
+          .where(and(
+            eq(glueTakes.id, glueActiveTakeId),
+            eq(glueTakes.userId, userId),
+            exists(tx.select({ id: glueJobs.id }).from(glueJobs).where(and(
+              eq(glueJobs.resultingTakeId, glueTakes.id),
+              eq(glueJobs.userId, userId),
+              eq(glueJobs.songsetId, songsetId),
+              eq(glueJobs.target, "junction"),
+              eq(glueJobs.fromItemId, itemId),
+              isNull(glueJobs.dismissedAt)
+            )))
+          ))
           .for("share");
         if (!take) {
           throw new GlueSelectionError(
@@ -3059,7 +3066,6 @@ export async function duplicateSongset(
     .insert(songsets)
     .values({
       id: newId, userId, name: newName, description: newDescription,
-      ...(source.boundarySettings ? { boundarySettings: source.boundarySettings } : {}),
     })
     .returning();
 
@@ -3077,11 +3083,9 @@ export async function duplicateSongset(
       tempoRatio: item.tempoRatio,
       // Verbatim, even malformed: duplication must not drop or rewrite it.
       arrangementSteps: item.arrangementSteps,
-      glueEnabled: item.glueEnabled,
+      glueEnabled: false,
       glueBeats: item.glueBeats,
-      // The take belongs to the same owner; the resolver re-checks it against
-      // the copied Junction, so a now-stale selection simply comes back stale.
-      glueActiveTakeId: item.glueTakeId,
+      glueActiveTakeId: null,
     }));
 
     await db.insert(songsetItems).values(itemsToInsert);

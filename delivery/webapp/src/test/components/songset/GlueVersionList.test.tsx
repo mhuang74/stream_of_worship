@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithLocale as render } from "@/test/render";
 import {
   GlueVersionList,
@@ -74,6 +74,7 @@ function props(
     headingId: "glue-heading",
     title: "Amazing Grace → Holy Holy Holy",
     quota: null,
+    reveal: true,
     onGenerate: vi.fn(async () => null),
     onUse: vi.fn(async () => null),
     onTurnOff: vi.fn(async () => null),
@@ -136,6 +137,8 @@ describe("GlueVersionList", () => {
     const onDelete = vi.fn(async () => null);
     const { unmount } = render(<GlueVersionList {...props({ onDelete })} />);
     fireEvent.click(screen.getByTestId("glue-version-delete"));
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith("job-1"));
     unmount();
 
@@ -217,7 +220,7 @@ describe("GlueVersionList", () => {
     expect(screen.getByTestId("glue-generate-fast")).toBeDisabled();
     expect(screen.getByTestId("glue-generate-standard")).toBeDisabled();
     expect(screen.getByTestId("glue-generate-blocked")).toHaveTextContent(
-      "All 3 versions are in use."
+      "The 3-version limit is reached."
     );
     unmount();
 
@@ -233,14 +236,16 @@ describe("GlueVersionList", () => {
     const onGenerate = vi.fn(async () => null);
     render(<GlueVersionList {...props({ target: target({ versions: [] }), onGenerate })} />);
 
-    await waitFor(() =>
-      expect(screen.getByTestId("glue-quote-seconds")).toHaveTextContent(
-        "About 3 s of generated audio."
-      )
-    );
-    fireEvent.click(screen.getByTestId("glue-beats-8"));
-    await waitFor(() => expect(readyQuote).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("glue-beats-8")).toBeChecked();
+    expect(screen.queryByTestId("glue-quote-seconds")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("glue-generate-standard")).toBeEnabled());
     fireEvent.click(screen.getByTestId("glue-generate-standard"));
+    expect(onGenerate).not.toHaveBeenCalled();
+    const dialog = within(screen.getByRole("alertdialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(onGenerate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("glue-generate-standard"));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Generate · Standard" }));
 
     await waitFor(() =>
       expect(onGenerate).toHaveBeenCalledWith({

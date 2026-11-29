@@ -142,6 +142,7 @@ describe("SongsetBoundaryRows with version slots", () => {
 
     render(list([arranged]));
     const row = within(screen.getByTestId("songset-intro"));
+    fireEvent.click(row.getByTestId("glue-toggle-intro"));
     fireEvent.click(row.getByRole("button", { name: "Use" }));
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith("intro", "take-1"));
 

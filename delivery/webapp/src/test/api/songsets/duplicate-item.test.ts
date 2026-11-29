@@ -293,7 +293,7 @@ describe("duplicateSongsetItem", () => {
     });
   });
 
-  it("carries a ready take to the copy and re-resolves it against the successor", async () => {
+  it("starts the copied junction with generated audio off", async () => {
     const source = siblingRow({
       position: 0,
       durationSeconds: 495,
@@ -312,7 +312,7 @@ describe("duplicateSongsetItem", () => {
     const { writes } = installMutationTransaction(
       [{ id: "songset-1" }], [source, successor], [takeRow()]
     );
-    const copy = { ...source, id: "copied-item-id", position: 1 };
+    const copy = { ...source, id: "copied-item-id", position: 1, glueEnabled: false, glueActiveTakeId: null };
     const committed = [source, copy, { ...successor, position: 2 }];
     vi.mocked(db.query.songsetItems.findFirst).mockResolvedValueOnce(
       copiedItemRow(copy) as never
@@ -333,24 +333,24 @@ describe("duplicateSongsetItem", () => {
     const result = await duplicateSongsetItem("item-1", "songset-1", 1);
 
     expect(writes.find((write) => write.kind === "insert")?.values).toMatchObject({
-      glueEnabled: true,
+      glueEnabled: false,
       glueBeats: 8,
-      glueActiveTakeId: TAKE_ID,
+      glueActiveTakeId: null,
     });
     expect(result?.glue).toMatchObject({
       fromItemId: "copied-item-id",
       toItemId: "item-2",
-      state: "ready",
-      selectedTake: { id: TAKE_ID, seconds: 20 },
+      state: "disabled",
+      selectedTake: null,
     });
   });
 
   it.each([
-    { label: "disabled", glueEnabled: false, take: takeRow(), copiedTakeId: TAKE_ID },
-    { label: "stale", glueEnabled: true, take: takeRow({ descriptorJson: "{}" }), copiedTakeId: TAKE_ID },
-    { label: "foreign", glueEnabled: true, take: takeRow({ userId: 2 }), copiedTakeId: null },
+    { label: "disabled", glueEnabled: false, take: takeRow() },
+    { label: "stale", glueEnabled: true, take: takeRow({ descriptorJson: "{}" }) },
+    { label: "foreign", glueEnabled: true, take: takeRow({ userId: 2 }) },
   ])("copies only an owned pointer and excludes a $label take from duration", async ({
-    glueEnabled, take, copiedTakeId,
+    glueEnabled, take,
   }) => {
     const source = siblingRow({
       position: 0,
@@ -374,9 +374,9 @@ describe("duplicateSongsetItem", () => {
 
     await expect(duplicateSongsetItem("item-1", "songset-1", 1)).resolves.not.toBeNull();
     expect(writes.find((write) => write.kind === "insert")?.values).toMatchObject({
-      glueEnabled,
+      glueEnabled: false,
       glueBeats: 8,
-      glueActiveTakeId: copiedTakeId,
+      glueActiveTakeId: null,
     });
   });
 

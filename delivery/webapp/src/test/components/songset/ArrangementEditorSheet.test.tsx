@@ -48,6 +48,10 @@ vi.mock("@/contexts/SongsetListenContext", () => ({
   useSongsetListen: () => ({ audio: { pause: audition.pause } }),
 }));
 
+vi.mock("@/contexts/AudioPlayerContext", () => ({
+  useAudioPlayerContext: () => ({ stop: vi.fn() }),
+}));
+
 vi.mock("@/hooks/useSongsetAudio", () => ({
   useSongsetAudio: (options: typeof preview.options) => {
     preview.options = options;
@@ -784,7 +788,7 @@ describe("ArrangementEditorSheet", () => {
     fireEvent.click(screen.getByTestId("arrangement-bounds-cancel-0"));
 
     expect(screen.queryByTestId("arrangement-bounds-edited-0")).toBeNull();
-    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Saved$/);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Suggested arrangement$/);
     expect(screen.getByTestId("arrangement-audition-play")).not.toBeDisabled();
 
     // Reopening starts a fresh session: the abandoned text and its edit flag
@@ -940,7 +944,7 @@ describe("ArrangementEditorSheet", () => {
 
     expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
     expect(undoButton).toBeDisabled();
-    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Saved$/);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Suggested arrangement$/);
   });
 
   it("undoes with the keyboard shortcut", async () => {
@@ -973,7 +977,41 @@ describe("ArrangementEditorSheet", () => {
     });
   });
 
-  it("saves the draft as one canonical arrangement and closes", async () => {
+  it.each([
+    ["first", 3, 0, ["intro", "junction"]],
+    ["middle", 3, 1, ["junction"]],
+    ["last", 3, 2, ["outro"]],
+    ["only", 1, 0, ["intro", "outro"]],
+  ] as const)("places generated rows around steps for the %s song", (_label, count, index, targets) => {
+    type SheetProps = Parameters<typeof ArrangementEditorSheet>[0];
+    const items = Array.from({ length: count }, (_, position) =>
+      makeItem({ id: `position-${position}`, position })
+    );
+    const item = items[index];
+    const slot = (target: "intro" | "outro" | "junction") => ({
+      target, fromItemId: item.id, toItemId: items[index + 1]?.id ?? null,
+      inUseTakeId: null, versions: [], history: null, unavailableReason: null,
+    });
+    renderSheet({
+      item, items, showBoundaries: true, songsetId: "set-1", glueTarget: slot("junction"),
+      glueSlots: {
+        targetFor: slot, isGenerating: () => false, historyStatusFor: () => null,
+      } as unknown as SheetProps["glueSlots"],
+      onUpdateBoundary: vi.fn(), onUpdateGlue: vi.fn(),
+    });
+    const steps = screen.getByRole("list", { name: "Sequence" });
+    const rows = screen.getAllByTestId(/^glue-version-list-/);
+    expect(rows.map((row) => row.dataset.testid)).toEqual(targets.map((target) => `glue-version-list-${target}`));
+    for (const row of rows) {
+      expect(row.closest("ol")).toBeNull();
+      const placement = row.dataset.testid?.endsWith("intro")
+        ? Node.DOCUMENT_POSITION_FOLLOWING
+        : Node.DOCUMENT_POSITION_PRECEDING;
+      expect(row.compareDocumentPosition(steps) & placement).toBeTruthy();
+    }
+  });
+
+  it("saves the draft in place and switches to Close", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const onOpenChange = vi.fn();
     renderSheet({ onSave, onOpenChange });
@@ -989,7 +1027,10 @@ describe("ArrangementEditorSheet", () => {
         { sectionIndex: 2, label: "Verse", startSeconds: 20, endSeconds: 30 },
       ],
     });
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(screen.getByTestId("arrangement-close")).toBeEnabled());
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("arrangement-close"));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("keeps the sheet open and shows the translated error when saving fails", async () => {
@@ -1018,7 +1059,7 @@ describe("ArrangementEditorSheet", () => {
     renderSheet({ onOpenChange });
 
     await addSectionFromDialog(1);
-    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^close$/i }));
 
     await waitFor(() =>
       expect(screen.getByText("Discard arrangement changes?")).toBeInTheDocument()
@@ -1026,7 +1067,7 @@ describe("ArrangementEditorSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: /keep editing/i }));
     expect(onOpenChange).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^close$/i }));
     await waitFor(() =>
       expect(screen.getByText("Discard arrangement changes?")).toBeInTheDocument()
     );
@@ -1049,7 +1090,8 @@ describe("ArrangementEditorSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: /^reset arrangement$/i }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(null));
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(screen.getByTestId("arrangement-save")).toBeEnabled());
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
   it("disables preview and save and explains when analysis is unavailable", () => {
@@ -1070,7 +1112,8 @@ describe("ArrangementEditorSheet", () => {
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
     expect(screen.getByTestId("arrangement-add-section")).toBeDisabled();
     expect(screen.queryByTestId("arrangement-add-dialog")).toBeNull();
-    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
+    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
     expect(screen.getByTestId("arrangement-audition-play")).toBeDisabled();
   });
 
@@ -1093,7 +1136,8 @@ describe("ArrangementEditorSheet", () => {
     expect(
       screen.getByText(/analysis is unavailable, so a new arrangement cannot be created/i)
     ).toBeInTheDocument();
-    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
+    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
     expect(screen.getByTestId("arrangement-audition-play")).toBeDisabled();
   });
 
@@ -1107,7 +1151,8 @@ describe("ArrangementEditorSheet", () => {
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
     expect(screen.getByText(/saved arrangement is invalid or stale/i)).toBeInTheDocument();
-    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
+    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
     expect(screen.getByTestId("arrangement-audition-play")).toBeDisabled();
     expect(screen.getByTestId("arrangement-reset")).not.toBeDisabled();
   });
@@ -1132,7 +1177,8 @@ describe("ArrangementEditorSheet", () => {
 
     expect(screen.getAllByTestId("arrangement-draft-step")).toHaveLength(1);
     expect(screen.getByText(/unavailable or stale/i)).toBeInTheDocument();
-    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
+    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
     // Without analysis there is no timeline to draw, so the strip is absent
     // (a single Step still produces a preview when analysis exists).
     expect(screen.queryByTestId("arrangement-audition-timeline")).toBeNull();
@@ -1164,7 +1210,8 @@ describe("ArrangementEditorSheet", () => {
     );
 
     expect(screen.getByTestId("arrangement-too-many-error")).toBeInTheDocument();
-    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
+    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
     expect(screen.getByTestId("arrangement-audition-play")).toBeDisabled();
     // Over-limit is a live editing state: the amber step-count message is the
     // only feedback, never a destructive stale/invalid alert.
@@ -1231,7 +1278,7 @@ describe("ArrangementEditorSheet", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /remove/i })[0]);
     fireEvent.click(screen.getByTestId("arrangement-review-transition-0"));
     fireEvent.click(screen.getByTestId("arrangement-audition-play"));
-    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^close$/i }));
 
     expect(draftSectionIndices()).toEqual(draftBeforeSave);
     expect(preview.controller.startAtSeconds).not.toHaveBeenCalled();
@@ -1242,8 +1289,8 @@ describe("ArrangementEditorSheet", () => {
     await act(async () => {
       resolveSave?.();
     });
-    // The save itself closes the sheet once it settles.
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    // The completed save exposes Close.
+    await waitFor(() => expect(screen.getByTestId("arrangement-close")).toBeEnabled());
   });
 
   it("surfaces a no-recording preview rejection with its explanation", () => {

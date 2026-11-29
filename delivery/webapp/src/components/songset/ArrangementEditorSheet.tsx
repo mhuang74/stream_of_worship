@@ -87,11 +87,12 @@ import type { UseGlueSlotsResult } from "@/hooks/useGlueSlots";
 import { secondsPerBeat } from "@/lib/musical-time";
 import type { SongListItem } from "./SongList";
 import { GlueVersionList } from "./GlueVersionList";
+import { BoundaryRow, useBoundaryPreview } from "./SongsetBoundaryRows";
+import type { SongsetBoundary } from "@/lib/glue/boundary-types";
 import {
   AlertTriangle,
   Copy,
   GripVertical,
-  ListMusic,
   Loader2,
   Minus,
   Pause,
@@ -104,19 +105,27 @@ import {
   Undo2,
 } from "lucide-react";
 
+function selectedBoundaryAudio(slot: ResolvedGlueTargetSlots | null | undefined) {
+  const take = slot?.versions.find((version) => version.inUse && !version.take?.stale)?.take;
+  return take ? { id: take.id, seconds: take.seconds } : undefined;
+}
+
 export interface ArrangementEditorSheetProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   item: SongListItem;
   items: SongListItem[];
   /** Resolves on success; throws a translated message on failure. */
-  onSave: (arrangement: SongArrangement | null) => Promise<void>;
+  onSave: (arrangement: SongArrangement | null) => Promise<string | null | void>;
   /** Owner-scoped fetch for Generated Transition quotes and versions. */
   songsetId?: string;
   /** Shared slots projection and actions, mounted once by the editor host. */
   glueSlots?: UseGlueSlotsResult;
   /** This item's outgoing Junction projection from `glueSlots`. */
   glueTarget?: ResolvedGlueTargetSlots | null;
+  showBoundaries?: boolean;
+  revealJunction?: boolean;
+  onUpdateBoundary?: (target: SongsetBoundary, takeId: string | null) => Promise<GlueApiError | null>;
   standardInFlight?: { used: number; limit: number } | null;
   /**
    * Explicit Generated Transition selection. A take id persists `Use`; null is
@@ -165,12 +174,9 @@ function draftToArrangement(draft: DraftStep[]): SongArrangement {
 
 /** Structural identity of a draft, used to clear the dirty flag on undo. */
 function draftKey(draft: DraftStep[]): string {
-  return draft
-    .map(
-      ({ step }) =>
-        `${step.sectionIndex}:${step.startSeconds}:${step.endSeconds}:${step.manualBounds ? 1 : 0}`
-    )
-    .join("|");
+  return JSON.stringify(draft.map(({ step }) => [
+    step.sectionIndex, step.label, step.startSeconds, step.endSeconds, Boolean(step.manualBounds),
+  ]));
 }
 
 /** Score timecode (m:ss). Durations use formatDuration for app consistency. */
@@ -915,10 +921,13 @@ export function ArrangementEditorSheet({
   songsetId,
   glueSlots,
   glueTarget,
+  showBoundaries = false,
+  revealJunction,
+  onUpdateBoundary,
   standardInFlight = null,
   onUpdateGlue,
 }: ArrangementEditorSheetProps) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const dndContextId = useId();
 
   // Initialized synchronously at mount; the client remounts the sheet per
@@ -927,6 +936,8 @@ export function ArrangementEditorSheet({
     deriveDraftInit(item)
   );
   const initialDraftRef = useRef<DraftStep[]>(draft);
+  const [hasSavedArrangement, setHasSavedArrangement] = useState(item.arrangementSteps !== null);
+  const savePending = useRef(false);
   const [history, setHistory] = useState<DraftStep[][]>([]);
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -1059,7 +1070,7 @@ export function ArrangementEditorSheet({
   // itself, so it stays visible while a bounds candidate is merely unsavable;
   // only the transport actions depend on isPreviewAvailable.
   const isRailVisible = isDraftValid && initProblem === null;
-  const canSave = isDraftValid && initProblem === null && !isSaving;
+  const hasSavableChanges = isDraftValid && initProblem === null && (isDirty || !hasSavedArrangement);
 
   // Lyrics are the real recording's LRC, shown per component, used to infer
   // the Intro, and highlighted from the source time the transport plays.
@@ -1106,6 +1117,21 @@ export function ArrangementEditorSheet({
     );
   }, [boundsPreviewOverride, draft]);
 
+  const boundaries = useBoundaryPreview(items);
+  const stopBoundaryPreview = boundaries.stopPreview;
+  const introTarget = showBoundaries && items[0]?.id === item.id
+    ? glueSlots?.targetFor("intro", item.id) : null;
+  const outroTarget = showBoundaries && items.at(-1)?.id === item.id
+    ? glueSlots?.targetFor("outro", item.id) : null;
+  const boundaryPreviewFailure = boundaries.previewError;
+  const arrangementActionsDisabled = isDirty || !hasSavedArrangement || isSaving || !isDraftValid || initProblem !== null ||
+    Boolean(glueSlots?.refreshing || glueSlots?.error);
+  const arrangementBlockedReason = isDirty || !hasSavedArrangement
+    ? t("glue.reason.unsavedDraft")
+    : glueSlots?.error
+      ? t("glue.slots.loadFailed")
+      : t("glue.slots.waitForSave");
+
   // The selected item previews the draft; siblings keep their saved values.
   // The previous sibling is the tail source and the next one the Opening
   // source, so both must stay in the input. Sibling analysis rides along so the
@@ -1113,6 +1139,8 @@ export function ArrangementEditorSheet({
   // sections/beats: a stale sibling blocks preview instead of auditioning an
   // unrenderable mix.
   const previewItems = useMemo<TimelineItemSource[]>(() => {
+    const intro = selectedBoundaryAudio(introTarget);
+    const outro = selectedBoundaryAudio(outroTarget);
     const draftArrangement = isDraftValid
       ? JSON.stringify(draftToArrangement(previewDraft))
       : null;
@@ -1147,9 +1175,12 @@ export function ArrangementEditorSheet({
         recordingBeats: entry.recording?.beats ?? [],
         glueTakeId: take?.id ?? null,
         glueSeconds: take?.seconds ?? null,
+        ...(entry.id === item.id && !arrangementActionsDisabled && !boundsPreviewOverride
+          ? { intro, outro }
+          : {}),
       };
     });
-  }, [items, item.id, previewDraft, isDraftValid, isDirty, previewTakeId, glueTarget]);
+  }, [items, item.id, previewDraft, isDraftValid, isDirty, previewTakeId, glueTarget, arrangementActionsDisabled, boundsPreviewOverride, introTarget, outroTarget]);
 
   const timeline = useMemo(() => buildArrangementTimeline(previewItems), [previewItems]);
   const songTimelineItem = useMemo(
@@ -1163,7 +1194,6 @@ export function ArrangementEditorSheet({
     itemIndex >= 0 && itemIndex + 1 < items.length ? items[itemIndex + 1] : null;
   const previousTitle = previousItem?.song?.title || t("browse.unknownSong");
   const nextSongTitle = nextItem?.song?.title || t("browse.unknownSong");
-  const showGlueRail = Boolean(nextItem && songsetId && glueSlots && glueTarget && onUpdateGlue);
 
   const useGlueTake = useCallback(
     async (takeId: string): Promise<GlueApiError | null> => {
@@ -1306,8 +1336,9 @@ export function ArrangementEditorSheet({
       }
     }
     return {
-      startSeconds,
-      endSeconds,
+      startSeconds: songTimelineItem?.glueWindowBefore?.target === "intro"
+        ? songTimelineItem.glueWindowBefore.startSeconds : startSeconds,
+      endSeconds: songTimelineItem?.glueWindowAfter?.endSeconds ?? endSeconds,
       includesPreviousTail: startSeconds < songStartSeconds,
       includesNextOpening: endSeconds > songEndSeconds,
       actualOpeningSeconds,
@@ -1477,10 +1508,11 @@ export function ArrangementEditorSheet({
     boundaryHandledRef.current = null;
     setPreviewError(null);
     setPlaybackWindow({ kind: "arrangement", ...arrangementWindow });
+    stopBoundaryPreview();
     void preview.startAtSeconds(arrangementWindow.startSeconds).catch(() => {
       // The hook reports failures through onPreviewError.
     });
-  }, [arrangementWindow, boundsEditorId, isPreviewAvailable, isSaving, preview]);
+  }, [arrangementWindow, boundsEditorId, isPreviewAvailable, isSaving, preview, stopBoundaryPreview]);
 
   /** Review the junction into component `index`: 4 beats each side, twice. */
   const startTransitionReview = useCallback(
@@ -1492,6 +1524,7 @@ export function ArrangementEditorSheet({
         item.recording?.tempoBpm ?? null
       );
       if (!win) return;
+      stopBoundaryPreview();
       setReviewClipIndex(index);
       setReviewPass(1);
       setReviewCompleted(false);
@@ -1503,7 +1536,7 @@ export function ArrangementEditorSheet({
         // The hook reports failures through onPreviewError.
       });
     },
-    [boundsEditorId, isPreviewAvailable, isSaving, item.recording?.tempoBpm, preview, songTimelineItem]
+    [boundsEditorId, isPreviewAvailable, isSaving, item.recording?.tempoBpm, preview, songTimelineItem, stopBoundaryPreview]
   );
 
   /**
@@ -1522,6 +1555,7 @@ export function ArrangementEditorSheet({
     setArrangementCompleted(false);
     boundaryHandledRef.current = null;
     setPreviewError(null);
+    stopBoundaryPreview();
     setGluePreviewLoading(true);
     try {
       await preview.prepareAt(win.startSeconds);
@@ -1546,6 +1580,7 @@ export function ArrangementEditorSheet({
   }, [
     boundsEditorId,
     gluePreviewWindow,
+    stopBoundaryPreview,
     isPreviewAvailable,
     isSaving,
     preview,
@@ -1782,6 +1817,7 @@ export function ArrangementEditorSheet({
   const openBoundsEditor = useCallback(
     (id: string) => {
       if (isSaving) return;
+      stopBoundaryPreview();
       preview.stop();
       setPlaybackWindow(null);
       setReviewClipIndex(null);
@@ -1794,7 +1830,7 @@ export function ArrangementEditorSheet({
       setBoundsEditorInvalid(false);
       setBoundsSession((session) => session + 1);
     },
-    [isSaving, preview]
+    [isSaving, preview, stopBoundaryPreview]
   );
 
   const handleBoundsCandidate = useCallback(
@@ -1890,6 +1926,7 @@ export function ArrangementEditorSheet({
       // A pending save owns the draft: drag, duplicate, and remove must not
       // mutate it underneath the request that is already in flight.
       if (isSaving) return;
+      stopBoundaryPreview();
       preview.stop();
       setPlaybackWindow(null);
       setPreviewError(null);
@@ -1901,7 +1938,7 @@ export function ArrangementEditorSheet({
       closeBoundsEditor();
       setIsDirty(draftKey(next) !== draftKey(initialDraftRef.current));
     },
-    [closeBoundsEditor, draft, isSaving, item, preview, resetReview]
+    [closeBoundsEditor, draft, isSaving, item, preview, resetReview, stopBoundaryPreview]
   );
 
   const applyBounds = useCallback(
@@ -2030,20 +2067,13 @@ export function ArrangementEditorSheet({
     [commitDraft, draft]
   );
 
-  const savedSteps = useMemo(() => (isDraftValid ? draftSteps : null), [
-    isDraftValid,
-    draftSteps,
-  ]);
-
   const handleRequestClose = useCallback(
     (open: boolean) => {
       if (open) {
         onOpenChange(true);
         return;
       }
-      // A pending save decides the sheet's fate: it closes on success and
-      // stays open on failure, so a close request mid-save is ignored.
-      if (isSaving) return;
+      if (savePending.current) return;
       setAddDialogOpen(false);
       if (isDirty) {
         setDirtyDialogOpen(true);
@@ -2053,7 +2083,7 @@ export function ArrangementEditorSheet({
       preview.stop();
       onOpenChange(false);
     },
-    [closeBoundsEditor, isDirty, isSaving, onOpenChange, preview]
+    [closeBoundsEditor, isDirty, onOpenChange, preview]
   );
 
   const handleDiscard = useCallback(() => {
@@ -2065,17 +2095,30 @@ export function ArrangementEditorSheet({
     onOpenChange(false);
   }, [closeBoundsEditor, onOpenChange, preview]);
 
-  const handleSave = useCallback(async () => {
-    if (!savedSteps || isSaving) return;
+  const persistArrangement = useCallback(async (arrangement: SongArrangement | null) => {
+    if (savePending.current) return;
+    savePending.current = true;
     setIsSaving(true);
+    stopBoundaryPreview();
     setSaveError(null);
     preview.stop();
+    setPlaybackWindow(null);
+    pendingPreviewTakeRef.current = null;
+    setPreviewTakeId(null);
+    resetReview();
     closeBoundsEditor();
+    setAddDialogOpen(false);
     try {
-      setAddDialogOpen(false);
-      await onSave(draftToArrangement(draft));
+      const saved = await onSave(arrangement);
+      const arrangementSteps = saved === undefined
+        ? arrangement === null ? null : JSON.stringify(arrangement)
+        : saved;
+      const next = deriveDraftInit({ ...item, arrangementSteps });
+      initialDraftRef.current = next.draft;
+      setDraftState(next);
+      setHistory([]);
       setIsDirty(false);
-      onOpenChange(false);
+      setHasSavedArrangement(arrangementSteps !== null);
     } catch (error) {
       setSaveError(
         error instanceof Error && error.message
@@ -2083,32 +2126,41 @@ export function ArrangementEditorSheet({
           : t("arrangement.error.saveFailed")
       );
     } finally {
+      savePending.current = false;
       setIsSaving(false);
+      setResetConfirmOpen(false);
     }
-  }, [closeBoundsEditor, draft, isSaving, onOpenChange, onSave, preview, savedSteps, t]);
+  }, [closeBoundsEditor, item, onSave, preview, resetReview, stopBoundaryPreview, t]);
 
-  const handleReset = useCallback(async () => {
-    if (isSaving) return;
-    setIsSaving(true);
-    setSaveError(null);
-    preview.stop();
-    closeBoundsEditor();
-    try {
-      await onSave(null);
-      setIsDirty(false);
-      setResetConfirmOpen(false);
-      onOpenChange(false);
-    } catch (error) {
-      setSaveError(
-        error instanceof Error && error.message
-          ? error.message
-          : t("arrangement.error.saveFailed")
-      );
-      setResetConfirmOpen(false);
-    } finally {
-      setIsSaving(false);
-    }
-  }, [closeBoundsEditor, isSaving, onOpenChange, onSave, preview, t]);
+  const handleSave = () => {
+    if (hasSavableChanges) void persistArrangement(draftToArrangement(draft));
+  };
+  const handleReset = () => persistArrangement(null);
+
+  const renderBoundary = (target: SongsetBoundary, slot: ResolvedGlueTargetSlots | null | undefined) =>
+    slot && songsetId && glueSlots && onUpdateBoundary && (
+      <BoundaryRow
+        rowId={`arrangement-glue-${target}`}
+        songsetId={songsetId}
+        target={target}
+        slot={slot}
+        disabled={arrangementActionsDisabled}
+        arrangementActionsDisabled={arrangementActionsDisabled}
+        disabledReason={arrangementBlockedReason}
+        glue={glueSlots}
+        standardInFlight={standardInFlight}
+        onSelect={onUpdateBoundary}
+        onPreview={(takeId) => {
+          preview.stop();
+          setPlaybackWindow(null);
+          resetReview();
+          boundaries.preview(target, slot, takeId);
+        }}
+        previewingTakeId={boundaries.previewTakeId}
+        previewFailed={boundaryPreviewFailure === `${target}:${item.id}`}
+        onStopPreview={stopBoundaryPreview}
+      />
+    );
 
   const originalDurationSeconds = item.recording?.durationSeconds ?? null;
   // Download progress for the current Recording; null keeps the indeterminate
@@ -2256,8 +2308,7 @@ export function ArrangementEditorSheet({
     const songStart = clips[0]?.startSeconds ?? windowStart;
     // A ready Glue replaces its junction's gap/crossfade; draw it as a
     // distinct band so the inserted audio is visible, not implied.
-    for (const timelineItem of [songTimelineItem, nextTimelineItem]) {
-      const window = timelineItem?.glueWindowBefore;
+    for (const window of [songTimelineItem?.glueWindowBefore, nextTimelineItem?.glueWindowBefore, songTimelineItem?.glueWindowAfter]) {
       if (!window) continue;
       const start = Math.max(window.startSeconds, windowStart);
       const end = Math.min(window.endSeconds, windowEnd);
@@ -2267,8 +2318,8 @@ export function ArrangementEditorSheet({
         kind: "glue",
         clipIndex: null,
         takeId: window.takeId,
-        label: t("glue.title"),
-        shortLabel: t("glue.title"),
+        label: t(window.target ? `glue.boundary.${window.target}` : "glue.title"),
+        shortLabel: t(window.target ? `glue.boundary.${window.target}` : "glue.title"),
         startSeconds: start,
         endSeconds: end,
       });
@@ -2392,12 +2443,12 @@ export function ArrangementEditorSheet({
                   aria-hidden="true"
                   className={cn(
                     "size-1.5 rounded-full",
-                    isDirty ? "bg-amber-500" : "bg-primary"
+                    isDirty || hasSavableChanges ? "bg-amber-500" : "bg-primary"
                   )}
                 />
                 {isDirty
                   ? t("arrangement.status.unsaved")
-                  : t("arrangement.status.saved")}
+                  : t(hasSavableChanges ? "arrangement.status.suggested" : "arrangement.status.saved")}
               </span>
               <Button
                 variant="ghost"
@@ -2473,6 +2524,8 @@ export function ArrangementEditorSheet({
                   <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
                     {t("arrangement.note.reorderHint")}
                   </p>
+
+                  {introTarget && <div className="mb-2">{renderBoundary("intro", introTarget)}</div>}
 
                   {/* Draft sequence: one bounded block per component. */}
                   {draft.length === 0 ? (
@@ -2561,6 +2614,56 @@ export function ArrangementEditorSheet({
                     </p>
                   )}
 
+                  {nextItem && songsetId && glueSlots && glueTarget && onUpdateGlue && (
+                    <section
+                      aria-labelledby="arrangement-glue-title"
+                      className="mt-2 rounded-lg border p-1"
+                      data-testid="arrangement-glue"
+                    >
+                      <GlueVersionList
+                        songsetId={songsetId}
+                        target={glueTarget}
+                        headingId="arrangement-glue-title"
+                        reveal={revealJunction}
+                        arrangementActionsDisabled={arrangementActionsDisabled}
+                        title={t("glue.slots.junctionTitle").replace("{song}", nextSongTitle)}
+                        quota={glueSlots.quota}
+                        standardInFlight={standardInFlight}
+                        generateDisabled={arrangementActionsDisabled || glueSlots.isGenerating("junction", item.id)}
+                        generateDisabledReason={
+                          arrangementActionsDisabled ? arrangementBlockedReason : null
+                        }
+                        onPreview={openGluePreview}
+                        previewingTakeId={previewTakeId}
+                        previewLoading={gluePreviewLoading}
+                        pendingGenerate={glueSlots.isGenerating("junction", item.id)}
+                        historyStatus={glueSlots.historyStatusFor(glueTarget.history?.jobId)}
+                        onGenerate={async (args) => {
+                          const error = await glueSlots.generate({
+                            target: "junction",
+                            fromItemId: item.id,
+                            beats: args.beats,
+                            mode: args.mode,
+                            ...(args.expectedDescriptorKey
+                              ? { expectedDescriptorKey: args.expectedDescriptorKey }
+                              : {}),
+                          });
+                          return error;
+                        }}
+                        onUse={useGlueTake}
+                        onTurnOff={turnOffGlue}
+                        onDelete={glueSlots.deleteVersion}
+                        onCancel={glueSlots.cancelJob}
+                        onFinish={glueSlots.finishJob}
+                        onRetryPaid={glueSlots.retryPaidJob}
+                        onRedispatch={glueSlots.redispatchJob}
+                        isJobPending={glueSlots.isJobPending}
+                        />
+                    </section>
+                  )}
+
+                  {outroTarget && <div className="mt-2">{renderBoundary("outro", outroTarget)}</div>}
+
                   <p className="mt-4 text-[11px] leading-relaxed text-muted-foreground">
                     {t("arrangement.note.saveBehavior")}
                   </p>
@@ -2582,55 +2685,6 @@ export function ArrangementEditorSheet({
                         {formatTimecode(windowDurationSeconds)}
                       </span>
                     </div>
-
-                    {isRailVisible && showGlueRail && (
-                      <section
-                        aria-labelledby="arrangement-glue-title"
-                        className="space-y-2 border-t border-border/60 pt-3"
-                        data-testid="arrangement-glue"
-                      >
-                        {glueSlots && glueTarget && songsetId ? (
-                          <GlueVersionList
-                            songsetId={songsetId}
-                            target={glueTarget}
-                            headingId="arrangement-glue-title"
-                            title={t("glue.slots.junctionTitle").replace("{song}", nextSongTitle)}
-                            quota={glueSlots.quota}
-                            standardInFlight={standardInFlight}
-                            generateDisabled={isDirty || glueSlots.isGenerating("junction", item.id)}
-                            generateDisabledReason={
-                              isDirty ? t("glue.reason.unsavedDraft") : null
-                            }
-                            onPreview={openGluePreview}
-                            previewingTakeId={previewTakeId}
-                            previewLoading={gluePreviewLoading}
-                            pendingGenerate={glueSlots.isGenerating("junction", item.id)}
-                            historyStatus={glueSlots.historyStatusFor(glueTarget.history?.jobId)}
-                            onGenerate={async (args) => {
-                              const error = await glueSlots.generate({
-                                target: "junction",
-                                fromItemId: item.id,
-                                beats: args.beats,
-                                mode: args.mode,
-                                ...(args.expectedDescriptorKey
-                                  ? { expectedDescriptorKey: args.expectedDescriptorKey }
-                                  : {}),
-                              });
-                              return error;
-                            }}
-                            onUse={useGlueTake}
-                            onTurnOff={turnOffGlue}
-                            onDelete={glueSlots.deleteVersion}
-                            onCancel={glueSlots.cancelJob}
-                            onFinish={glueSlots.finishJob}
-                            onRetryPaid={glueSlots.retryPaidJob}
-                            onRedispatch={glueSlots.redispatchJob}
-                            isJobPending={glueSlots.isJobPending}
-                          />
-                        ) : null}
-                      </section>
-
-                    )}
 
                     {preview.glueFailures.length > 0 && (
                       <div
@@ -2924,27 +2978,19 @@ export function ArrangementEditorSheet({
               )}
               <div className="flex items-center justify-end gap-2">
                 <Button
-                  variant="ghost"
-                  onClick={() => handleRequestClose(false)}
+                  onClick={hasSavableChanges ? handleSave : () => handleRequestClose(false)}
                   disabled={isSaving}
-                >
-                  {t("arrangement.action.cancel")}
-                </Button>
-                <Button
-                  onClick={() => void handleSave()}
-                  disabled={!canSave}
-                  data-testid="arrangement-save"
+                  data-testid={hasSavableChanges ? "arrangement-save" : "arrangement-close"}
                 >
                   {isSaving ? (
                     <>
                       <Loader2 className="size-4 animate-spin" />
                       {t("arrangement.action.saving")}
                     </>
+                  ) : hasSavableChanges ? (
+                    t("arrangement.action.save")
                   ) : (
-                    <>
-                      <ListMusic className="size-4" />
-                      {t("arrangement.action.save")}
-                    </>
+                    t("arrangement.action.close")
                   )}
                 </Button>
               </div>
