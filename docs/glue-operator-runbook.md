@@ -471,17 +471,45 @@ not alter it. `sow_render_worker/simdps_audio.py` supplies `STALE_SECONDS` to
 the image's handler; both the worker and the image must derive 2,700, or the
 handler rejects every job queued beyond 15 minutes.
 
-1. Publish with `.github/workflows/build-simdps-worker.yml` (manual dispatch or
+The image also runs the production arm from
+`docs/adr/0021-simdps-solo-lowpass-stem-guide.md`: `method="solo"`,
+`config="solo_lowpass"`, `weight=0.2`, `steps=100`, guided by the incoming
+song's instrumental stem. The arm is hardcoded in the shared handler; there is
+no per-job arm field.
+
+**The instrumental stem is a required catalog asset.** The worker downloads
+`{recording_hash_prefix}/stems/instrumental.flac` and fails the job free with
+`GLUE_STEM_UNAVAILABLE` when it is missing — no provider contact, no paid
+attempt, no quota spend, webapp copy
+`This transition needs the incoming song's instrumental track, which isn't available yet.`
+There is no mix fallback. Only `POST /api/v1/jobs/stem-separation` writes that
+object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
+`bass/drums/other/vocals.wav` set and is not a remedy.
+
+1. **Gate the deploy on the stem audit** (read-only, exits 1 on any gap):
+
+   ```bash
+   sow-admin audio stems audit            # exit 0 required before step 5
+   sow-admin audio stems backfill         # submits stem-separation for each gap
+   sow-admin audio stems audit            # re-run until it exits 0
+   ```
+
+   `--format json` lists `song_id`, `hash_prefix` and `original_filename` for
+   scripts; `backfill` takes a single `hash_prefix` argument, `--limit`, and
+   `--no-wait` (prints job IDs instead of polling). It runs from the
+   workstation against `config.analysis_url`; nothing in AWS calls the analysis
+   service.
+2. Publish with `.github/workflows/build-simdps-worker.yml` (manual dispatch or
    a push under `delivery/simdps-worker/**`). The workflow builds linux/amd64,
    tags the commit SHA, and prints the immutable `@sha256:` digest. Record the
    digest in the rollout ticket.
-2. On an isolated GPU host, verify the image:
+3. On an isolated GPU host, verify the image:
    `docker run --gpus all --network none <image@sha256:...> --check-model`.
-3. Deploy that exact digest to the private RunPod endpoint (one L4, min 0,
+4. Deploy that exact digest to the private RunPod endpoint (one L4, min 0,
    max 2, zero scaled at idle) with `SIMDPS_R2_HOST` and `SIMDPS_R2_BUCKET`
    matching the Glue worker's bucket, and with the endpoint's execution timeout
    at 300 seconds and TTL at 3,060,000 ms.
-4. Deploy the same digest to Modal in the production environment; do not assume
+5. Deploy the same digest to Modal in the production environment; do not assume
    `main`:
 
    ```bash
@@ -493,10 +521,27 @@ handler rejects every job queued beyond 15 minutes.
    The app scales to zero, caps at two containers, and uses
    `SOW_GLUE_MODAL_ENVIRONMENT=glue-production`. `modal_app.py` refuses to
    import with a non-digest image reference.
-5. Deploy the digest to **both** providers before enabling 30-minute Standard
+6. Deploy the digest to **both** providers before enabling 30-minute Standard
    windows. Verify a staging job queued beyond 900 seconds is accepted and
    that one job produces at most one Modal and one RunPod submission. Reconcile
    provider logs and billing before widening concurrency.
+
+Post-deploy check on one Standard job for a stemmed pair:
+
+- `glue.sampler.completed` carries `"arm": "solo_lowpass"` and
+  `"candidate_weight": 0.2`, and `sampling_seconds` sits inside the 300 s
+  execution budget. At ~240 s, stop: raising the cap means changing
+  `EXECUTION_SECONDS`, `executionTimeout`, the TTL and `STALE_SECONDS` together.
+- The attempt's `search_source` is `instrumental_stem` (DB route or resolve
+  API), never `incoming_mix`.
+- Removing the stem for a staging-only pair fails the job terminal `failed`
+  with `GLUE_STEM_UNAVAILABLE`, `retry_kind=free`, releases the reserved
+  attempt, and shows the new webapp copy.
+
+Rollback: redeploy the previous digest to both RunPod and Modal. Reverting the
+worker strictness restores the mix fallback; it has no schema impact. Do not
+revert while a job is mid-stage.
+
 
 ## Alerts and spend
 

@@ -40,7 +40,7 @@ def test_poc_fixture_recovers_audio_when_status_follows_r2(
     sf.write(guide_path, montage[end:], rate, subtype="PCM_24")
     monkeypatch.setattr(sys, "argv", [
         str(path), str(montage_path), str(guide_path), str(raw_path),
-        str(a_frames), str(end), "0", "4", "86.13281", "incoming_mix",
+        str(a_frames), str(end), "0", "4", "86.13281", "instrumental_stem",
     ])
     monkeypatch.setenv("RUNPOD_API_KEY", "private-key")
     monkeypatch.setenv("SOW_R2_BUCKET", "catalog")
@@ -491,7 +491,7 @@ def _signed_route():
             "b_frames": b_frames,
             "guide_frames": len(guide),
             "seed": 4321,
-            "search_source": "incoming_mix",
+            "search_source": "instrumental_stem",
         },
     )
     r2, objects = _frozen_r2()
@@ -546,7 +546,6 @@ def test_prepare_audio_reports_unsupported_window(tmp_path):
         None,
         tmp_path,
         None,
-        None,
         time_left=lambda: 60,
     ) == (None, "unsupported-window")
 
@@ -576,7 +575,6 @@ def test_prepare_audio_names_the_largest_supported_window(tmp_path, monkeypatch)
         None,
         tmp_path,
         None,
-        None,
         time_left=lambda: 60,
     ) == (None, "unsupported-window supportedBeats=8")
 
@@ -587,3 +585,92 @@ def test_ttl_covers_queue_time_without_raising_execution(window):
         "executionTimeout": 300000,
         "ttl": 3060000,
     }
+
+
+def _prepare_inputs():
+    return SimpleNamespace(
+        descriptor={"beats": 8, "toTempoBpm": 120.0},
+        to_item={"recording_hash_prefix": "a" * 16},
+        to_steps=[[0, 2.0]],
+    )
+
+
+def _prepare_excerpts(tmp_path, frames):
+    excerpts = []
+    for name in ("a", "b"):
+        path = tmp_path / f"{name}.wav"
+        sf.write(path, np.zeros((frames, 2), dtype="<i2"), provider.SAMPLE_RATE, subtype="PCM_16")
+        excerpts.append(SimpleNamespace(wav_path=path))
+    return excerpts
+
+
+def test_prepare_audio_requires_the_instrumental_stem(tmp_path, monkeypatch):
+    """A missing stem is a terminal free failure, not a mix fallback."""
+    monkeypatch.setattr(provider, "download_catalog_audio", lambda *a, **k: None)
+    monkeypatch.setattr(
+        provider,
+        "build_guide",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no guide without a stem")),
+    )
+
+    with pytest.raises(GlueJobError) as excinfo:
+        provider.prepare_audio(
+            SimpleNamespace(seed=4321),
+            _prepare_inputs(),
+            *_prepare_excerpts(tmp_path, round(10 * provider.SAMPLE_RATE)),
+            None,
+            tmp_path,
+            None,
+            time_left=lambda: 60,
+        )
+
+    assert excinfo.value.code == "GLUE_STEM_UNAVAILABLE"
+    assert excinfo.value.retry_kind == "free"
+
+
+def test_prepare_audio_lets_a_short_stem_excerpt_propagate(tmp_path, monkeypatch):
+    from sow_render_worker.glue_excerpts import GlueExcerptTooShort
+
+    monkeypatch.setattr(provider, "download_catalog_audio", lambda *a, **k: tmp_path / "stem.flac")
+
+    def too_short(*args, **kwargs):
+        raise GlueExcerptTooShort("Arrangement selects no audio", side="A")
+
+    monkeypatch.setattr(provider, "build_guide", too_short)
+    inputs = _prepare_inputs()
+    inputs.descriptor = {"beats": 16, "toTempoBpm": 70.0}
+
+    with pytest.raises(GlueExcerptTooShort):
+        provider.prepare_audio(
+            SimpleNamespace(seed=4321),
+            inputs,
+            *_prepare_excerpts(tmp_path, round(10 * provider.SAMPLE_RATE)),
+            None,
+            tmp_path,
+            None,
+            time_left=lambda: 60,
+        )
+
+
+def test_prepare_audio_success_reports_the_stem_guide(tmp_path, monkeypatch):
+    frames = round(10 * provider.SAMPLE_RATE)
+    monkeypatch.setattr(provider, "download_catalog_audio", lambda *a, **k: tmp_path / "stem.flac")
+    monkeypatch.setattr(
+        provider, "build_guide", lambda *a, **k: np.zeros((frames, 2), dtype="<i2")
+    )
+    audio, reason = provider.prepare_audio(
+        SimpleNamespace(seed=4321),
+        _prepare_inputs(),
+        *_prepare_excerpts(tmp_path, frames),
+        None,
+        tmp_path,
+        None,
+        time_left=lambda: 60,
+    )
+
+    assert reason is None
+    montage, guide, geometry = audio
+    assert geometry["search_source"] == "instrumental_stem"
+    assert geometry["guide_frames"] == frames
+    assert geometry["seed"] == 4321
+    assert montage and guide

@@ -140,6 +140,29 @@ audio".
 - **Continuity did not improve.** The step/click flags are the same magnitudes the rated mix round
   flagged. The stem guide removes vocal energy without fixing level continuity at the seams.
 
+### 5.1 The blind rating: production arm is `solo_lowpass + 0.2`
+
+The human rating round ran on the eight junction/boundary rows (6 providers, 1 take each; source
+`~/tmp/glue-provider-ratings-4.json`):
+
+| Provider / arm | Mean | Scores |
+|---|---:|---|
+| ElevenLabs (rated reference) | 4.50 | 5,5,5,3,5,4,5,4 |
+| **SimDPS stem · solo · candidate weight 0.2** | **3.12** | 5,3,3,2,1,2,5,4 |
+| SimDPS stem · solo | 2.88 | 4,3,3,1,3,1,4,4 |
+| SimDPS stem · search | 2.88 | 5,5,3,4,2,1,1,2 |
+| SimDPS stem · multi | 1.38 | 3,1,1,2,1,1,1,1 |
+| SimDPS mix · multi (previous production) | 1.12 | 1,1,1,1,1,1,1,2 |
+
+`solo_lowpass + 0.2` is now the production arm in the shared handler
+(`PRODUCTION_ARM/METHOD/CONFIG/CANDIDATE_WEIGHT` in `sow_render_worker/simdps_audio.py`, see
+`docs/adr/0021-simdps-solo-lowpass-stem-guide.md`); `search` stays a POC alternative only. The
+design is confounded — every `mix` take also ran `multi` — so the arm is the larger lever: the only
+same-arm pair is `mix · multi` 1.12 vs `stem · multi` 1.38 (+0.26), while multi→solo inside the stem
+arm is +1.50. 3 of 8 winner takes are usable (the two 5s and the 4); the ceiling is real (3.12 vs
+4.50), and one winner take was labelled "vocal gibberish" on an instrumental guide. The production
+path now also requires the stem rather than falling back to the mix.
+
 ## 6. The review page
 
 `lab/poc-scripts/output/glue-variants/2ZV5SHjAzw7ceJE-nREs2/report.html`, served on
@@ -203,6 +226,15 @@ audio".
 
 ## 9. Open
 
-The human rating round has not happened — that is the stopping condition in plan step 8, not code.
-The page is up for it. The screen can be re-scored from cached stems with no GPU when a threshold
-is tightened.
+The human rating round ran; §5.1 records the outcome and the production decision. Still open:
+
+- The winner trails ElevenLabs (3.12 vs 4.50) and one take was vocal gibberish on an instrumental
+  guide. The staging level check cannot detect vocals, so a vocal-presence QA gate remains
+  unbuilt — deliberately out of scope for the arm change.
+- No timing was recorded for `solo_lowpass + 0.2`. The first staging job must show
+  `sampling_seconds` comfortably inside the 300 s execution budget before the arm is trusted at
+  scale; raising that cap means changing four coupled values.
+- The production guide is cut by `build_guide`, while the rating searched the arranged stem. The
+  first staging job must confirm the geometry transfers.
+
+The screen can be re-scored from cached stems with no GPU when a threshold is tightened.

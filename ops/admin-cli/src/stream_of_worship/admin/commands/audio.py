@@ -19,7 +19,7 @@ import tty
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import typer
 from botocore.exceptions import ClientError
@@ -109,6 +109,8 @@ logger = logging.getLogger("sow_admin.audio")
 app = typer.Typer(help="Audio recording operations")
 key_review_app = typer.Typer(help="Detected/catalog key disagreement review")
 app.add_typer(key_review_app, name="key-review")
+stems_app = typer.Typer(help="Instrumental stem audit and backfill")
+app.add_typer(stems_app, name="stems")
 
 KEY_REVIEW_CAVEAT = (
     "Detected-key rows accepted through accept-catalog / accept-detected are non-durable. "
@@ -10227,3 +10229,203 @@ def key_review_accept_detected(
 ) -> None:
     """Accept the detected key by marking confidence as admin-accepted."""
     _accept_key(hash_prefix, False, config_path)
+
+
+INSTRUMENTAL_STEM_KEY = "stems/instrumental.flac"
+
+
+def _instrumental_stem_key(hash_prefix: str) -> str:
+    """R2 key of the incoming instrumental guide the SimDPS Glue path requires."""
+    return f"{hash_prefix}/{INSTRUMENTAL_STEM_KEY}"
+
+
+def _missing_instrumental_stems(
+    recordings: Sequence[Recording],
+    exists: Callable[[str], bool],
+    limit: Optional[int] = None,
+) -> List[Recording]:
+    """Recordings whose audio is in R2 but whose instrumental stem is not.
+
+    ``exists`` receives a full R2 key, so the rule is testable without R2 or a
+    database. Recordings with no audio at all are skipped: there is nothing to
+    separate until the audio is uploaded.
+    """
+    missing: List[Recording] = []
+    for recording in recordings:
+        if not exists(f"{recording.hash_prefix}/audio.mp3"):
+            continue
+        if exists(_instrumental_stem_key(recording.hash_prefix)):
+            continue
+        missing.append(recording)
+        if limit is not None and len(missing) >= limit:
+            break
+    return missing
+
+
+def _load_stem_settings(
+    config_path: Optional[Path],
+) -> Tuple[AdminConfig, DatabaseClient, R2Client]:
+    """Load config plus the DB and R2 clients both stem commands need."""
+    try:
+        config = AdminConfig.load(config_path)
+    except FileNotFoundError:
+        console.print("[red]Config file not found. Run 'sow-admin db init' first.[/red]")
+        raise typer.Exit(1)
+    db_client = get_db_client(config)
+    r2_client = R2Client(config.r2_bucket, config.r2_endpoint_url, config.r2_region)
+    return config, db_client, r2_client
+
+
+@stems_app.command("audit")
+def stems_audit(
+    format_: str = typer.Option("table", "--format", help="Output format (table|json)"),
+    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum rows to report"),
+    config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
+) -> None:
+    """List recordings that have audio but no instrumental stem.
+
+    This is the deploy gate for the SimDPS Glue path, which requires
+    ``{hash_prefix}/stems/instrumental.flac`` on the incoming song. Exit 1 when
+    any gap exists, 0 when none does.
+
+    Only the stem-separation job writes that object; ``audio analyze
+    --analysis-tier full`` writes the allin1 Demucs set and is not a remedy.
+    """
+    _validate_choice(format_, {"table", "json"}, "--format")
+    _, db_client, r2_client = _load_stem_settings(config_path)
+    try:
+        recordings = db_client.list_recordings()
+        missing = _missing_instrumental_stems(recordings, r2_client.file_exists, limit)
+    finally:
+        db_client.close()
+
+    if format_ == "json":
+        print(
+            json.dumps(
+                [
+                    {
+                        "song_id": recording.song_id,
+                        "hash_prefix": recording.hash_prefix,
+                        "original_filename": recording.original_filename,
+                    }
+                    for recording in missing
+                ],
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif not missing:
+        console.print(
+            f"[green]All {len(recordings)} recording(s) have an instrumental stem.[/green]"
+        )
+    else:
+        table = Table(title="Recordings missing an instrumental stem")
+        table.add_column("Song", style="cyan")
+        table.add_column("Hash")
+        table.add_column("File")
+        for recording in missing:
+            table.add_row(
+                recording.song_id or "", recording.hash_prefix, recording.original_filename
+            )
+        console.print(table)
+        console.print(
+            f"[yellow]{len(missing)} of {len(recordings)} recording(s) have no "
+            f"{INSTRUMENTAL_STEM_KEY}.[/yellow]"
+        )
+        console.print(
+            "[yellow]Remedy:[/yellow] sow-admin audio stems backfill <hash_prefix>"
+        )
+
+    if missing:
+        raise typer.Exit(1)
+
+
+@stems_app.command("backfill")
+def stems_backfill(
+    hash_prefix: Optional[str] = typer.Argument(
+        None, help="Backfill one hash prefix instead of every gap"
+    ),
+    no_wait: bool = typer.Option(False, "--no-wait", help="Submit and exit without polling"),
+    force: bool = typer.Option(
+        False, "--force", help="Re-generate even if the stems are cached"
+    ),
+    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum songs to submit"),
+    config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
+) -> None:
+    """Submit stem separation for recordings missing an instrumental stem.
+
+    Submits ``POST /api/v1/jobs/stem-separation`` for each gap reported by
+    ``sow-admin audio stems audit``; that job is the only writer of
+    ``{hash_prefix}/stems/instrumental.flac``. Exit 1 when any job fails.
+    """
+    config, db_client, r2_client = _load_stem_settings(config_path)
+    try:
+        if hash_prefix:
+            recording = db_client.get_recording_by_hash(hash_prefix)
+            targets = [recording] if recording else []
+            if recording is None:
+                console.print(f"[red]No recording with hash prefix {hash_prefix}.[/red]")
+                raise typer.Exit(1)
+        else:
+            targets = _missing_instrumental_stems(
+                db_client.list_recordings(), r2_client.file_exists, limit
+            )
+    finally:
+        db_client.close()
+
+    if not targets:
+        console.print("[green]Nothing to backfill: every recording has an instrumental stem.[/green]")
+        return
+
+    try:
+        client = AnalysisClient(config.analysis_url, timeout=300)
+    except ValueError as e:
+        console.print(f"[red]Analysis service not configured: {e}[/red]")
+        raise typer.Exit(1)
+
+    submitted: List[Tuple[Recording, str]] = []
+    for recording in targets:
+        try:
+            job = client.submit_stem_separation(
+                f"s3://{config.r2_bucket}/{recording.hash_prefix}/audio.mp3",
+                recording.content_hash,
+                force=force,
+            )
+        except AnalysisServiceError as e:
+            console.print(f"  [red]{recording.hash_prefix}: submit failed: {e}[/red]")
+            continue
+        submitted.append((recording, job.job_id))
+        console.print(f"  [cyan]{recording.hash_prefix}: stem-separation job {job.job_id}[/cyan]")
+
+    if not submitted:
+        console.print("[red]No stem-separation jobs were submitted.[/red]")
+        raise typer.Exit(1)
+
+    if no_wait:
+        console.print(f"Job IDs: {', '.join(job_id for _, job_id in submitted)}")
+        console.print("Not waiting (--no-wait). Poll with 'sow-admin audio status <job_id>'.")
+        return
+
+    console.print("Waiting for stem separation to complete...")
+    failed = 0
+    for recording, job_id in submitted:
+        try:
+            result = client.wait_for_completion(
+                job_id, poll_interval=5.0, timeout=JOB_WAIT_TIMEOUT_SECONDS
+            )
+        except AnalysisServiceError as e:
+            console.print(f"  [red]{recording.hash_prefix}: {e}[/red]")
+            failed += 1
+            continue
+        if result.status == "completed":
+            console.print(f"  [green]{recording.hash_prefix}: stems ready[/green]")
+        else:
+            console.print(
+                f"  [red]{recording.hash_prefix}: {result.status} "
+                f"{result.error_message or ''}[/red]"
+            )
+            failed += 1
+
+    console.print(f"\nDone: {len(submitted) - failed} succeeded, {failed} failed")
+    if failed:
+        raise typer.Exit(1)

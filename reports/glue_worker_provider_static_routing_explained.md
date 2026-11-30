@@ -100,12 +100,12 @@ The gate runs only in `simdps` mode, only before contact, inside `glue_runpod.pr
   the 48 kHz model rate, uses hop `1920` and a window of `375 * 1920` samples, requires
   `0 < fs < fe < 375`, and raises otherwise; `prepare_audio` converts that into the reason
   `unsupported-window` (`glue_runpod.py:196`).
-- **Guide source.** First up to 18 arranged seconds of
-  `{recording_hash_prefix}/stems/instrumental.flac` (`search_source="instrumental_stem"`,
-  `glue_runpod.py:206`). If the stem is missing or too short it falls back to the incoming mix
-  rebuilt from the same arranged steps (`search_source="incoming_mix"`, `glue_runpod.py:215`).
-  `search_candidates` (`simdps_audio.py:37-41`) then counts usable latent-search candidates; fewer
-  than one yields the reason `insufficient-search-source` (`glue_runpod.py:224`, `:226`).
+- **Guide source.** The incoming song's instrumental stem is required:
+  `{recording_hash_prefix}/stems/instrumental.flac`, first up to 18 arranged seconds
+  (`search_source="instrumental_stem"`). A missing stem raises
+  `GlueJobError(GLUE_STEM_UNAVAILABLE, "free", ...)` before any provider contact — there is no mix
+  fallback. `search_candidates` (`simdps_audio.py:37-41`) then counts usable latent-search
+  candidates; fewer than one yields the reason `insufficient-search-source`.
 - **Outcome.** When `prepare_audio` returns a reason, `_run_generate_mode` logs
   `glue.provider.fallback` with `provider="elevenlabs"` and `reason=...` (`glue_jobs.py:803`), the
   ElevenLabs contact then stores that string as `route["fallback_reason"]` (`glue_jobs.py:842-843`),

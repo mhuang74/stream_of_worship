@@ -13,6 +13,12 @@ MODEL_ID = "acestep-v15-base"
 UPSTREAM_REVISION = "f5175f14b3be67e28ffc7c95874265a0390a9ada"
 CHECKPOINT_REVISION = "e432212fec32b8965a14ffa57ae653438d6abd14"
 STEPS = 100
+# Production arm selected from the 2026-11-30 provider ratings.
+# See docs/adr/0021-simdps-solo-lowpass-stem-guide.md.
+PRODUCTION_ARM = "solo_lowpass"
+PRODUCTION_METHOD = "solo"
+PRODUCTION_CONFIG = "solo_lowpass"
+PRODUCTION_CANDIDATE_WEIGHT = 0.2
 # Signed R2 lifetime, and the oldest submission the GPU still honors. A
 # durable submission may outlive the short submit invocation by up to an hour,
 # so presigns exceed the 2700 s stale window and RunPod's 3060 s TTL.

@@ -35,6 +35,7 @@ export const GLUE_ERROR_CODES = [
   "GLUE_COPYRIGHT_REJECTED",
   "GLUE_AUDIO_UNAVAILABLE",
   "GLUE_JUNCTION_AUDIO_UNAVAILABLE",
+  "GLUE_STEM_UNAVAILABLE",
 ] as const;
 
 export type GlueErrorCode = (typeof GLUE_ERROR_CODES)[number];
@@ -81,6 +82,9 @@ const GLUE_ERROR_MESSAGE_KEYS: Record<GlueErrorCode, string> = {
   GLUE_COPYRIGHT_REJECTED: "glue.error.copyrightRejected",
   GLUE_AUDIO_UNAVAILABLE: "glue.error.audioUnavailable",
   GLUE_JUNCTION_AUDIO_UNAVAILABLE: "glue.error.junctionAudioUnavailable",
+  // Retrying cannot succeed until the one-time stem backfill runs, so the copy
+  // names the missing track instead of borrowing "try again".
+  GLUE_STEM_UNAVAILABLE: "glue.error.stemUnavailable",
 };
 
 export const GLUE_UNKNOWN_ERROR_MESSAGE_KEY = "glue.error.unknown";
@@ -119,6 +123,7 @@ const GLUE_ERROR_HTTP_STATUS: Record<GlueErrorCode, number> = {
   GLUE_COPYRIGHT_REJECTED: 422,
   GLUE_AUDIO_UNAVAILABLE: 409,
   GLUE_JUNCTION_AUDIO_UNAVAILABLE: 422,
+  GLUE_STEM_UNAVAILABLE: 422,
 };
 
 export function glueErrorHttpStatus(code: string): number {

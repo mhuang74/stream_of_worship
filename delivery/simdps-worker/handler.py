@@ -1,4 +1,8 @@
-"""Run a single pinned SimDPS-Multi sampler and publish its immutable seam."""
+"""Run the pinned production SimDPS sampler and publish its immutable seam.
+
+The arm is `solo_lowpass` with candidate weight 0.2 over the incoming song's
+instrumental stem (docs/adr/0021-simdps-solo-lowpass-stem-guide.md).
+"""
 
 import hashlib
 import json
@@ -19,6 +23,10 @@ from simdps_audio import (
     INPUT_CAP_BYTES,
     MODEL_ID,
     PRESIGN_SECONDS,
+    PRODUCTION_ARM,
+    PRODUCTION_CANDIDATE_WEIGHT,
+    PRODUCTION_CONFIG,
+    PRODUCTION_METHOD,
     SAMPLE_RATE,
     STALE_SECONDS,
     STEPS,
@@ -179,6 +187,27 @@ def write_seam(payload, montage, fill, a_end, b_start):
         response.release_conn()
 
 
+def _inpaint(inpainter, torch, montage, guide, gap, seed):
+    """Run the pinned production arm over the montage gap.
+
+    The four arm kwargs travel together: upstream ``method="solo"`` alone
+    resolves to the ``ismir26_solo`` defaults, and only the explicit config and
+    candidate weight reproduce the configuration that was rated.
+    """
+    return inpainter.inpaint(
+        torch.from_numpy(montage.T.astype(np.float32) / 32768),
+        SAMPLE_RATE,
+        tuple(frame / SAMPLE_RATE for frame in gap),
+        source=torch.from_numpy(guide.T.copy()),
+        method=PRODUCTION_METHOD,
+        config=PRODUCTION_CONFIG,
+        weight=PRODUCTION_CANDIDATE_WEIGHT,
+        raw=True,
+        seed=seed,
+        steps=STEPS,
+    )
+
+
 def make_handler(inpainter, torch, load_seconds, host, bucket):
     def handler(job):
         started = monotonic()
@@ -195,16 +224,7 @@ def make_handler(inpainter, torch, load_seconds, host, bucket):
             if np.any(montage[a : a + fill]):
                 raise ValueError("Expected a silent montage gap")
             sampling_started = monotonic()
-            result = inpainter.inpaint(
-                torch.from_numpy(montage.T.astype(np.float32) / 32768),
-                SAMPLE_RATE,
-                tuple(frame / SAMPLE_RATE for frame in gap),
-                source=torch.from_numpy(guide.T.copy()),
-                method="multi",
-                raw=True,
-                seed=payload["seed"],
-                steps=STEPS,
-            )
+            result = _inpaint(inpainter, torch, montage, guide, gap, payload["seed"])
             sampling = monotonic() - sampling_started
             generated = extract_fill(
                 result.audio.detach().cpu().numpy(),
@@ -225,6 +245,8 @@ def make_handler(inpainter, torch, load_seconds, host, bucket):
             "checkpoint_revision": CHECKPOINT_REVISION,
             "seed": payload["seed"],
             "steps": STEPS,
+            "arm": PRODUCTION_ARM,
+            "candidate_weight": PRODUCTION_CANDIDATE_WEIGHT,
             "gpu": torch.cuda.get_device_name(),
             "model_load_seconds": load_seconds,
             "sampling_seconds": sampling,

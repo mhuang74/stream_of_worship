@@ -78,15 +78,23 @@ selector.
    `RUNPOD_STARTUP_SECONDS=600`, TTL `3_060_000 ms`,
    `STALE_SECONDS=2700`, `PRESIGN_SECONDS=3600`. `modal_app.py` uses
    `EXECUTION_SECONDS=300` and its container entry asserts the image's
-   `STALE_SECONDS` equals the derived 2,700.
-4. `MODAL_ENVIRONMENT = SOW_GLUE_MODAL_ENVIRONMENT = glue-production` on the
+   `STALE_SECONDS` equals the derived 2,700. The image runs the production arm
+   `solo_lowpass + 0.2` from `docs/adr/0021-simdps-solo-lowpass-stem-guide.md`;
+   both consumers must carry the same digest.
+4. No recording with audio is missing an instrumental stem — the gate is the
+   whole catalog, so it necessarily covers every song in an active songset:
+   `sow-admin audio stems audit` exits 0. The Standard path requires
+   `{hash_prefix}/stems/instrumental.flac` and fails free with
+   `GLUE_STEM_UNAVAILABLE` otherwise; `sow-admin audio stems backfill` creates
+   the gaps. `audio analyze --analysis-tier full` does not.
+5. `MODAL_ENVIRONMENT = SOW_GLUE_MODAL_ENVIRONMENT = glue-production` on the
    Glue function; do not assume `main`.
-5. The one-day R2 lifecycle rule for `glue-simdps-tmp/` is configured and
+6. The one-day R2 lifecycle rule for `glue-simdps-tmp/` is configured and
    verified in Cloudflare. AWS deploy scripts cannot create it.
-6. The Vercel R2 credential can read/copy render sources and delete Glue
+7. The Vercel R2 credential can read/copy render sources and delete Glue
    objects. If not, provision a least-privilege token for those exact actions;
    do not weaken render isolation or accept a live-take render dependency.
-7. `GLUE_ALARM_SNS_TOPIC_ARN` is available for alarm notifications.
+8. `GLUE_ALARM_SNS_TOPIC_ARN` is available for alarm notifications.
 
 The deployment principal additionally needs `events:PutRule`,
 `events:PutTargets`, `events:DescribeRule`, `events:ListTargetsByRule`,

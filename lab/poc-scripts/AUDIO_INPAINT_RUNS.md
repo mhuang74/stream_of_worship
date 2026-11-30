@@ -222,3 +222,24 @@ which describe the montage rather than the fill.
 
 The six-column blind page for these arms plus the rated ElevenLabs clips is
 `lab/poc-scripts/output/glue-variants/2ZV5SHjAzw7ceJE-nREs2/report.html` (48 of 48 takes).
+
+### Blind rating outcome — production arm
+
+The 2026-11-30 blind rating scored the eight junction/boundary rows across six providers, one
+take each (`~/tmp/glue-provider-ratings-4.json`):
+
+| Provider / arm | Mean | Scores |
+|---|---:|---|
+| ElevenLabs (rated reference) | 4.50 | 5,5,5,3,5,4,5,4 |
+| **SimDPS stem · solo · candidate weight 0.2** | **3.12** | 5,3,3,2,1,2,5,4 |
+| SimDPS stem · solo | 2.88 | 4,3,3,1,3,1,4,4 |
+| SimDPS stem · search | 2.88 | 5,5,3,4,2,1,1,2 |
+| SimDPS stem · multi | 1.38 | 3,1,1,2,1,1,1,1 |
+| SimDPS mix · multi (previous production) | 1.12 | 1,1,1,1,1,1,1,2 |
+
+`lab/poc-scripts/modal_apps/simdps_inpaint_app.py` keeps every arm for experiments. The
+**production** arm is `solo_lowpass` with `candidate_weight = 0.2`, pinned in
+`delivery/render-worker/src/sow_render_worker/simdps_audio.py` and run by
+`delivery/simdps-worker/handler.py`; `search` remains the POC alternative. The production path
+also requires the incoming instrumental stem and fails free with `GLUE_STEM_UNAVAILABLE` when it
+is absent — see `docs/adr/0021-simdps-solo-lowpass-stem-guide.md`.

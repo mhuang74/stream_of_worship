@@ -429,6 +429,17 @@ Automated vocal checks were inconclusive. YAMNet gave singing a score below 0.00
 
 ## The instrumental-stem arms — stems, vocal screen, comparison page
 
+**Outcome (2026-11-30 blind rating, 8 rows):** `stem · solo_lowpass` with
+`--candidate-weight 0.2` wins on mean at 3.12 (ElevenLabs reference 4.50; `stem · solo` 2.88,
+`stem · search` 2.88, `stem · multi` 1.38, `mix · multi` 1.12). That arm is now the **production**
+arm in `delivery/simdps-worker/handler.py`, pinned through
+`PRODUCTION_METHOD/CONFIG/CANDIDATE_WEIGHT` in
+`delivery/render-worker/src/sow_render_worker/simdps_audio.py`, and the production path requires
+the instrumental stem (`GLUE_STEM_UNAVAILABLE` when missing, no mix fallback). `search` stays a
+POC alternative — it ties on mean with a much wider spread. See
+`docs/adr/0021-simdps-solo-lowpass-stem-guide.md`, and keep the arms in
+`gen_glue_simdps.py` / `simdps_inpaint_app.py` for future experiments.
+
 Four SimDPS arms answer one question: does guiding the latent search with the incoming
 *instrumental stem*, instead of the vocal mix, remove the gibberish vocals that the
 mix-guided takes produced? Every arm reuses the same montage, seeds, beat count and step

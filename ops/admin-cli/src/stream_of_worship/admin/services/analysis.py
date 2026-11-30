@@ -637,6 +637,62 @@ class AnalysisClient:
                 )
             raise AnalysisServiceError(f"Forced alignment submission failed: {e}")
 
+    def submit_stem_separation(
+        self, audio_url: str, content_hash: str, force: bool = False
+    ) -> JobInfo:
+        """Submit an audio file for instrumental/vocal stem separation.
+
+        This is the only job type that writes ``{hash_prefix}/stems/instrumental.flac``;
+        the ``audio analyze --analysis-tier full`` path writes the allin1 Demucs
+        set instead and is not a substitute.
+
+        Args:
+            audio_url: R2 URL of the audio file
+            content_hash: SHA-256 hash of the audio content
+            force: Re-generate even if the stems are cached
+
+        Returns:
+            JobInfo for the submitted job
+
+        Raises:
+            AnalysisServiceError: If submission fails
+        """
+        payload = {
+            "audio_url": audio_url,
+            "content_hash": content_hash,
+            "options": {"force": force},
+        }
+
+        try:
+            response = requests.post(
+                f"{self.base_url}/api/v1/jobs/stem-separation",
+                json=payload,
+                headers=self._auth_headers(),
+                timeout=self.timeout,
+            )
+
+            if response.status_code == 401:
+                raise AnalysisServiceError(
+                    "Authentication failed: Invalid API key", status_code=401
+                )
+
+            response.raise_for_status()
+            data = response.json()
+            return self._parse_job_response(data)
+
+        except requests.exceptions.ConnectionError as e:
+            raise AnalysisServiceError(
+                f"Cannot connect to analysis service at {self.base_url}: {e}"
+            )
+        except requests.exceptions.RequestException as e:
+            if hasattr(e, "response") and e.response is not None:
+                status = e.response.status_code
+                raise AnalysisServiceError(
+                    f"Stem separation submission failed (HTTP {status}): {e}",
+                    status_code=status,
+                )
+            raise AnalysisServiceError(f"Stem separation submission failed: {e}")
+
     def submit_component_analysis(
         self,
         audio_url: str,

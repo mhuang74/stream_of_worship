@@ -503,7 +503,7 @@ class TestPrepareStagedTake:
             "model": "acestep-v15-base",
             "upstream_revision": "u" * 40,
             "checkpoint_revision": "c" * 40,
-            "search_source": "incoming_mix",
+            "search_source": "instrumental_stem",
             "seed": 123456,
             "a_frames": a_frames,
             "fill_frames": int(GENERATION_SECONDS * SR),

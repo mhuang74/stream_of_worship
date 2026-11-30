@@ -8,7 +8,6 @@ import re
 import time
 from contextlib import closing
 from io import BytesIO
-from pathlib import Path
 from math import isfinite
 from uuid import uuid4
 
@@ -20,11 +19,7 @@ from botocore.exceptions import ClientError
 from sow_render_worker import db
 from sow_render_worker import glue_jobs as spine
 from sow_render_worker.glue_descriptor import milliseconds_to_frames
-from sow_render_worker.glue_excerpts import (
-    GlueAudioUnavailable,
-    GlueExcerptTooShort,
-    build_guide,
-)
+from sow_render_worker.glue_excerpts import build_guide
 from sow_render_worker.glue_provider import (
     MAX_RESPONSE_BYTES,
     R2RawResponseStore,
@@ -225,7 +220,7 @@ def _unsupported_detail(supported: int | None) -> str:
     return detail
 
 
-def prepare_audio(job, inputs, a, b, r2, work_dir, assets, lambda_context, *, time_left=None):
+def prepare_audio(job, inputs, a, b, r2, work_dir, lambda_context, *, time_left=None):
     time_left = time_left or (lambda: preparation_time(lambda_context))
     descriptor = inputs.descriptor
     # The two seconds of silence provide the outer observation for the gap
@@ -262,33 +257,15 @@ def prepare_audio(job, inputs, a, b, r2, work_dir, assets, lambda_context, *, ti
         work_dir / "incoming-stem.flac",
         time.monotonic() + time_left(),
     )
-    guide = None
-    search_source = "instrumental_stem"
-    if stem is not None:
-        try:
-            guide = build_guide(
-                stem, inputs.to_steps, work_dir, timeout=time_left(), **guide_side
-            )
-        except GlueExcerptTooShort:
-            pass
-    if guide is None or (window is not None and not search_candidates(len(guide), window)):
-        gates.add("search")
-        search_source = "incoming_mix"
-        mix = assets.download_audio(prefix)
-        if mix is None:
-            raise GlueAudioUnavailable("Incoming recording is unavailable", side="B")
-        try:
-            guide = build_guide(
-                Path(mix), inputs.to_steps, work_dir, timeout=time_left(), **guide_side
-            )
-        except GlueExcerptTooShort:
-            guide = None
-    if guide is None:
-        # Neither the stem nor the mix can supply search material.
-        if window is None:
-            return None, _unsupported_detail(None)
-        return None, "insufficient-search-source"
-
+    if stem is None:
+        # The instrumental stem is a catalog invariant for this path; there is
+        # no mix fallback and no silent arm change.
+        raise spine.GlueJobError(
+            spine.GLUE_STEM_UNAVAILABLE,
+            "free",
+            "instrumental-stem-missing",
+        )
+    guide = build_guide(stem, inputs.to_steps, work_dir, timeout=time_left(), **guide_side)
     if window is None:
         # The requested fill did not fit, so report the largest one that does;
         # every gate that already rejected is re-run for the candidates.
@@ -316,7 +293,7 @@ def prepare_audio(job, inputs, a, b, r2, work_dir, assets, lambda_context, *, ti
             "b_frames": len(b_pcm),
             "guide_frames": len(guide),
             "seed": job.seed,
-            "search_source": search_source,
+            "search_source": "instrumental_stem",
         },
     ), None
 

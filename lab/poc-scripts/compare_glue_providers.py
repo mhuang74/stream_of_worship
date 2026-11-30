@@ -77,14 +77,6 @@ def read(path):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-class MixOnly:
-    """Make the approved mix-only guide choice through production fallback."""
-
-    @staticmethod
-    def get_object(**kwargs):
-        raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-
-
 def catalog_client():
     bucket = os.environ.get("SOW_R2_BUCKET")
     if bucket != CATALOG_BUCKET:
@@ -160,7 +152,7 @@ def prepare_snapshot(root, r2):
                 "Intro" if target == "intro" else left["song_title"],
                 "Outro" if target == "outro" else right["song_title"],
             )
-            location = prepare_location(conn, root, assets, index, job, inputs)
+            location = prepare_location(conn, root, assets, r2, index, job, inputs)
             locations.append({**location, "id": index, "label": label, "duration_ms": duration})
     snapshot = {
         "name": name,
@@ -172,7 +164,7 @@ def prepare_snapshot(root, r2):
     return snapshot
 
 
-def prepare_location(conn, root, assets, index, job, inputs):
+def prepare_location(conn, root, assets, r2, index, job, inputs):
     sides = {}
     with tempfile.TemporaryDirectory(dir=root) as directory:
         work = Path(directory)
@@ -200,17 +192,24 @@ def prepare_location(conn, root, assets, index, job, inputs):
             atomic_write(root / f"ref-{index}-{side}.wav", wav)
             sides[side] = {"seconds": ref.seconds, "sha256": sha, "cached_song_id": song_id}
             prepared[side] = ref
-        audio, reason = gpu.prepare_audio(
-            job,
-            inputs,
-            prepared.get("A"),
-            prepared.get("B"),
-            SimpleNamespace(client=MixOnly(), bucket_name=CATALOG_BUCKET),
-            work,
-            assets,
-            None,
-            time_left=lambda: 120,
-        )
+        try:
+            audio, reason = gpu.prepare_audio(
+                job,
+                inputs,
+                prepared.get("A"),
+                prepared.get("B"),
+                r2,
+                work,
+                None,
+                time_left=lambda: 120,
+            )
+        except jobs.GlueJobError as exc:
+            if exc.code != jobs.GLUE_STEM_UNAVAILABLE:
+                raise
+            raise ValueError(
+                f"Location {index + 1} needs an instrumental stem for the incoming song. "
+                "Run: sow-admin audio stems audit"
+            ) from None
         if audio is None:
             raise ValueError(f"Location {index + 1} SimDPS preparation failed ({reason})")
         montage, guide, geometry = audio

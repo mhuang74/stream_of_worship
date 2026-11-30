@@ -291,7 +291,7 @@ def generate_standard(
             spine._heartbeat(conn, job, log, stage=f"local-excerpt-{side.lower()}")
 
         audio, reason = gpu.prepare_audio(
-            job, inputs, *excerpts, r2, work_dir, bounded_assets, lambda_context
+            job, inputs, *excerpts, r2, work_dir, lambda_context
         )
         if audio is None:
             raise spine.GlueJobError(
