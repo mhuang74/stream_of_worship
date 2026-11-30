@@ -81,9 +81,11 @@ selector.
    `STALE_SECONDS` equals the derived 2,700. The image runs the production arm
    `solo_lowpass + 0.2` from `docs/adr/0021-simdps-solo-lowpass-stem-guide.md`;
    both consumers must carry the same digest.
-4. No recording with audio is missing an instrumental stem — the gate is the
-   whole catalog, so it necessarily covers every song in an active songset:
-   `sow-admin audio stems audit` exits 0. The Standard path requires
+4. No songset recording is missing an instrumental stem —
+   `sow-admin audio stems audit --songsets-only` exits 0. That scope is the
+   deploy gate because only songs in a songset can reach the Glue path; the
+   unscoped audit also covers catalog recordings no songset references. The
+   Standard path requires
    `{hash_prefix}/stems/instrumental.flac` and fails free with
    `GLUE_STEM_UNAVAILABLE` otherwise; `sow-admin audio stems backfill` creates
    the gaps. `audio analyze --analysis-tier full` does not.

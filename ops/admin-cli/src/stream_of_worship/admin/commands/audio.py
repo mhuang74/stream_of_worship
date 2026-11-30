@@ -10280,13 +10280,20 @@ def _load_stem_settings(
 def stems_audit(
     format_: str = typer.Option("table", "--format", help="Output format (table|json)"),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum rows to report"),
+    songsets_only: bool = typer.Option(
+        False,
+        "--songsets-only",
+        help="Only recordings whose song appears in a songset (the deploy gate)",
+    ),
     config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
 ) -> None:
     """List recordings that have audio but no instrumental stem.
 
     This is the deploy gate for the SimDPS Glue path, which requires
     ``{hash_prefix}/stems/instrumental.flac`` on the incoming song. Exit 1 when
-    any gap exists, 0 when none does.
+    any gap exists, 0 when none does. ``--songsets-only`` scopes the check to
+    songs a user can pick into a songset, which is the number that decides
+    whether the strict path can ship; the default covers the whole catalog.
 
     Only the stem-separation job writes that object; ``audio analyze
     --analysis-tier full`` writes the allin1 Demucs set and is not a remedy.
@@ -10294,7 +10301,10 @@ def stems_audit(
     _validate_choice(format_, {"table", "json"}, "--format")
     _, db_client, r2_client = _load_stem_settings(config_path)
     try:
-        recordings = db_client.list_recordings()
+        recordings = (
+            db_client.list_recordings_in_songsets() if songsets_only
+            else db_client.list_recordings()
+        )
         missing = _missing_instrumental_stems(recordings, r2_client.file_exists, limit)
     finally:
         db_client.close()
@@ -10350,6 +10360,14 @@ def stems_backfill(
         False, "--force", help="Re-generate even if the stems are cached"
     ),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum songs to submit"),
+    songsets_only: bool = typer.Option(
+        False,
+        "--songsets-only",
+        help="Only backfill songs that appear in a songset",
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip the confirmation for a bulk submission"
+    ),
     config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
 ) -> None:
     """Submit stem separation for recordings missing an instrumental stem.
@@ -10357,6 +10375,9 @@ def stems_backfill(
     Submits ``POST /api/v1/jobs/stem-separation`` for each gap reported by
     ``sow-admin audio stems audit``; that job is the only writer of
     ``{hash_prefix}/stems/instrumental.flac``. Exit 1 when any job fails.
+
+    Each submission is a paid GPU separation, so a bulk run (more than one
+    target) asks for confirmation unless ``--yes`` is given.
     """
     config, db_client, r2_client = _load_stem_settings(config_path)
     try:
@@ -10367,15 +10388,24 @@ def stems_backfill(
                 console.print(f"[red]No recording with hash prefix {hash_prefix}.[/red]")
                 raise typer.Exit(1)
         else:
-            targets = _missing_instrumental_stems(
-                db_client.list_recordings(), r2_client.file_exists, limit
+            recordings = (
+                db_client.list_recordings_in_songsets() if songsets_only
+                else db_client.list_recordings()
             )
+            targets = _missing_instrumental_stems(recordings, r2_client.file_exists, limit)
     finally:
         db_client.close()
 
     if not targets:
         console.print("[green]Nothing to backfill: every recording has an instrumental stem.[/green]")
         return
+
+    if len(targets) > 1 and not yes:
+        if not typer.confirm(
+            f"Submit {len(targets)} paid stem-separation job(s)?", default=False
+        ):
+            console.print("[yellow]Aborted. Pass --limit or --yes to submit.[/yellow]")
+            raise typer.Exit(1)
 
     try:
         client = AnalysisClient(config.analysis_url, timeout=300)

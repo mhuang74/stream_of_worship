@@ -489,15 +489,22 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
 1. **Gate the deploy on the stem audit** (read-only, exits 1 on any gap):
 
    ```bash
-   sow-admin audio stems audit            # exit 0 required before step 5
-   sow-admin audio stems backfill         # submits stem-separation for each gap
-   sow-admin audio stems audit            # re-run until it exits 0
+   sow-admin audio stems audit --songsets-only   # exit 0 required before step 5
+   sow-admin audio stems backfill --songsets-only --limit 20   # paid; see below
+   sow-admin audio stems audit --songsets-only   # re-run until it exits 0
    ```
 
+   The gate is songs a user can actually pick into a songset, so scope both
+   commands with `--songsets-only`. Without it the audit covers every catalog
+   recording and the gap count is much larger than the deploy needs (on
+   2026-11-30: 102 of 150 songset recordings vs 388 of 515 catalog recordings).
+
    `--format json` lists `song_id`, `hash_prefix` and `original_filename` for
-   scripts; `backfill` takes a single `hash_prefix` argument, `--limit`, and
-   `--no-wait` (prints job IDs instead of polling). It runs from the
-   workstation against `config.analysis_url`; nothing in AWS calls the analysis
+   scripts. Each `backfill` submission is a paid GPU separation, so a run with
+   more than one target asks for confirmation; pass `--limit` to keep batches
+   small, `--yes` to skip the prompt, and `--no-wait` to print job IDs instead
+   of polling. It runs from the workstation against `config.analysis_url`;
+   nothing in AWS calls the analysis
    service.
 2. Publish with `.github/workflows/build-simdps-worker.yml` (manual dispatch or
    a push under `delivery/simdps-worker/**`). The workflow builds linux/amd64,
