@@ -89,6 +89,12 @@ def share_db(vocals: np.ndarray, instrumental: np.ndarray) -> float:
     return 20 * math.log10(vocal / (vocal + rest))
 
 
+def dbfs(values: np.ndarray) -> float:
+    """Absolute window level, so a near-silent stem cannot read as a clean pass on its own."""
+    level = rms(values)
+    return 20 * math.log10(level) if level > 0 else float("-inf")
+
+
 def read_pcm16(path: Path) -> np.ndarray:
     pcm = sf.read(
         path, dtype="int16", always_2d=True,
@@ -153,7 +159,7 @@ def measure(root: Path, clip: Path, window: tuple[int, int] | None, *, force: bo
     key = list(window) if window else None
     if not force and sidecar.is_file() and vocals_path.is_file() and instrumental_path.is_file():
         cached = json.loads(sidecar.read_text())
-        if cached.get("window_frames") == key:
+        if cached.get("window_frames") == key and "vocals_rms_dbfs" in cached:
             return cached
     if force or not (vocals_path.is_file() and instrumental_path.is_file()):
         payload, filename = wav_payload(clip)
@@ -180,6 +186,8 @@ def measure(root: Path, clip: Path, window: tuple[int, int] | None, *, force: bo
         "vocal_energy_share_db_whole": round(share_db(vocals, instrumental), 2),
         "window_frames": key,
         "context_share_db": round(share_db(*context), 2) if context else None,
+        "vocals_rms_dbfs": round(dbfs(scored[0]), 2),
+        "instrumental_rms_dbfs": round(dbfs(scored[1]), 2),
         "vocals_sha256": digest(vocals_bytes),
         "instrumental_sha256": digest(instrumental_bytes),
     }
@@ -253,19 +261,23 @@ def print_scores(scores: dict[str, dict], gate: dict | None) -> None:
         tail = "" if gate is None else f" · {'pass' if verdict(record, gate) else 'FAIL'}"
         if record.get("context_share_db") is not None:
             tail += f" · context {record['context_share_db']:+.2f} dB"
+        if record.get("vocals_rms_dbfs") is not None:
+            tail += f" · vocals {record['vocals_rms_dbfs']:+.1f} dBFS"
         print(f"  {name}: {record['vocal_energy_share_db']:+.2f} dB{tail}")
 
 
 def log_section(gate: dict, scores: dict[str, dict]) -> str:
     rows = [
-        "| clip | generated window (dB) | recorded context (dB) | pass |",
-        "|---|---|---|---|",
+        "| clip | generated window (dB) | recorded context (dB) | vocals (dBFS) | pass |",
+        "|---|---|---|---|---|",
     ]
     for name, record in sorted(scores.items()):
         context = record.get("context_share_db")
+        vocals = record.get("vocals_rms_dbfs")
         rows.append(
             f"| `{name}` | {record['vocal_energy_share_db']:+.2f} | "
             f"{f'{context:+.2f}' if context is not None else '—'} | "
+            f"{f'{vocals:+.1f}' if vocals is not None else '—'} | "
             f"{'yes' if verdict(record, gate) else 'no'} |"
         )
     lines = [
@@ -282,7 +294,9 @@ def log_section(gate: dict, scores: dict[str, dict]) -> str:
         "`20·log10(rms(vocals) / (rms(vocals) + rms(instrumental)))` over the generated window",
         "(`fill_start`–`fill_end` of a reference clip, the whole file for a raw fill). The recorded",
         "context column is the same statistic over the clip's real audio, whose singing is why the",
-        "whole-clip share cannot separate the classes.",
+        "whole-clip share cannot separate the classes. The vocals column is the absolute level of the",
+        "vocal stem over the same window: the share is a ratio, so a silent vocal stem passes without",
+        "the take carrying any music either.",
         "",
         *rows,
         "",
@@ -296,6 +310,8 @@ def write_log(gate: dict, scores: dict[str, dict]) -> None:
     if SECTION in text:
         head, _, tail = text.partition(SECTION)
         rest = tail.split("\n## ", 1)
+        if len(rest) == 1 and "\n### " in rest[0]:
+            raise SystemExit(f"{LOG}: a `###` heading follows the screen section and would be lost")
         text = head + section + ("\n## " + rest[1] if len(rest) == 2 else "")
     else:
         text = text.rstrip("\n") + "\n\n" + section

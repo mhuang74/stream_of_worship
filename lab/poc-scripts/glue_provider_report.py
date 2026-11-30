@@ -187,6 +187,7 @@ VARIANT_RUNS = {
     "stem-search": "arm-search",
     "mix-multi": "arm-mix-multi",
 }
+SUMMARY_KEYS = frozenset({"submitted", "completed", "failed", "unresolved"})
 VARIANT_INTRO = (
     "Five takes at each inter-song junction: the previously rated ElevenLabs reference plus "
     "four SimDPS arms generated at the same seeds, 8-beat fill and 100 steps. The objective "
@@ -226,10 +227,13 @@ def variant_note(run_dir, take, junction, gate):
     sidecar = run_dir / "vocals" / f"j{junction}-{take['label']}-raw.json"
     if not sidecar.is_file():
         return "vocal share not measured"
-    share = json.loads(sidecar.read_text())["vocal_energy_share_db"]
+    record = json.loads(sidecar.read_text())
+    share = record["vocal_energy_share_db"]
+    level = record.get("vocals_rms_dbfs")
+    tail = f" · vocals {level:+.1f} dBFS" if level is not None else ""
     if gate is None:
-        return f"vocal share {share:+.2f} dB"
-    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}"
+        return f"vocal share {share:+.2f} dB{tail}"
+    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}{tail}"
 
 
 def reference_note(control_dir, attempt, gate):
@@ -238,10 +242,13 @@ def reference_note(control_dir, attempt, gate):
     sidecar = control_dir / "vocals" / f"{Path(attempt['clip']).stem}.json"
     if not sidecar.is_file():
         return "vocal share not measured"
-    share = json.loads(sidecar.read_text())["vocal_energy_share_db"]
+    record = json.loads(sidecar.read_text())
+    share = record["vocal_energy_share_db"]
+    level = record.get("vocals_rms_dbfs")
+    tail = f" · vocals {level:+.1f} dBFS" if level is not None else ""
     if gate is None:
-        return f"vocal share {share:+.2f} dB"
-    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}"
+        return f"vocal share {share:+.2f} dB{tail}"
+    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}{tail}"
 
 
 def reference_cell(root, control_dir, location, seed, alias_id, gate):
@@ -361,7 +368,15 @@ def variant_data(root, snapshot, runs, control_dir):
                 )
             # The blind order has to come from the alias hash, not the column name.
             cell["alias"] = alias_id
-            counts[column][cell["status"]] += 1
+            # The summary table speaks submitted/completed/failed; keep the raw take statuses
+            # too, but never count one cell twice under a shared key.
+            bucket = "failed" if cell["status"] == "failed" else (
+                "completed" if cell["audio"] else "unresolved")
+            counts[column][bucket] += 1
+            if bucket != "unresolved":
+                counts[column]["submitted"] += 1
+            if cell["status"] not in SUMMARY_KEYS:
+                counts[column][cell["status"]] += 1
             cells.append(cell)
         blind(cells)
         rows.append(

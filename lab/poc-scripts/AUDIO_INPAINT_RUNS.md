@@ -138,36 +138,38 @@ Measured by `score_glue_vocals.py`: `sow-stems` separates each clip, and the sha
 `20·log10(rms(vocals) / (rms(vocals) + rms(instrumental)))` over the generated window
 (`fill_start`–`fill_end` of a reference clip, the whole file for a raw fill). The recorded
 context column is the same statistic over the clip's real audio, whose singing is why the
-whole-clip share cannot separate the classes.
+whole-clip share cannot separate the classes. The vocals column is the absolute level of the
+vocal stem over the same window: the share is a ratio, so a silent vocal stem passes without
+the take carrying any music either.
 
-| clip | generated window (dB) | recorded context (dB) | pass |
-|---|---|---|---|
-| `0-42001-elevenlabs` | -22.34 | -4.81 | yes |
-| `0-42001-modal` | -5.62 | -4.76 | no |
-| `0-42001-runpod` | -5.41 | -4.92 | no |
-| `0-42002-elevenlabs` | -22.59 | -4.76 | yes |
-| `0-42002-modal` | -5.84 | -4.87 | no |
-| `0-42002-runpod` | -5.51 | -5.04 | no |
-| `1-42001-elevenlabs` | -8.29 | -8.40 | yes |
-| `1-42001-modal` | -7.76 | -8.57 | no |
-| `1-42001-runpod` | -7.97 | -8.60 | no |
-| `1-42002-elevenlabs` | -8.30 | -8.19 | yes |
-| `1-42002-modal` | -7.64 | -8.67 | no |
-| `1-42002-runpod` | -7.68 | -8.70 | no |
-| `2-42001-elevenlabs` | -8.49 | -7.77 | yes |
-| `2-42001-modal` | -8.89 | -7.73 | yes |
-| `2-42001-runpod` | -8.77 | -7.92 | yes |
-| `2-42002-elevenlabs` | -8.47 | -7.37 | yes |
-| `2-42002-modal` | -9.27 | -8.21 | yes |
-| `2-42002-runpod` | -8.91 | -7.90 | yes |
-| `3-42001-elevenlabs` | -10.05 | -6.11 | yes |
-| `3-42001-modal` | -7.44 | -6.66 | no |
-| `3-42001-runpod` | -7.70 | -6.66 | no |
-| `3-42002-elevenlabs` | -9.53 | -6.32 | yes |
-| `3-42002-modal` | -7.27 | -6.91 | no |
-| `3-42002-runpod` | -7.75 | -6.59 | no |
+| clip | generated window (dB) | recorded context (dB) | vocals (dBFS) | pass |
+|---|---|---|---|---|
+| `0-42001-elevenlabs` | -22.34 | -4.81 | -53.0 | yes |
+| `0-42001-modal` | -5.62 | -4.76 | -33.2 | no |
+| `0-42001-runpod` | -5.41 | -4.92 | -33.4 | no |
+| `0-42002-elevenlabs` | -22.59 | -4.76 | -53.9 | yes |
+| `0-42002-modal` | -5.84 | -4.87 | -32.3 | no |
+| `0-42002-runpod` | -5.51 | -5.04 | -32.5 | no |
+| `1-42001-elevenlabs` | -8.29 | -8.40 | -20.8 | yes |
+| `1-42001-modal` | -7.76 | -8.57 | -19.9 | no |
+| `1-42001-runpod` | -7.97 | -8.60 | -20.1 | no |
+| `1-42002-elevenlabs` | -8.30 | -8.19 | -21.1 | yes |
+| `1-42002-modal` | -7.64 | -8.67 | -19.8 | no |
+| `1-42002-runpod` | -7.68 | -8.70 | -20.0 | no |
+| `2-42001-elevenlabs` | -8.49 | -7.77 | -21.6 | yes |
+| `2-42001-modal` | -8.89 | -7.73 | -22.2 | yes |
+| `2-42001-runpod` | -8.77 | -7.92 | -21.9 | yes |
+| `2-42002-elevenlabs` | -8.47 | -7.37 | -21.2 | yes |
+| `2-42002-modal` | -9.27 | -8.21 | -22.6 | yes |
+| `2-42002-runpod` | -8.91 | -7.90 | -22.4 | yes |
+| `3-42001-elevenlabs` | -10.05 | -6.11 | -22.9 | yes |
+| `3-42001-modal` | -7.44 | -6.66 | -17.9 | no |
+| `3-42001-runpod` | -7.70 | -6.66 | -18.3 | no |
+| `3-42002-elevenlabs` | -9.53 | -6.32 | -22.5 | yes |
+| `3-42002-modal` | -7.27 | -6.91 | -17.9 | no |
+| `3-42002-runpod` | -7.75 | -6.59 | -18.5 | no |
 
-### Instrumental-stem arms
+## Instrumental-stem arms
 
 Four arms on songset `2ZV5SHjAzw7ceJE-nREs2`, Modal L4, seeds 42001-42002, 8 beats, 100 steps,
 `--production-duration` (319,284 frames at junction 1, 303,276 at junction 2 — the rated
@@ -182,8 +184,11 @@ passes at `≤ -8.29 dB`; lower is less vocal.
 | 祢的救恩 → 當祢走進我們當中 | 42001 | -8.49 | -8.48 | -27.08 | -29.29 | -7.58 |
 | 祢的救恩 → 當祢走進我們當中 | 42002 | -8.47 | -9.10 | -35.96 | -29.42 | -8.01 |
 
-All sixteen arm takes pass the screen. `stem · solo` and `stem · search` sit 20-30 dB below
-the reference because neither re-synthesises much: `search` runs no diffusion and returns
+All sixteen arm takes pass the screen, and the vocal stem's absolute level shows the passes
+are real: the quietest (`j1-beats-8-t2`, stem · solo) has its vocal stem at -60.5 dBFS while
+that fill stays at -23.3 dBFS RMS, so the fill carries music rather than silence. Every arm
+take's vocal stem sits between -20.8 and -60.5 dBFS. `stem · solo` and `stem · search` sit
+20-30 dB below the reference because neither re-synthesises much: `search` runs no diffusion and returns
 the best latent match, so its two seeds differ by at most `0.004` full scale and are
 effectively one take, and `solo` runs the packaged single-step config. `stem · multi` is the
 arm that lands nearest the reference at both junctions (-13.54/-29.62 and -8.48/-9.10). The

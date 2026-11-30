@@ -480,8 +480,10 @@ share of the generated audio's energy:
 scored over the generated window only — `fill_start`–`fill_end` of a reference clip, the
 whole file for a raw fill, which is nothing but the take. Reference clips also report
 `context_share_db`, the same statistic over their recorded context, because that context
-is real worship music with real vocals and dominates a whole-clip measurement. Stems are
-cached next to the sidecars, so re-scoring never repeats GPU work.
+is real worship music with real vocals and dominates a whole-clip measurement. Every record
+also keeps `vocals_rms_dbfs` and `instrumental_rms_dbfs`, because the share is a ratio and
+a silent vocal stem would otherwise read as a clean pass even if the fill carried no music.
+Stems are cached next to the sidecars, so re-scoring never repeats GPU work.
 
 ```bash
 uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
