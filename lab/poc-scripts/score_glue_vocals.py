@@ -17,7 +17,9 @@ Modal/RunPod rounds.
 
 Each measurement is cached in `<root>/vocals/<name>.json` and the separated
 stems next to it as `<name>.vocals.flac` / `<name>.instrumental.flac`, so a
-re-score never repeats GPU work; the take records are never modified.
+re-score never repeats GPU work; the take records are never modified. Each
+sidecar records the scored clip's SHA-256, so a changed clip re-separates
+instead of reusing its old stems.
 
     set -a && . /opt/sow/.env && set +a
     uv run --project lab/poc-scripts --extra audio_inpaint \\
@@ -60,14 +62,18 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--control-dir", type=Path, default=CONTROL_DIR)
     parser.add_argument(
-        "--run", type=Path, action="append", default=[],
+        "--run",
+        type=Path,
+        action="append",
+        default=[],
         help="run directory to score (repeatable); relative paths resolve under --run-root",
     )
     parser.add_argument("--run-root", type=Path, default=RUN_ROOT)
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--force", action="store_true", help="ignore cached sidecars")
     parser.add_argument(
-        "--calibrate", action="store_true",
+        "--calibrate",
+        action="store_true",
         help="score the 24 reference clips and write the pass threshold",
     )
     return parser.parse_args(argv)
@@ -109,8 +115,13 @@ def dbfs(values: np.ndarray) -> float:
 
 def read_pcm16(path: Path) -> np.ndarray:
     pcm = sf.read(
-        path, dtype="int16", always_2d=True,
-        format="RAW", subtype="PCM_16", samplerate=glue.SR, channels=glue.CHANNELS,
+        path,
+        dtype="int16",
+        always_2d=True,
+        format="RAW",
+        subtype="PCM_16",
+        samplerate=glue.SR,
+        channels=glue.CHANNELS,
     )[0]
     if pcm.shape[1] != glue.CHANNELS:
         raise ValueError(f"{path.name}: expected {glue.CHANNELS}-channel PCM")
@@ -164,16 +175,25 @@ def measure(root: Path, clip: Path, window: tuple[int, int] | None, *, force: bo
     recorded music is what the separator calls vocals, so the whole-clip share of a
     reference clip describes the source material rather than the take. Scoring the
     `fill_start`–`fill_end` window compares generated audio with generated audio.
+    The cached stems are reused only for the same clip bytes.
     """
     name = sidecar_name(clip)
     sidecar = root / "vocals" / f"{name}.json"
     vocals_path, instrumental_path = stem_paths(root, name)
     key = list(window) if window else None
-    if not force and sidecar.is_file() and vocals_path.is_file() and instrumental_path.is_file():
-        cached = json.loads(sidecar.read_text())
-        if cached.get("window_frames") == key and "vocals_rms_dbfs" in cached:
-            return cached
-    if force or not (vocals_path.is_file() and instrumental_path.is_file()):
+    clip_sha = digest(clip.read_bytes())
+    cached = json.loads(sidecar.read_text()) if sidecar.is_file() else {}
+    same_clip = cached.get("clip_sha256") == clip_sha
+    stems_present = vocals_path.is_file() and instrumental_path.is_file()
+    if (
+        not force
+        and same_clip
+        and stems_present
+        and cached.get("window_frames") == key
+        and "vocals_rms_dbfs" in cached
+    ):
+        return cached
+    if force or not same_clip or not stems_present:
         payload, filename = wav_payload(clip)
         result = separator().separate.remote(payload, filename, f"vocals-{name}")
         vocals, instrumental = result.get("vocals"), result.get("instrumental")
@@ -191,12 +211,15 @@ def measure(root: Path, clip: Path, window: tuple[int, int] | None, *, force: bo
         if not 0 <= first < last <= len(vocals):
             raise ValueError(f"{clip.name}: window {window} lies outside the clip")
         scored = (vocals[first:last], instrumental[first:last])
-        context = (np.concatenate((vocals[:first], vocals[last:])),
-                   np.concatenate((instrumental[:first], instrumental[last:])))
+        context = (
+            np.concatenate((vocals[:first], vocals[last:])),
+            np.concatenate((instrumental[:first], instrumental[last:])),
+        )
     record = {
         "vocal_energy_share_db": round(share_db(*scored), 2),
         "vocal_energy_share_db_whole": round(share_db(vocals, instrumental), 2),
         "window_frames": key,
+        "clip_sha256": clip_sha,
         "context_share_db": round(share_db(*context), 2) if context else None,
         "vocals_rms_dbfs": round(dbfs(scored[0]), 2),
         "instrumental_rms_dbfs": round(dbfs(scored[1]), 2),
@@ -209,13 +232,12 @@ def measure(root: Path, clip: Path, window: tuple[int, int] | None, *, force: bo
     return record
 
 
-def score(root: Path, pairs: list[tuple[Path, tuple[int, int] | None]], *, workers: int,
-          force: bool) -> dict[str, dict]:
+def score(
+    root: Path, pairs: list[tuple[Path, tuple[int, int] | None]], *, workers: int, force: bool
+) -> dict[str, dict]:
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         records = list(pool.map(lambda pair: measure(root, pair[0], pair[1], force=force), pairs))
-    return {
-        sidecar_name(clip): record for (clip, _), record in zip(pairs, records, strict=True)
-    }
+    return {sidecar_name(clip): record for (clip, _), record in zip(pairs, records, strict=True)}
 
 
 # ---------------------------------------------------------------------------
@@ -227,10 +249,13 @@ def control_pairs(directory: Path, provider: str) -> list[tuple[Path, tuple[int,
     pairs = []
     for clip in sorted(directory.glob(f"*-{provider}.pcm")):
         attempt = read_json(clip.with_suffix(".json"))
+        staged = directory / attempt["clip"] if attempt.get("clip") else clip
+        if not staged.is_file():
+            raise SystemExit(f"{clip}: the staged clip named by its sidecar is missing")
         window = None
         if "fill_start" in attempt and "fill_end" in attempt:
             window = (attempt["fill_start"], attempt["fill_end"])
-        pairs.append((clip, window))
+        pairs.append((staged, window))
     return pairs
 
 
@@ -356,15 +381,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     gate = None
     if args.calibrate:
-        pairs = [pair for provider in CONTROL_PROVIDERS
-                 for pair in control_pairs(args.control_dir, provider)]
+        pairs = [
+            pair
+            for provider in CONTROL_PROVIDERS
+            for pair in control_pairs(args.control_dir, provider)
+        ]
         if len(pairs) != 24:
             print(f"warning: {len(pairs)} reference clips in {args.control_dir}", flush=True)
         scores = score(args.control_dir, pairs, workers=args.workers, force=args.force)
         gate = threshold(args.control_dir, scores)
-        (args.control_dir / "vocal-threshold.json").write_text(
-            json.dumps(gate, indent=2) + "\n"
-        )
+        (args.control_dir / "vocal-threshold.json").write_text(json.dumps(gate, indent=2) + "\n")
         print(f"Reference clips in {args.control_dir}", flush=True)
         print_scores(scores, gate)
         print(
@@ -374,8 +400,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         if not gate["separated"]:
-            print("warning: the reference ranges overlap — using the worst-ElevenLabs ranking gate",
-                  flush=True)
+            print(
+                "warning: the reference ranges overlap — using the worst-ElevenLabs ranking gate",
+                flush=True,
+            )
         print(f"vocal pass: share ≤ {gate['threshold_db']:+.2f} dB ({gate['rule']})", flush=True)
         write_log(gate, scores)
 

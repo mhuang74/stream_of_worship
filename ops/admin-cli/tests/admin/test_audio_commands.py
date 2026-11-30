@@ -6624,3 +6624,67 @@ class TestStemsBackfill:
         assert result.exit_code == 0
         assert "job-1" in result.stdout
         client.wait_for_completion.assert_not_called()
+
+    def _two_gap_setup(self):
+        """Two gaps (bbb, ccc) whose first submission fails and whose second succeeds."""
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        second = Recording(
+            content_hash="d" * 64,
+            hash_prefix="ccc",
+            original_filename="ccc.mp3",
+            file_size_bytes=1024,
+            imported_at="2026-01-01T00:00:00Z",
+            song_id="song_002",
+            r2_audio_url="s3://bucket/ccc/audio.mp3",
+        )
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording(), second]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key.endswith("audio.mp3")
+        client = MagicMock()
+        client.submit_stem_separation.side_effect = [
+            AnalysisServiceError("rejected"),
+            JobInfo(job_id="job-1", status="queued", job_type="stem_separation"),
+        ]
+        return audio_commands, config, db_client, r2_client, client
+
+    def test_partial_submission_failure_exits_one(self):
+        audio_commands, config, db_client, r2_client, client = self._two_gap_setup()
+        client.wait_for_completion.return_value = JobInfo(
+            job_id="job-1", status="completed", job_type="stem_separation"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--yes"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        assert "1 succeeded, 1 failed" in result.stdout
+        assert client.submit_stem_separation.call_count == 2
+
+    def test_no_wait_partial_submission_failure_exits_one(self):
+        audio_commands, config, db_client, r2_client, client = self._two_gap_setup()
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--yes", "--no-wait"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        assert "job-1" in result.stdout
+        assert "1 of 2 submissions failed" in result.stdout
+        assert "bbb" in result.stdout
+        client.wait_for_completion.assert_not_called()

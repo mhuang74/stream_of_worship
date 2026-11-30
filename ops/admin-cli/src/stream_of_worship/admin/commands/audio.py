@@ -10374,7 +10374,8 @@ def stems_backfill(
 
     Submits ``POST /api/v1/jobs/stem-separation`` for each gap reported by
     ``sow-admin audio stems audit``; that job is the only writer of
-    ``{hash_prefix}/stems/instrumental.flac``. Exit 1 when any job fails.
+    ``{hash_prefix}/stems/instrumental.flac``. Exit 1 when any submission or
+    queued job fails.
 
     Each submission is a paid GPU separation, so a bulk run (more than one
     target) asks for confirmation unless ``--yes`` is given.
@@ -10414,6 +10415,7 @@ def stems_backfill(
         raise typer.Exit(1)
 
     submitted: List[Tuple[Recording, str]] = []
+    submission_failures: List[str] = []
     for recording in targets:
         try:
             job = client.submit_stem_separation(
@@ -10423,21 +10425,31 @@ def stems_backfill(
             )
         except AnalysisServiceError as e:
             console.print(f"  [red]{recording.hash_prefix}: submit failed: {e}[/red]")
+            submission_failures.append(recording.hash_prefix)
             continue
         submitted.append((recording, job.job_id))
         console.print(f"  [cyan]{recording.hash_prefix}: stem-separation job {job.job_id}[/cyan]")
 
     if not submitted:
-        console.print("[red]No stem-separation jobs were submitted.[/red]")
+        console.print(
+            f"[red]No stem-separation jobs were submitted "
+            f"({len(submission_failures)} submission(s) failed).[/red]"
+        )
         raise typer.Exit(1)
 
     if no_wait:
         console.print(f"Job IDs: {', '.join(job_id for _, job_id in submitted)}")
         console.print("Not waiting (--no-wait). Poll with 'sow-admin audio status <job_id>'.")
+        if submission_failures:
+            console.print(
+                f"[red]{len(submission_failures)} of {len(targets)} submissions failed: "
+                f"{', '.join(submission_failures)}[/red]"
+            )
+            raise typer.Exit(1)
         return
 
     console.print("Waiting for stem separation to complete...")
-    failed = 0
+    completion_failures = 0
     for recording, job_id in submitted:
         try:
             result = client.wait_for_completion(
@@ -10445,7 +10457,7 @@ def stems_backfill(
             )
         except AnalysisServiceError as e:
             console.print(f"  [red]{recording.hash_prefix}: {e}[/red]")
-            failed += 1
+            completion_failures += 1
             continue
         if result.status == "completed":
             console.print(f"  [green]{recording.hash_prefix}: stems ready[/green]")
@@ -10454,8 +10466,9 @@ def stems_backfill(
                 f"  [red]{recording.hash_prefix}: {result.status} "
                 f"{result.error_message or ''}[/red]"
             )
-            failed += 1
+            completion_failures += 1
 
-    console.print(f"\nDone: {len(submitted) - failed} succeeded, {failed} failed")
+    failed = len(submission_failures) + completion_failures
+    console.print(f"\nDone: {len(submitted) - completion_failures} succeeded, {failed} failed")
     if failed:
         raise typer.Exit(1)

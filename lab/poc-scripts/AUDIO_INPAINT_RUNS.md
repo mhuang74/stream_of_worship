@@ -132,7 +132,7 @@ What changed and why, the measured results, the review surfaces and the verifica
 
 ## SimDPS vocal screen
 
-`vocal pass: share ≤ -8.29 dB` (worst-control; ElevenLabs -22.59 … -8.29 dB, gibberish -9.27 … -5.41 dB; the ranges overlap — ranking gate).
+`vocal pass: share ≤ -6.96 dB` (worst-control; ElevenLabs -86.45 … -6.96 dB, gibberish -16.40 … -5.17 dB; the ranges overlap — ranking gate).
 
 Measured by `score_glue_vocals.py`: `sow-stems` separates each clip, and the share is
 `20·log10(rms(vocals) / (rms(vocals) + rms(instrumental)))` over the generated window
@@ -144,30 +144,30 @@ the take carrying any music either.
 
 | clip | generated window (dB) | recorded context (dB) | vocals (dBFS) | pass |
 |---|---|---|---|---|
-| `0-42001-elevenlabs` | -22.34 | -4.81 | -53.0 | yes |
-| `0-42001-modal` | -5.62 | -4.76 | -33.2 | no |
-| `0-42001-runpod` | -5.41 | -4.92 | -33.4 | no |
-| `0-42002-elevenlabs` | -22.59 | -4.76 | -53.9 | yes |
-| `0-42002-modal` | -5.84 | -4.87 | -32.3 | no |
-| `0-42002-runpod` | -5.51 | -5.04 | -32.5 | no |
-| `1-42001-elevenlabs` | -8.29 | -8.40 | -20.8 | yes |
-| `1-42001-modal` | -7.76 | -8.57 | -19.9 | no |
-| `1-42001-runpod` | -7.97 | -8.60 | -20.1 | no |
-| `1-42002-elevenlabs` | -8.30 | -8.19 | -21.1 | yes |
-| `1-42002-modal` | -7.64 | -8.67 | -19.8 | no |
-| `1-42002-runpod` | -7.68 | -8.70 | -20.0 | no |
-| `2-42001-elevenlabs` | -8.49 | -7.77 | -21.6 | yes |
-| `2-42001-modal` | -8.89 | -7.73 | -22.2 | yes |
-| `2-42001-runpod` | -8.77 | -7.92 | -21.9 | yes |
-| `2-42002-elevenlabs` | -8.47 | -7.37 | -21.2 | yes |
-| `2-42002-modal` | -9.27 | -8.21 | -22.6 | yes |
-| `2-42002-runpod` | -8.91 | -7.90 | -22.4 | yes |
-| `3-42001-elevenlabs` | -10.05 | -6.11 | -22.9 | yes |
-| `3-42001-modal` | -7.44 | -6.66 | -17.9 | no |
-| `3-42001-runpod` | -7.70 | -6.66 | -18.3 | no |
-| `3-42002-elevenlabs` | -9.53 | -6.32 | -22.5 | yes |
-| `3-42002-modal` | -7.27 | -6.91 | -17.9 | no |
-| `3-42002-runpod` | -7.75 | -6.59 | -18.5 | no |
+| `0-42001-elevenlabs` | -23.31 | -5.86 | -54.1 | yes |
+| `0-42001-modal` | -5.17 | -5.87 | -31.0 | no |
+| `0-42001-runpod` | -5.70 | -5.88 | -32.1 | no |
+| `0-42002-elevenlabs` | -22.80 | -5.86 | -54.1 | yes |
+| `0-42002-modal` | -5.85 | -5.86 | -31.5 | no |
+| `0-42002-runpod` | -6.02 | -5.91 | -31.6 | no |
+| `1-42001-elevenlabs` | -86.45 | -7.47 | -107.9 | yes |
+| `1-42001-modal` | -11.73 | -7.45 | -28.3 | yes |
+| `1-42001-runpod` | -16.40 | -7.47 | -34.1 | yes |
+| `1-42002-elevenlabs` | -66.64 | -7.46 | -91.9 | yes |
+| `1-42002-modal` | -12.68 | -7.46 | -31.0 | yes |
+| `1-42002-runpod` | -11.16 | -7.45 | -28.4 | yes |
+| `2-42001-elevenlabs` | -7.44 | -7.84 | -25.1 | yes |
+| `2-42001-modal` | -8.74 | -7.95 | -28.0 | yes |
+| `2-42001-runpod` | -11.01 | -7.89 | -30.8 | yes |
+| `2-42002-elevenlabs` | -6.96 | -8.01 | -26.5 | yes |
+| `2-42002-modal` | -9.52 | -7.97 | -28.0 | yes |
+| `2-42002-runpod` | -6.20 | -8.03 | -26.4 | no |
+| `3-42001-elevenlabs` | -23.08 | -7.25 | -48.5 | yes |
+| `3-42001-modal` | -8.57 | -7.35 | -20.5 | yes |
+| `3-42001-runpod` | -7.88 | -7.23 | -19.2 | yes |
+| `3-42002-elevenlabs` | -22.17 | -7.28 | -47.2 | yes |
+| `3-42002-modal` | -7.44 | -6.96 | -18.6 | yes |
+| `3-42002-runpod` | -7.54 | -7.20 | -18.6 | yes |
 
 ## Instrumental-stem arms
 
@@ -176,31 +176,37 @@ Five arms on songset `2ZV5SHjAzw7ceJE-nREs2`, Modal L4, seeds 42001-42002, 8 bea
 303,276 at the boundaries — the rated ElevenLabs geometry). Every arm searched the catalog
 instrumental stem except `mix-multi`, which searched the incoming mix with the same montage as
 the rated round. Each arm ran twice: `--locations junctions` and `--locations boundaries`.
-The screen above passes at `≤ -8.29 dB`; lower is less vocal.
+The screen above passes at `≤ -6.96 dB`; lower is less vocal. That threshold is the
+worst ElevenLabs control, so it separates nothing the classes did not already: the
+regenerated ElevenLabs controls span `-86.45 … -6.96 dB` and the gibberish controls
+`-16.40 … -5.17 dB`, and they interleave. The screen ranks a take against the control
+material; it does not certify that a passing take is free of vocals.
 
 Junctions (12 s of arranged audio each side):
 
 | location | seed | ElevenLabs | stem · multi | stem · solo | stem · solo · w0.2 | stem · search | mix · multi |
 |---|---|---|---|---|---|---|---|
-| 我揚聲敬拜 → 祢的救恩 | 42001 | -8.29 | -13.54 | -36.02 | -28.41 | -41.71 | -8.91 |
-| 我揚聲敬拜 → 祢的救恩 | 42002 | -8.30 | -29.62 | -41.16 | -27.81 | -41.69 | -14.78 |
-| 祢的救恩 → 當祢走進我們當中 | 42001 | -8.49 | -8.48 | -27.08 | -11.75 | -29.29 | **-7.58** |
-| 祢的救恩 → 當祢走進我們當中 | 42002 | -8.47 | -9.10 | -35.96 | -41.98 | -29.42 | **-8.01** |
+| 我揚聲敬拜 → 祢的救恩 | 42001 | -86.45 | -13.54 | -36.02 | -28.41 | -41.71 | -8.91 |
+| 我揚聲敬拜 → 祢的救恩 | 42002 | -66.64 | -29.62 | -41.16 | -27.81 | -41.69 | -14.78 |
+| 祢的救恩 → 當祢走進我們當中 | 42001 | -7.44 | -8.48 | -27.08 | -11.75 | -29.29 | -7.58 |
+| 祢的救恩 → 當祢走進我們當中 | 42002 | -6.96 | -9.10 | -35.96 | -41.98 | -29.42 | -8.01 |
 
 Intro and outro (2 s of digital silence on the outer side, as the production descriptor):
 
 | location | seed | ElevenLabs | stem · multi | stem · solo | stem · solo · w0.2 | stem · search | mix · multi |
 |---|---|---|---|---|---|---|---|
-| Intro → 我揚聲敬拜 | 42001 | -22.34 | -44.15 | empty | empty | -47.13 | **-6.77** |
-| Intro → 我揚聲敬拜 | 42002 | -22.59 | **-7.86** | -32.46 | -39.83 | -47.15 | **-7.40** |
-| 當祢走進我們當中 → Outro | 42001 | -10.05 | -8.75 | -26.85 | -29.67 | -40.27 | **-6.70** |
-| 當祢走進我們當中 → Outro | 42002 | -9.53 | -11.22 | -40.07 | -38.15 | -40.22 | -18.00 |
+| Intro → 我揚聲敬拜 | 42001 | -23.31 | -44.15 | empty | empty | -47.13 | **-6.77** |
+| Intro → 我揚聲敬拜 | 42002 | -22.80 | -7.86 | -32.46 | -39.83 | -47.15 | **-7.40** |
+| 當祢走進我們當中 → Outro | 42001 | -23.08 | -8.75 | -26.85 | -29.67 | -40.27 | **-6.70** |
+| 當祢走進我們當中 → Outro | 42002 | -22.17 | -11.22 | -40.07 | -38.15 | -40.22 | -18.00 |
 
 Bold fails the gate. All sixteen junction takes pass; the boundary rows are where the guide
-source decides — the mix control fails three of four, the stem arms fail one of four
-(`stem · multi`, intro seed 42002). `empty` means the separator returned no vocal stem
-(`stem · solo` and `stem · solo · w0.2`, intro 42001): those cells are not measurements and the
-page renders them as such instead of as the row's best take. Every fill carries music, boundary
+source decides — the mix control fails three of four and every stem-arm cell passes. Those
+three failures sit at `-6.77`, `-7.40` and `-6.70 dB` against a `-6.96 dB` threshold, so the
+boundary margin is under `0.5 dB`: this is a ranking, not a separation, and the same run
+would rank two of them differently on a `0.4 dB` shift. `empty` means the separator returned
+no vocal stem (`stem · solo` and `stem · solo · w0.2`, intro 42001): those cells are not
+measurements and the page renders them as such instead of as the row's best take. Every fill carries music, boundary
 fills at -13.7 to -32.1 dBFS RMS. The quietest passing junction take (`j1-beats-8-t2`, stem · solo) puts its
 vocal stem at -60.5 dBFS while that fill stays at -23.3 dBFS RMS, so a pass means no vocal
 energy rather than no audio. `search` runs no diffusion and returns the best latent match, so
