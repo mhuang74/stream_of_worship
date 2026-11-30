@@ -33,6 +33,8 @@ try:
     )
     from sow_render_worker.simdps_audio import (
         MODEL_ID,
+        PRODUCTION_ARM,
+        PRODUCTION_CANDIDATE_WEIGHT,
         UPSTREAM_REVISION,
         latent_window,
         search_candidates,
@@ -101,7 +103,14 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         if args.provider == "runpod":
             parser.error("--candidate-weight is a Modal-only arm setting")
     if args.provider == "runpod" and args.arm != "multi":
-        parser.error("--arm other than multi requires --provider modal")
+        parser.error(
+            "--arm other than multi requires --provider modal; RunPod always runs the "
+            f"production {PRODUCTION_ARM} arm"
+        )
+    if args.provider == "runpod":
+        # The image pins the arm, so the recorded provenance is the production one.
+        args.arm = PRODUCTION_ARM
+        args.candidate_weight = PRODUCTION_CANDIDATE_WEIGHT
     if min(args.beats) < 1 or min(args.steps, args.takes) < 1:
         parser.error("--beats, --steps and --takes must be positive")
     if not math.isfinite(args.context_seconds) or args.context_seconds * glue.SR < 1:
@@ -519,6 +528,16 @@ def emit_takes(args, run_dir, base, entry, a, b, bpm, guide, guide_data, guide_e
                     run_dir / path, source, start, end, take["seed"], beats, bpm, search_source,
                     allow_production_bucket=args.allow_production_bucket,
                 )
+                # The image always runs the production arm, whatever --arm requested.
+                if (meta.get("arm"), meta.get("candidate_weight")) != (
+                    PRODUCTION_ARM, PRODUCTION_CANDIDATE_WEIGHT,
+                ):
+                    raise RuntimeError(
+                        f"Worker reported arm {meta.get('arm')!r} weight "
+                        f"{meta.get('candidate_weight')!r}, expected {PRODUCTION_ARM!r} "
+                        f"{PRODUCTION_CANDIDATE_WEIGHT}"
+                    )
+                take.update(arm=meta["arm"], candidate_weight=meta["candidate_weight"])
             else:
                 montage = (run_dir / path).read_bytes()
                 try:

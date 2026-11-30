@@ -208,7 +208,7 @@ def prepare_location(conn, root, assets, r2, index, job, inputs):
                 raise
             raise ValueError(
                 f"Location {index + 1} needs an instrumental stem for the incoming song. "
-                "Run: sow-admin audio stems audit"
+                "Run: sow-admin audio stems backfill"
             ) from None
         if audio is None:
             raise ValueError(f"Location {index + 1} SimDPS preparation failed ({reason})")

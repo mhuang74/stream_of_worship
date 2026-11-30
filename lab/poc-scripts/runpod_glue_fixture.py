@@ -26,7 +26,7 @@ from sow_render_worker.glue_runpod import (
     wait_for_result,
 )
 from sow_render_worker.glue_staging import ReferenceAudio, prepare_staged_take
-from sow_render_worker.simdps_audio import SAMPLE_RATE
+from sow_render_worker.simdps_audio import PRODUCTION_ARM, SAMPLE_RATE
 
 # Loaders other than "python <script>" (e.g. spec_from_file_location) omit this directory.
 _HERE = str(Path(__file__).resolve().parent)
@@ -68,6 +68,12 @@ class FixtureAPI(RunpodAPI):
                 value = output.get(key)
                 if type(value) in (int, float) and 0 <= value <= 3600:
                     self.diagnostics[key] = value
+            arm = output.get("arm")
+            if isinstance(arm, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", arm):
+                self.diagnostics["arm"] = arm
+            weight = output.get("candidate_weight")
+            if type(weight) in (int, float) and 0 <= weight <= 1:
+                self.diagnostics["candidate_weight"] = weight
         return status, reply
 
     def look_up_gpu(self):

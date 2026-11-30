@@ -368,7 +368,13 @@ def test_runpod_artifacts_and_preflight(
         )
         sf.write(output, stereo(3, 0.0625), SR, subtype="FLOAT")
         sf.write(str(Path(output).with_suffix(".staged.wav")), stereo(3, 0.0625), SR)
-        meta = {"sampling_seconds": 11, "model_load_seconds": 2, "processing_seconds": 12}
+        meta = {
+            "sampling_seconds": 11,
+            "model_load_seconds": 2,
+            "processing_seconds": 12,
+            "arm": simdps.PRODUCTION_ARM,
+            "candidate_weight": simdps.PRODUCTION_CANDIDATE_WEIGHT,
+        }
         if gpu:
             meta["gpu"] = gpu
         launches.append(command)
@@ -398,6 +404,12 @@ def test_runpod_artifacts_and_preflight(
         return
     assert len(launches) == 1
     assert take["status"] in {"ok", "check"}
+    assert (take["arm"], take["candidate_weight"]) == (
+        simdps.PRODUCTION_ARM, simdps.PRODUCTION_CANDIDATE_WEIGHT,
+    )
+    assert (index["arm"], index["candidate_weight"]) == (
+        simdps.PRODUCTION_ARM, simdps.PRODUCTION_CANDIDATE_WEIGHT,
+    )
     assert (take["search_source"], take["guide_frames"]) == (source, 18 * SR)
     assert take["gpu_check"] == {None: "unverified", "NVIDIA L4": "pass", "NVIDIA A100": "fail"}[gpu]
     for kind in ("generation", "productionStaged"):
