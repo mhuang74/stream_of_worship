@@ -4542,9 +4542,9 @@
     "semantic_hash": ""
   },
   "lab/poc-scripts/gen_glue_simdps.py": {
-    "mtime": 1795965754.5840414,
-    "seen": 1795965976.8258638,
-    "ast_hash": "eb5ef8bd6aa5593c9792323cfdf274d3",
+    "mtime": 1795998681.164274,
+    "seen": 1796001399.2363734,
+    "ast_hash": "4070f343d703563070b53a91d045f64a",
     "semantic_hash": ""
   },
   "lab/poc-scripts/gen_glue_treblo.py": {
@@ -4662,9 +4662,9 @@
     "semantic_hash": ""
   },
   "lab/poc-scripts/modal_apps/simdps_inpaint_app.py": {
-    "mtime": 1795925738.6445978,
-    "seen": 1795965976.8259525,
-    "ast_hash": "1fa7b29f1fb98bf68799b42a92f2df9c",
+    "mtime": 1795998310.389913,
+    "seen": 1796001399.2374992,
+    "ast_hash": "d8c7dc9407a1caccc95d8916e18db97d",
     "semantic_hash": ""
   },
   "lab/poc-scripts/poc_analysis.py": {
@@ -6444,9 +6444,9 @@
     "semantic_hash": ""
   },
   "lab/poc-scripts/AUDIO_INPAINT_RUNS.md": {
-    "mtime": 1795925738.5635965,
-    "seen": 1795965976.8265078,
-    "ast_hash": "1ca5e828b080f24c15e6ce868010fe26",
+    "mtime": 1796001277.7477314,
+    "seen": 1796001399.2602947,
+    "ast_hash": "ced96e4e3c90e5467e8933518c7fc0c7",
     "semantic_hash": ""
   },
   "lab/poc-scripts/POC_SUMMARY.md": {
@@ -6456,9 +6456,9 @@
     "semantic_hash": ""
   },
   "lab/poc-scripts/README-inpaint-poc.md": {
-    "mtime": 1795965754.5840414,
-    "seen": 1795965976.8265111,
-    "ast_hash": "5f7262d6bd507d81a2acd615b280ebe3",
+    "mtime": 1796000768.7205465,
+    "seen": 1796001399.2603803,
+    "ast_hash": "d7fcebc8108b30ba5497ac55828650c5",
     "semantic_hash": ""
   },
   "lab/poc-scripts/README.md": {
@@ -6828,15 +6828,27 @@
     "semantic_hash": ""
   },
   "lab/poc-scripts/glue_provider_report.py": {
-    "mtime": 1795987235.1112506,
-    "seen": 1795987369.0367987,
-    "ast_hash": "581767b1f564e11200201d555565aebc",
+    "mtime": 1796001138.7945604,
+    "seen": 1796001399.2373247,
+    "ast_hash": "e29917cabeb6e705509450734b6978e2",
     "semantic_hash": ""
   },
   "lab/poc-scripts/glue_provider_report.html": {
-    "mtime": 1795988716.3320522,
-    "seen": 1795988797.0255404,
-    "ast_hash": "ce5a6385b542a9fd138cb86ee1bc9bd3",
+    "mtime": 1795998738.353047,
+    "seen": 1796001399.2609878,
+    "ast_hash": "83e94f6a1f0bcd786b1876f3de176d16",
+    "semantic_hash": ""
+  },
+  "lab/poc-scripts/score_glue_vocals.py": {
+    "mtime": 1796000753.3784487,
+    "seen": 1796001399.2378767,
+    "ast_hash": "6711055d8850ee261d0146573d456ea3",
+    "semantic_hash": ""
+  },
+  "lab/poc-scripts/stems_for_songset.py": {
+    "mtime": 1795999211.7454045,
+    "seen": 1796001399.2379327,
+    "ast_hash": "362d6233a2c32d9aec12091386590a79",
     "semantic_hash": ""
   }
 }
