@@ -26,7 +26,11 @@ import gen_glue_elevenlabs as glue
 RENDER_WORKER = Path(__file__).resolve().parents[2] / "delivery" / "render-worker"
 sys.path.insert(0, str(RENDER_WORKER / "src"))
 try:
-    from sow_render_worker.glue_descriptor import generation_duration_ms, milliseconds_to_frames
+    from sow_render_worker.glue_descriptor import (
+        BOUNDARY_OUTER_CONTEXT_SECONDS,
+        generation_duration_ms,
+        milliseconds_to_frames,
+    )
     from sow_render_worker.simdps_audio import (
         MODEL_ID,
         UPSTREAM_REVISION,
@@ -55,6 +59,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--arm", choices=("multi", "solo", "search"), default="multi",
         help="SimDPS method arm: multi, solo (solo_lowpass) or search (no diffusion)",
+    )
+    parser.add_argument(
+        "--locations",
+        choices=("junctions", "boundaries", "all"),
+        default="junctions",
+        help="generate the inter-song junctions, the intro/outro boundaries, or both",
     )
     parser.add_argument(
         "--guide-source", choices=("stem", "mix"), default="stem",
@@ -122,7 +132,10 @@ def montage_geometry(
 
 def dry_run(args: argparse.Namespace) -> int:
     items = glue.DRY_RUN_ITEMS[: args.dry_run_items]
-    selected = glue.junction_indices(len(items), args.junctions)
+    selected = (
+        glue.junction_indices(len(items), args.junctions)
+        if args.locations in {"junctions", "all"} else []
+    )
     context_frames = glue.seconds_to_samples(args.context_seconds)
     mode = "production" if args.production_duration else "beat-exact"
     print(f"Dry run · {args.provider} · {mode} duration · Songset {args.songset} · "
@@ -263,6 +276,7 @@ def write_take_audio(
     fade = min(glue.seconds_to_samples(glue.FADE_SECONDS), len(fill) // 2)
     a_joint = glue.joint_metrics(seam, left, fade_after=fade)
     b_joint = glue.joint_metrics(seam, right, fade_before=fade)
+    a_joint["applicable"], b_joint["applicable"] = bool(np.any(a)), bool(np.any(b))
     metrics = {
         "glue_rms_db": glue.rms_db(fill),
         "joint": {"a": a_joint, "b": b_joint},
@@ -271,9 +285,12 @@ def write_take_audio(
     take["status"], take["reasons"] = glue.evaluate_status(metrics, splice_ok=True)
     take["metrics"] = {key: _finite_values(value) for key, value in metrics.items()}
     take["glue_seconds"] = len(fill) / glue.SR
+    def _step(joint: dict[str, Any]) -> str:
+        return f"{joint['step_db']:.2f}" if joint["applicable"] else "n/a"
+
     take["metric_summary"] = (
         f"{len(fill):,} frames · peak {metrics['peak']:.3f} · "
-        f"joint level steps {a_joint['step_db']:.2f} / {b_joint['step_db']:.2f} dB"
+        f"joint level steps {_step(a_joint)} / {_step(b_joint)} dB"
     )
     for kind, directory, samples in (
         ("glue", "glues", fill),
@@ -391,83 +408,79 @@ def model_summary(take: dict[str, Any], meta: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def process_junction(
-    args: argparse.Namespace,
-    run_dir: Path,
-    junction: int,
-    a: np.ndarray,
-    b: np.ndarray,
-    item: glue.SongsetItem,
-    bpm: float,
-    entry: dict[str, Any],
-    r2,
-) -> dict[str, np.ndarray]:
+def search_guide(args, run_dir, base, entry, item, mix_source, mix_seconds, r2, *, label):
+    """Resolve the latent search source for one location.
+
+    Returns the guide array (None when the mix is searched), the bytes to upload, and an
+    error message that must fail every take without a model call.
+    """
     from botocore.exceptions import BotoCoreError, ClientError
 
-    base = Path("junctions") / f"j{junction}"
-    entry["baseline"] = write_pair_baseline(run_dir, base, junction, a, b, item, bpm)
     runpod = args.provider == "runpod"
     guide = None
     guide_error = None
     guide_data = b""
-
-    def fill_source() -> bytes:
-        return (run_dir / entry["to"]["file"]).read_bytes()
-
     if args.guide_source == "mix":
-        guide_data = fill_source()
+        guide_data = mix_source()
         entry["search_source"] = "incoming_mix"
-        entry["input_summary"] = f"incoming mix search source {len(b) / glue.SR:.2f} s"
+        entry["input_summary"] = f"{label} mix search source {mix_seconds:.2f} s"
+        return guide, guide_data, guide_error
+    try:
+        guide = arrange_guide(
+            item, args.out_root, r2, cap_frames=RUNPOD_GUIDE_FRAMES if runpod else None
+        )
+    except (BotoCoreError, ClientError, OSError, RuntimeError, ValueError) as exc:
+        denied = (
+            isinstance(exc, ClientError)
+            and exc.response.get("Error", {}).get("Code") == "AccessDenied"
+        )
+        guide_error = (
+            "Instrumental stem access denied (AccessDenied). Check catalog R2 permissions."
+            if denied
+            else "Could not read the instrumental stem. Check catalog R2 and audio decoding."
+        )
+        entry["error"] = guide_error
+        entry["input_summary"] = "instrumental guide unavailable"
+        return guide, guide_data, guide_error
+    if guide is None and not args.allow_mix_fallback:
+        guide_error = (
+            f"instrumental stem missing for {item.hash_prefix}; run stems_for_songset.py"
+        )
+        entry["input_summary"] = "instrumental guide unavailable"
+    elif guide is None:
+        guide_data = mix_source()
+        entry["search_source"] = "incoming_mix"
+        entry["input_summary"] = (
+            f"{label} mix search source {mix_seconds:.2f} s · instrumental stem missing"
+        )
+    elif runpod:
+        entry["input_summary"] = "RunPod searches up to 18 arranged seconds per take"
     else:
-        try:
-            guide = arrange_guide(
-                item, args.out_root, r2, cap_frames=RUNPOD_GUIDE_FRAMES if runpod else None
-            )
-        except (BotoCoreError, ClientError, OSError, RuntimeError, ValueError) as exc:
-            denied = (
-                isinstance(exc, ClientError)
-                and exc.response.get("Error", {}).get("Code") == "AccessDenied"
-            )
-            guide_error = (
-                "Instrumental stem access denied (AccessDenied). Check catalog R2 permissions."
-                if denied
-                else "Could not read the instrumental stem. Check catalog R2 and audio decoding."
-            )
-            entry["error"] = guide_error
-            entry["input_summary"] = "instrumental guide unavailable"
-        else:
-            if guide is None and not args.allow_mix_fallback:
-                guide_error = (
-                    f"instrumental stem missing for {item.hash_prefix}; run stems_for_songset.py"
-                )
-                entry["input_summary"] = "instrumental guide unavailable"
-            elif guide is None:
-                guide_data = fill_source()
-                entry["search_source"] = "incoming_mix"
-                entry["input_summary"] = (
-                    f"incoming mix search source {len(b) / glue.SR:.2f} s · "
-                    "instrumental stem missing"
-                )
-            elif runpod:
-                entry["input_summary"] = "RunPod searches up to 18 arranged seconds per take"
-            else:
-                path = base / "guide.flac"
-                glue.write_flac(run_dir / path, guide, subtype="PCM_24")
-                guide_data = (run_dir / path).read_bytes()
-                entry["search_source"] = "instrumental_stem"
-                entry["guide"] = path.as_posix()
-                entry["guide_frames"] = len(guide)
-                entry["input_summary"] = f"instrumental search source {len(guide) / glue.SR:.2f} s"
+        path = base / "guide.flac"
+        glue.write_flac(run_dir / path, guide, subtype="PCM_24")
+        guide_data = (run_dir / path).read_bytes()
+        entry["search_source"] = "instrumental_stem"
+        entry["guide"] = path.as_posix()
+        entry["guide_frames"] = len(guide)
+        entry["input_summary"] = (
+            f"{label} instrumental search source {len(guide) / glue.SR:.2f} s"
+        )
+    return guide, guide_data, guide_error
 
+
+def emit_takes(args, run_dir, base, entry, a, b, bpm, guide, guide_data, guide_error,
+               mix_source) -> dict[str, np.ndarray]:
+    runpod = args.provider == "runpod"
     context = glue.seconds_to_samples(args.context_seconds)
-    glues = {}
+    entry["a_frames"], entry["b_frames"] = len(a), len(b)
+    glues: dict[str, np.ndarray] = {}
     for beats, number, name in take_names(args):
         start, end, total = montage_geometry(
             len(a), len(b), context, beats, bpm,
             production_duration=args.production_duration,
         )
         take: dict[str, Any] = {
-            "id": f"j{junction}-{name}",
+            "id": f"j{entry['index']}-{name}",
             "label": name,
             "beats": beats,
             "take": number,
@@ -549,6 +562,83 @@ def process_junction(
     return glues
 
 
+def process_junction(
+    args: argparse.Namespace,
+    run_dir: Path,
+    junction: int,
+    a: np.ndarray,
+    b: np.ndarray,
+    item: glue.SongsetItem,
+    bpm: float,
+    entry: dict[str, Any],
+    r2,
+) -> dict[str, np.ndarray]:
+    base = Path("junctions") / f"j{junction}"
+    entry["baseline"] = write_pair_baseline(run_dir, base, junction, a, b, item, bpm)
+    guide, guide_data, guide_error = search_guide(
+        args, run_dir, base, entry, item,
+        lambda: (run_dir / entry["to"]["file"]).read_bytes(),
+        len(b) / glue.SR, r2, label="incoming",
+    )
+    return emit_takes(
+        args, run_dir, base, entry, a, b, bpm, guide, guide_data, guide_error, guide_data
+    )
+
+
+def boundary_specs(args, items, songs, tempos, contexts) -> list[dict[str, Any]]:
+    """Intro and outro montages: the descriptor's outer context is silence, the inner side is
+    real arranged audio, and the guide comes from the one recording the row touches."""
+    if args.locations == "junctions":
+        return []
+    inner = glue.seconds_to_samples(args.context_seconds)
+    outer = glue.seconds_to_samples(BOUNDARY_OUTER_CONTEXT_SECONDS)
+    silence = np.zeros((outer, glue.CHANNELS), dtype=np.float32)
+    return [
+        {
+            "target": "intro",
+            "location": 0,
+            "a": silence,
+            "b": songs[0][:inner],
+            "item": items[0],
+            "bpm": tempos[0],
+            "mix": songs[0],
+            "from": None,
+            "to": contexts[0],
+            "label": f"Intro → {contexts[0]['title']}",
+        },
+        {
+            "target": "outro",
+            "location": len(items),
+            "a": songs[-1][-inner:],
+            "b": np.zeros((outer, glue.CHANNELS), dtype=np.float32),
+            "item": items[-1],
+            "bpm": tempos[-1],
+            "mix": songs[-1],
+            "from": contexts[-1],
+            "to": None,
+            "label": f"{contexts[-1]['title']} → Outro",
+        },
+    ]
+
+
+def process_boundary(args, run_dir, spec, entry, r2) -> dict[str, np.ndarray]:
+    base = Path("junctions") / f"j{spec['location']}"
+
+    def mix_source() -> bytes:
+        path = base / "guide-mix.flac"
+        glue.write_flac(run_dir / path, spec["mix"], subtype="PCM_24")
+        return (run_dir / path).read_bytes()
+
+    guide, guide_data, guide_error = search_guide(
+        args, run_dir, base, entry, spec["item"], mix_source, len(spec["mix"]) / glue.SR, r2,
+        label="outgoing" if spec["target"] == "outro" else "incoming",
+    )
+    return emit_takes(
+        args, run_dir, base, entry, spec["a"], spec["b"], spec["bpm"], guide, guide_data,
+        guide_error, guide_data,
+    )
+
+
 def build_full_set(
     args: argparse.Namespace,
     run_dir: Path,
@@ -557,7 +647,7 @@ def build_full_set(
     full_set: dict[str, Any],
 ) -> None:
     if len(fills) != len(songs) - 1:
-        full_set["skipped"] = "junction subset selected (--junctions)"
+        full_set["skipped"] = "subset selected (--junctions/--locations); no full set"
         return
     for beats, number, name in take_names(args):
         missing = [f"j{i}" for i, takes in fills.items() if name not in takes]
@@ -624,7 +714,10 @@ def execute_run(args: argparse.Namespace) -> int:
             items, recordings = glue.fetch_songset(conn, args.songset)
     except psycopg.Error:
         raise SystemExit("Could not read the songset from Postgres. Check SOW_DATABASE_URL.") from None
-    selected = glue.junction_indices(len(items), args.junctions)
+    selected = (
+        glue.junction_indices(len(items), args.junctions)
+        if args.locations in {"junctions", "all"} else []
+    )
 
     songs, tempos, contexts = [], [], []
     for position, item in enumerate(items, start=1):
@@ -732,6 +825,21 @@ def execute_run(args: argparse.Namespace) -> int:
             entry,
             r2,
         )
+    for spec in boundary_specs(args, items, songs, tempos, contexts):
+        entry: dict[str, Any] = {
+            "id": f"j{spec['location']}",
+            "index": spec["location"],
+            "target": spec["target"],
+            "label": spec["label"],
+            "from": spec["from"],
+            "to": spec["to"],
+            "tempo_bpm": spec["bpm"],
+            "beat_seconds": glue.beat_seconds(spec["bpm"]),
+            "takes": [],
+        }
+        index["junctions"].append(entry)
+        print(f"  j{spec['location']}: {spec['label']} ({spec['target']})", flush=True)
+        fills[spec["location"]] = process_boundary(args, run_dir, spec, entry, r2)
     full_set["baseline"]["junctions"] = records
     build_full_set(args, run_dir, songs, fills, full_set)
     glue._write_index(run_dir, index)

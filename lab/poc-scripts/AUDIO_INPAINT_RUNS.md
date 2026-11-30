@@ -171,33 +171,52 @@ the take carrying any music either.
 
 ## Instrumental-stem arms
 
-Four arms on songset `2ZV5SHjAzw7ceJE-nREs2`, Modal L4, seeds 42001-42002, 8 beats, 100 steps,
-`--production-duration` (319,284 frames at junction 1, 303,276 at junction 2 — the rated
-ElevenLabs geometry). Every arm searched the catalog instrumental stem except `mix-multi`,
-which searched the incoming mix with the same montage as the rated round. The screen above
-passes at `≤ -8.29 dB`; lower is less vocal.
+Five arms on songset `2ZV5SHjAzw7ceJE-nREs2`, Modal L4, seeds 42001-42002, 8 beats, 100 steps,
+`--production-duration` (319,284 frames at junction 1, 303,276 at junction 2, 327,663 and
+303,276 at the boundaries — the rated ElevenLabs geometry). Every arm searched the catalog
+instrumental stem except `mix-multi`, which searched the incoming mix with the same montage as
+the rated round. Each arm ran twice: `--locations junctions` and `--locations boundaries`.
+The screen above passes at `≤ -8.29 dB`; lower is less vocal.
 
-| location | seed | ElevenLabs | stem · multi | stem · solo | stem · search | mix · multi |
-|---|---|---|---|---|---|---|
-| 我揚聲敬拜 → 祢的救恩 | 42001 | -8.29 | -13.54 | -36.02 | -41.71 | -8.91 |
-| 我揚聲敬拜 → 祢的救恩 | 42002 | -8.30 | -29.62 | -41.16 | -41.69 | -14.78 |
-| 祢的救恩 → 當祢走進我們當中 | 42001 | -8.49 | -8.48 | -27.08 | -29.29 | -7.58 |
-| 祢的救恩 → 當祢走進我們當中 | 42002 | -8.47 | -9.10 | -35.96 | -29.42 | -8.01 |
+Junctions (12 s of arranged audio each side):
 
-All sixteen arm takes pass the screen, and the vocal stem's absolute level shows the passes
-are real: the quietest (`j1-beats-8-t2`, stem · solo) has its vocal stem at -60.5 dBFS while
-that fill stays at -23.3 dBFS RMS, so the fill carries music rather than silence. Every arm
-take's vocal stem sits between -20.8 and -60.5 dBFS. `stem · solo` and `stem · search` sit
-20-30 dB below the reference because neither re-synthesises much: `search` runs no diffusion and returns
-the best latent match, so its two seeds differ by at most `0.004` full scale and are
-effectively one take, and `solo` runs the packaged single-step config. `stem · multi` is the
-arm that lands nearest the reference at both junctions (-13.54/-29.62 and -8.48/-9.10). The
-mix-guided control, generated at the same geometry, passes junction 1 (-8.91, -14.78) and
-fails junction 2 (-7.58, -8.01) — the control is not literally the rated mix round, which
-came from the production Lambda path with its 18-second guide cap.
+| location | seed | ElevenLabs | stem · multi | stem · solo | stem · solo · w0.2 | stem · search | mix · multi |
+|---|---|---|---|---|---|---|---|
+| 我揚聲敬拜 → 祢的救恩 | 42001 | -8.29 | -13.54 | -36.02 | -28.41 | -41.71 | -8.91 |
+| 我揚聲敬拜 → 祢的救恩 | 42002 | -8.30 | -29.62 | -41.16 | -27.81 | -41.69 | -14.78 |
+| 祢的救恩 → 當祢走進我們當中 | 42001 | -8.49 | -8.48 | -27.08 | -11.75 | -29.29 | **-7.58** |
+| 祢的救恩 → 當祢走進我們當中 | 42002 | -8.47 | -9.10 | -35.96 | -41.98 | -29.42 | **-8.01** |
+
+Intro and outro (2 s of digital silence on the outer side, as the production descriptor):
+
+| location | seed | ElevenLabs | stem · multi | stem · solo | stem · solo · w0.2 | stem · search | mix · multi |
+|---|---|---|---|---|---|---|---|
+| Intro → 我揚聲敬拜 | 42001 | -22.34 | -44.15 | -90.70 | -120.00 | -47.13 | **-6.77** |
+| Intro → 我揚聲敬拜 | 42002 | -22.59 | **-7.86** | -32.46 | -39.83 | -47.15 | **-7.40** |
+| 當祢走進我們當中 → Outro | 42001 | -10.05 | -8.75 | -26.85 | -29.67 | -40.27 | **-6.70** |
+| 當祢走進我們當中 → Outro | 42002 | -9.53 | -11.22 | -40.07 | -38.15 | -40.22 | -18.00 |
+
+Bold fails the gate. All sixteen junction takes pass; the boundary rows are where the guide
+source decides — the mix control fails three of four, the stem arms fail one of four
+(`stem · multi`, intro seed 42002). `-120.00` is the silence floor for a zero vocal stem
+(`stem · solo · w0.2`, intro 42001); every fill carries music, boundary fills at -13.7 to
+-32.1 dBFS RMS. The quietest passing junction take (`j1-beats-8-t2`, stem · solo) puts its
+vocal stem at -60.5 dBFS while that fill stays at -23.3 dBFS RMS, so a pass means no vocal
+energy rather than no audio. `search` runs no diffusion and returns the best latent match, so
+its two seeds differ by at most `0.004` full scale and are effectively one take; `solo` runs
+the packaged single-step config; `solo · w0.2` (the plan's round-2 candidate) sits between
+`solo` and `multi`, restoring music while keeping the vocal stem out. The mix-guided control
+is not literally the rated mix round, which came from the production Lambda path with its
+18-second guide cap.
 
 Vocal share is not the whole verdict. The joint checks flagged a level step of `4.801 dB`
-on `j1-beats-8-t1` (stem · multi), `9.101 dB` on `j1-beats-8-t2` (stem · solo), and joint
-jumps above the local 99.99th percentile on `j2-beats-8-t1` and `j2-beats-8-t2` (stem ·
-multi, 2.229x). The same magnitudes appeared in the rated round, so the stem guide removes
-the vocal energy without fixing level continuity or joint clicks.
+on `j1-beats-8-t1` (stem · multi), `9.101 dB` on `j1-beats-8-t2` (stem · solo), `3.09 dB` on
+`arm-solo-boundary/j3-beats-8-t1`, `3.902 dB` on `arm-solo-w02-boundary/j0-beats-8-t2`, and
+joint jumps above the local 99.99th percentile on both `j2` takes (2.229x). The same
+magnitudes appeared in the rated round, so the stem guide removes the vocal energy without
+fixing level continuity or joint clicks. Joints measured against a boundary montage's 2 s of
+digital silence are recorded as inapplicable: they read as `-189` to `-199 dB` steps, which
+describes the montage rather than the fill.
+
+The six-column blind page for these arms plus the rated ElevenLabs clips is
+`lab/poc-scripts/output/glue-variants/2ZV5SHjAzw7ceJE-nREs2/report.html` (48 of 48 takes).

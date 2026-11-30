@@ -82,17 +82,24 @@ def rms(values: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(values, dtype=np.float64))))
 
 
+#: Floor for a silent stem; `log10(0)` is not a measurement.
+SILENCE_DB = -120.0
+
+
 def share_db(vocals: np.ndarray, instrumental: np.ndarray) -> float:
     vocal, rest = rms(vocals), rms(instrumental)
     if vocal + rest <= 0:
         raise ValueError("the separator returned digital silence")
+    if vocal <= 0:
+        # A zero vocal stem is the cleanest possible pass, not a division error.
+        return SILENCE_DB
     return 20 * math.log10(vocal / (vocal + rest))
 
 
 def dbfs(values: np.ndarray) -> float:
     """Absolute window level, so a near-silent stem cannot read as a clean pass on its own."""
     level = rms(values)
-    return 20 * math.log10(level) if level > 0 else float("-inf")
+    return 20 * math.log10(level) if level > 0 else SILENCE_DB
 
 
 def read_pcm16(path: Path) -> np.ndarray:

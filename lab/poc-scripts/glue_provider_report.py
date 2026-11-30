@@ -178,28 +178,40 @@ VARIANT_COLUMNS = {
     "elevenlabs": "ElevenLabs (rated reference)",
     "stem-multi": "SimDPS stem · multi",
     "stem-solo": "SimDPS stem · solo",
+    "stem-solo-w02": "SimDPS stem · solo · candidate weight 0.2",
     "stem-search": "SimDPS stem · search",
     "mix-multi": "SimDPS mix · multi",
 }
 VARIANT_RUNS = {
     "stem-multi": "arm-multi",
     "stem-solo": "arm-solo",
+    "stem-solo-w02": "arm-solo-w02",
     "stem-search": "arm-search",
     "mix-multi": "arm-mix-multi",
 }
+VARIANT_BOUNDARY_RUNS = {
+    "stem-multi": "arm-multi-boundary",
+    "stem-solo": "arm-solo-boundary",
+    "stem-solo-w02": "arm-solo-w02-boundary",
+    "stem-search": "arm-search-boundary",
+    "mix-multi": "arm-mix-multi-boundary",
+}
 SUMMARY_KEYS = frozenset({"submitted", "completed", "failed", "unresolved"})
 VARIANT_INTRO = (
-    "Five takes at each inter-song junction: the previously rated ElevenLabs reference plus "
-    "four SimDPS arms generated at the same seeds, 8-beat fill and 100 steps. The objective "
-    "line under each take is the separated vocal stem's share of the take's energy. Intro and "
-    "outro rows carry their ElevenLabs reference only — this POC generator produces "
-    "inter-song junctions."
+    f"{len(VARIANT_COLUMNS)} takes at each inter-song junction: the previously rated ElevenLabs "
+    f"reference plus {len(VARIANT_COLUMNS) - 1} SimDPS takes generated at the same seeds, 8-beat "
+    "fill and 100 steps. The objective line under each take is the separated vocal stem's share "
+    "of the take's energy. Intro and outro rows come from a second run per arm "
+    "(`--locations boundaries`): two seconds of silence against the recorded entrance, and the "
+    "recorded ending against two seconds of silence."
 )
 VARIANT_NOTES = (
     "The vocal share is 20·log10(rms(vocals) / (rms(vocals) + rms(instrumental))) over the "
     "generated window, measured by `score_glue_vocals.py` with the catalog stem separator. "
     "Lower is better, and the pass threshold was calibrated on the rated reference clips, "
     "scored over their generated window rather than their recorded context.",
+    "One arm is the round-2 candidate: `solo` re-run with `--candidate-weight 0.2`, the guidance "
+    "share of the searched candidates.",
     "Every arm used the same arranged stems, 8-beat fill, 100 steps and seeds 42001/42002, and "
     "the same montage per row. Only the SimDPS method and the latent search source differ: "
     "`stem` searches the incoming instrumental, `mix` the incoming mix, `solo` runs the "
@@ -216,8 +228,23 @@ def junction_locations(snapshot):
     ]
 
 
-def taken(index, junction, seed):
-    for take in index["junctions"][junction - 1]["takes"]:
+def entry_for(index, location):
+    """The run entry for a snapshot location.
+
+    Entries written by the generator carry their location id; older runs only have their
+    junction order, which equals the location id for inter-song junctions.
+    """
+    for position, entry in enumerate(index.get("junctions", []), start=1):
+        if entry.get("index", position) == location:
+            return entry
+    return None
+
+
+def taken(index, location, seed):
+    entry = entry_for(index, location)
+    if entry is None:
+        return None
+    for take in entry["takes"]:
         if take["seed"] == seed:
             return take
     return None
@@ -283,7 +310,8 @@ def reference_cell(root, control_dir, location, seed, alias_id, gate):
 
 def arm_cell(root, run_dir, location, seed, provider, junction, alias_id, gate):
     index = read(run_dir / "index.json")
-    take = taken(index, junction, seed) if index.get("junctions") else None
+    entry = entry_for(index, junction) if index.get("junctions") else None
+    take = taken(index, junction, seed) if entry else None
     base = {
         "id": f"{location['id']}-{seed}-{provider}",
         "provider": provider,
@@ -303,16 +331,19 @@ def arm_cell(root, run_dir, location, seed, provider, junction, alias_id, gate):
             "note": variant_note(run_dir, take, junction, gate),
         }
     full = run_dir / take["files"]["full"]
-    to_frames = sf.info(run_dir / index["items"][junction]["file"]).frames
     with sf.SoundFile(full) as source:
         total = len(source)
         audio = source.read(dtype="float32", always_2d=True)
     fill = take["target_frames"]
-    a_frames = total - fill - to_frames
+    a_frames = entry.get("a_frames")
+    b_frames = entry.get("b_frames")
+    if a_frames is None or b_frames is None:
+        b_frames = sf.info(run_dir / index["items"][junction]["file"]).frames
+        a_frames = total - fill - b_frames
     if a_frames < 0:
         raise ValueError(f"{provider} {take['id']}: the full set is shorter than its parts")
     left = audio[max(0, a_frames - VARIANT_CONTEXT_FRAMES) : a_frames]
-    right = audio[a_frames + fill : a_frames + fill + min(to_frames, VARIANT_CONTEXT_FRAMES)]
+    right = audio[a_frames + fill : a_frames + fill + min(b_frames, VARIANT_CONTEXT_FRAMES)]
     clip = root / f"take-{alias_id}.wav"
     sf.write(clip, np.concatenate((left, audio[a_frames : a_frames + fill], right)), SAMPLE_RATE,
              format="WAV", subtype="PCM_16")
@@ -338,6 +369,16 @@ def variant_data(root, snapshot, runs, control_dir):
     threshold_path = control_dir / "vocal-threshold.json"
     gate = json.loads(threshold_path.read_text())["threshold_db"] if threshold_path.is_file() else None
     columns = list(VARIANT_COLUMNS)
+    boundary_runs = {}
+    for column in columns:
+        run_dir = runs.get(column)
+        candidate = (
+            run_dir.with_name(VARIANT_BOUNDARY_RUNS[column])
+            if run_dir is not None and column in VARIANT_BOUNDARY_RUNS else None
+        )
+        boundary_runs[column] = (
+            candidate if candidate and (candidate / "index.json").is_file() else run_dir
+        )
     junctions = {location["id"]: position for position, location in enumerate(
         junction_locations(snapshot), start=1)}
     rows = []
@@ -349,22 +390,12 @@ def variant_data(root, snapshot, runs, control_dir):
             alias_id = digest(f"{snapshot['prefix']}/{row_id}/{column}".encode())[:20]
             if column == "elevenlabs":
                 cell = reference_cell(root, control_dir, location, seed, alias_id, gate)
-            elif location["id"] not in junctions:
-                cell = {
-                    "id": f"{location['id']}-{seed}-{column}",
-                    "provider": column,
-                    "status": "not generated: this POC produces inter-song junctions",
-                    "error": None,
-                    "audio": None,
-                    "start": None,
-                    "end": None,
-                    "timings": "",
-                    "note": None,
-                }
             else:
+                run_dir = runs[column]
+                if location["id"] not in junctions:
+                    run_dir = boundary_runs[column]
                 cell = arm_cell(
-                    root, runs[column], location, seed, column, junctions[location["id"]],
-                    alias_id, gate,
+                    root, run_dir, location, seed, column, location["id"], alias_id, gate,
                 )
             # The blind order has to come from the alias hash, not the column name.
             cell["alias"] = alias_id

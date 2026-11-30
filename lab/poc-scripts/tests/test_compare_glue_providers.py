@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
+from string import ascii_uppercase
 import pytest
 import soundfile as sf
 
@@ -207,7 +208,7 @@ def fixture_variant_inputs(tmp_path):
     return control, snapshot, runs
 
 
-def test_variant_report_has_five_columns_and_keeps_the_rated_reference(tmp_path):
+def test_variant_report_has_one_column_per_variant_and_keeps_the_rated_reference(tmp_path):
     control, snapshot, runs = fixture_variant_inputs(tmp_path)
     root = tmp_path / "variants"
 
@@ -219,8 +220,10 @@ def test_variant_report_has_five_columns_and_keeps_the_rated_reference(tmp_path)
     assert {cell["provider"] for row in data["rows"] for cell in row["cells"]} == set(
         report.VARIANT_COLUMNS
     )
-    assert all(len(row["cells"]) == 5 for row in data["rows"])
-    assert all([cell["letter"] for cell in row["cells"]] == list("ABCDE") for row in data["rows"])
+    width = len(report.VARIANT_COLUMNS)
+    assert all(len(row["cells"]) == width for row in data["rows"])
+    letters = list(ascii_uppercase[: len(report.VARIANT_COLUMNS)])
+    assert all([cell["letter"] for cell in row["cells"]] == letters for row in data["rows"])
     # Blind: the letters follow the alias hash, so the reference is not always slot A.
     assert any(row["cells"][0]["provider"] != "elevenlabs" for row in data["rows"])
     assert len({row["cells"][0]["provider"] for row in data["rows"]}) > 1

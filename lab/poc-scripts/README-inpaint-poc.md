@@ -395,6 +395,7 @@ uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
 | `--steps` | `100` sampler steps |
 | `--provider` | `modal`. RunPod uses 100 steps, up to 12 seconds of context per side, and nonnegative signed 64-bit seeds. |
 | `--allow-production-bucket` | Off. RunPod only. Stages inputs in the catalog bucket under `glue-simdps-tmp/poc/<uuid>/` instead of requiring a distinct `SIMDPS_POC_R2_BUCKET`. |
+| `--locations` | `junctions`. `boundaries` generates only the intro and outro montages; `all` generates both. A boundary row is 2 s of silence against the recorded entrance (intro), or the recorded ending against 2 s of silence (outro), with the fill from the same one recording. |
 | `--arm` | `multi`. `solo` runs the packaged `solo_lowpass` config; `search` returns the best latent match without diffusion. Modal only. |
 | `--guide-source` | `stem`. `mix` searches the incoming mix instead of the catalog instrumental stem. |
 | `--allow-mix-fallback` | Off. Without it, a missing instrumental stem fails the take instead of silently searching the vocal mix. |
@@ -466,9 +467,21 @@ uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
 `--production-duration` is what reproduces the rated ElevenLabs geometry: 8 beats at the
 incoming tempo rounded to the millisecond gives 319,284 frames at junction 1 and 303,276
 at junction 2, where beat-exact gives 319,276 and 303,266. `--beats 8` is not the default
-(`4`), and the default songset is the older reference, so pass both explicitly. This
-generator produces inter-song junctions only; the intro and outro belong to the production
-path.
+(`4`), and the default songset is the older reference, so pass both explicitly.
+
+The junctions are the default set. The intro and outro rows of a songset are separate
+locations, so each arm that should cover them needs a second run with
+`--locations boundaries` and its own `--run-name` (suffix `-boundary`); the report reads
+those runs for the intro/outro rows and the junction runs for the rest:
+
+```bash
+for arm in multi solo search; do
+  uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+    python lab/poc-scripts/gen_glue_simdps.py --provider modal --production-duration \
+      --songset 2ZV5SHjAzw7ceJE-nREs2 --arm "$arm" --guide-source stem \
+      --locations boundaries --run-name "arm-$arm-boundary" --takes 2 --seed-base 42001 --beats 8
+done
+```
 
 ### 3. Measure the vocal share
 
