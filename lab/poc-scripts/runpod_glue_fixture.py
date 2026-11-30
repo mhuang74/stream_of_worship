@@ -26,7 +26,7 @@ from sow_render_worker.glue_runpod import (
     wait_for_result,
 )
 from sow_render_worker.glue_staging import ReferenceAudio, prepare_staged_take
-from sow_render_worker.simdps_audio import PRODUCTION_ARM, SAMPLE_RATE
+from sow_render_worker.simdps_audio import SAMPLE_RATE
 
 # Loaders other than "python <script>" (e.g. spec_from_file_location) omit this directory.
 _HERE = str(Path(__file__).resolve().parent)
