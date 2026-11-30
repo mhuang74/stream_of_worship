@@ -21,12 +21,14 @@ ENV UV_COMPILE_BYTECODE=1
 # All ML (Whisper, forced alignment, stem separation, full analysis) runs on Modal
 # (modal_apps/*.py); this container is librosa-only (fast-analyze, component
 # features, LRC tail-fill clipping).
-# In dev mode, this prepares the environment; code comes from volume mount
+# `src/` must be present before the editable install: [tool.setuptools.packages.find]
+# where = ["src"] makes setuptools use src as the egg base, and egg_info errors when
+# that directory is missing.
+# In dev mode this installs an editable pointer to /workspace/src; the compose volume
+# mount overrides the baked-in code at runtime.
 COPY pyproject.toml .
-RUN uv pip install --no-cache -e ".[service]"
-
-# Copy application code (only used in production mode, overridden by volume in dev)
 COPY src/ ./src/
+RUN uv pip install --no-cache -e ".[service]"
 
 # Create cache directory (ML models run on Modal, not in this container)
 RUN mkdir -p /cache
