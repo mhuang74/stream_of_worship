@@ -28,7 +28,7 @@ vocals follow from the inputs, not from the sampler.
 | `lab/poc-scripts/stems_for_songset.py` | writes `{hash_prefix}/stems/instrumental.flac` for every recording of a songset on `sow-stems` (class defaults = Mel-Band Roformer, FLAC), `--force`/`--dry-run`, per-prefix local cache, `upload_fileobj`, instrumentals only so the analysis-service stem job still runs |
 | `lab/poc-scripts/gen_glue_simdps.py` | `--arm`, `--guide-source stem\|mix`, `--locations junctions\|boundaries\|all`, `--allow-mix-fallback` (default off), `--candidate-weight`; missing stem fails the take without a Modal call; recorded per-location geometry; boundary montages; joints against digital silence marked inapplicable |
 | `lab/poc-scripts/score_glue_vocals.py` | separates each clip once on `sow-stems`, caches stems, scores the **generated window**, keeps absolute levels, treats a zero vocal stem as silence rather than a division error, calibrates the gate on the 24 rated clips, writes `vocal pass: share ≤ …` into the run log |
-| `lab/poc-scripts/glue_provider_report.py`, `.html` | six-column variant page: rated ElevenLabs plus five SimDPS takes, junction runs for inter-song rows and `-boundary` runs for intro/outro, blind letters ordered by alias hash, summary counts by take status, N-column grid |
+| `lab/poc-scripts/glue_provider_report.py`, `.html` | six-column variant page: rated ElevenLabs plus five SimDPS takes, junction runs for inter-song rows and `-boundary` runs for intro/outro, blind letters ordered by alias hash, summary counts by take status, N-column grid, one `share_note()` for both arms and reference (empty stems render "not measured", never a pass) |
 | `lab/poc-scripts/README-inpaint-poc.md`, `AUDIO_INPAINT_RUNS.md` | the arm and boundary workflow, the metric, the threshold literal, the run record |
 | `lab/poc-scripts/tests/test_gen_glue_simdps.py`, `tests/test_compare_glue_providers.py` | geometry, strict stem failure, sanitised fixture errors, and the variant page |
 
@@ -71,22 +71,25 @@ of silence, as the production descriptor specifies):
 
 | location | seed | ElevenLabs | stem·multi | stem·solo | stem·solo·w0.2 | stem·search | mix·multi |
 |---|---|---|---|---|---|---|---|
-| Intro → 我揚聲敬拜 | 42001 | −22.34 / −53.0 | −44.15 / −76.2 | −90.70 / −121.9 | −120.00 / −120.0 | −47.13 / −77.9 | **−6.77** / −32.5 |
+| Intro → 我揚聲敬拜 | 42001 | −22.34 / −53.0 | −44.15 / −76.2 | empty stem | empty stem | −47.13 / −77.9 | **−6.77** / −32.5 |
 | Intro → 我揚聲敬拜 | 42002 | −22.59 / −53.9 | **−7.86** / −36.7 | −32.46 / −62.9 | −39.83 / −71.1 | −47.15 / −77.9 | **−7.40** / −24.4 |
 | 當祢走進我們當中 → Outro | 42001 | −10.05 / −22.9 | −8.75 / −22.5 | −26.85 / −44.2 | −29.67 / −46.0 | −40.27 / −56.2 | **−6.70** / −19.7 |
 | 當祢走進我們當中 → Outro | 42002 | −9.53 / −22.5 | −11.22 / −24.3 | −40.07 / −56.6 | −38.15 / −54.4 | −40.22 / −56.2 | −18.00 / −32.2 |
 
-Bold = fails the gate. `−120.00` is the silence floor: the separator returned a zero vocal stem
-for `solo·w0.2` intro 42001, and near-zero for `solo` intro 42001. Every fill carries real music
-(junction fills −17.7…−23.3 dBFS RMS, boundary fills −13.7…−32.1 dBFS RMS), so the low shares are
-not empty audio.
+Bold = fails the gate. `empty stem` marks cells the separator returned no vocal stem for
+(`solo` and `solo·w0.2`, intro 42001): they are *not measured*, not passes, and the page says so
+rather than printing a floor value as the best take of the row. A vocal stem at or below the
+−120 dBFS measurement floor is recorded as `vocal_stem_empty` in the sidecar. Every fill carries
+real music (junction fills −17.7…−23.3 dBFS RMS, boundary fills −13.7…−32.1 dBFS RMS), so the low
+shares are not empty audio.
 
 Take statuses are `ok` except `j2` joins whose joint click equals the incoming recording's own
 seam (`2.229×` with an identical jump magnitude in every arm), `j1-beats-8-t2` stem·solo (9.1 dB
 step into B), `arm-solo-boundary/j3-beats-8-t1` (A joint step 3.09 dB) and
 `arm-solo-w02-boundary/j0-beats-8-t2` (B joint step 3.902 dB). Joint checks against the 2 s of
-digital silence in a boundary montage are marked inapplicable: they measured the construction,
-not the fill (they read as `−189…−199 dB` steps before that fix).
+digital silence in a boundary montage are marked inapplicable, and `evaluate_status` skips that
+side's step, click *and* residual check together: they measured the construction, not the fill
+(the steps read as `−189…−199 dB`, the residuals as `−inf dB`, before that fix).
 
 ## 4. The screen, and why it is calibrated the way it is
 
@@ -143,7 +146,8 @@ audio".
 `http://127.0.0.1:8092/report.html` (`python -m http.server`, service `glue-variants`).
 
 - 8 rows × 6 columns, **48 of 48 clips ready** — every row, intro and outro included, carries the
-  ElevenLabs reference and all five SimDPS takes.
+  ElevenLabs reference and all five SimDPS takes; two boundary cells read `vocal stem empty
+  (not measured)` because their separation returned no vocal stem.
 - Letters come from the alias hash, so the reference is not slot A (verified: it lands in A, B, C
   and D across rows) and ratings key on `{location}-{seed}-{column}` under this page's own id.
 - Per card: generated-window share, pass/fail and absolute vocal level; the row timeline comes
@@ -170,8 +174,9 @@ audio".
 6. **Page** — measured in Chrome at 1280 px: six cells share one `top` with distinct `left`s and
    six `<audio aria-label="Take A"…"Take F">` per row; at 700 px the same six stack in one column
    (one `left`, six `top`s). Every row reports six audio elements.
-7. **Tests** — `25 passed` for `test_gen_glue_simdps.py` (poc-scripts env) and `6 passed` for
-   `test_compare_glue_providers.py` (render-worker env, which has `psycopg2`).
+7. **Tests** — `26 passed` for `test_gen_glue_simdps.py` (poc-scripts env, including the
+   silent-outer-side status test) and `6 passed` for `test_compare_glue_providers.py`
+   (render-worker env, which has `psycopg2`).
 
 ## 8. Deviations from the plan
 

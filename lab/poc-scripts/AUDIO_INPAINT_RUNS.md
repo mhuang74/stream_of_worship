@@ -191,16 +191,17 @@ Intro and outro (2 s of digital silence on the outer side, as the production des
 
 | location | seed | ElevenLabs | stem · multi | stem · solo | stem · solo · w0.2 | stem · search | mix · multi |
 |---|---|---|---|---|---|---|---|
-| Intro → 我揚聲敬拜 | 42001 | -22.34 | -44.15 | -90.70 | -120.00 | -47.13 | **-6.77** |
+| Intro → 我揚聲敬拜 | 42001 | -22.34 | -44.15 | empty | empty | -47.13 | **-6.77** |
 | Intro → 我揚聲敬拜 | 42002 | -22.59 | **-7.86** | -32.46 | -39.83 | -47.15 | **-7.40** |
 | 當祢走進我們當中 → Outro | 42001 | -10.05 | -8.75 | -26.85 | -29.67 | -40.27 | **-6.70** |
 | 當祢走進我們當中 → Outro | 42002 | -9.53 | -11.22 | -40.07 | -38.15 | -40.22 | -18.00 |
 
 Bold fails the gate. All sixteen junction takes pass; the boundary rows are where the guide
 source decides — the mix control fails three of four, the stem arms fail one of four
-(`stem · multi`, intro seed 42002). `-120.00` is the silence floor for a zero vocal stem
-(`stem · solo · w0.2`, intro 42001); every fill carries music, boundary fills at -13.7 to
--32.1 dBFS RMS. The quietest passing junction take (`j1-beats-8-t2`, stem · solo) puts its
+(`stem · multi`, intro seed 42002). `empty` means the separator returned no vocal stem
+(`stem · solo` and `stem · solo · w0.2`, intro 42001): those cells are not measurements and the
+page renders them as such instead of as the row's best take. Every fill carries music, boundary
+fills at -13.7 to -32.1 dBFS RMS. The quietest passing junction take (`j1-beats-8-t2`, stem · solo) puts its
 vocal stem at -60.5 dBFS while that fill stays at -23.3 dBFS RMS, so a pass means no vocal
 energy rather than no audio. `search` runs no diffusion and returns the best latent match, so
 its two seeds differ by at most `0.004` full scale and are effectively one take; `solo` runs
@@ -215,8 +216,9 @@ on `j1-beats-8-t1` (stem · multi), `9.101 dB` on `j1-beats-8-t2` (stem · solo)
 joint jumps above the local 99.99th percentile on both `j2` takes (2.229x). The same
 magnitudes appeared in the rated round, so the stem guide removes the vocal energy without
 fixing level continuity or joint clicks. Joints measured against a boundary montage's 2 s of
-digital silence are recorded as inapplicable: they read as `-189` to `-199 dB` steps, which
-describes the montage rather than the fill.
+digital silence are recorded as inapplicable, and the status check skips that side's step,
+click and residual together: they read as `-189` to `-199 dB` steps and `-inf dB` residuals,
+which describe the montage rather than the fill.
 
 The six-column blind page for these arms plus the rated ElevenLabs clips is
 `lab/poc-scripts/output/glue-variants/2ZV5SHjAzw7ceJE-nREs2/report.html` (48 of 48 takes).

@@ -19,6 +19,7 @@ from compare_glue_providers import (
     matrix,
     read,
 )
+from score_glue_vocals import SILENCE_DB
 
 NAMES = {"elevenlabs": "ElevenLabs", "modal": "Modal", "runpod": "RunPod"}
 MODAL_L4_RATE = 0.000222
@@ -250,32 +251,32 @@ def taken(index, location, seed):
     return None
 
 
-def variant_note(run_dir, take, junction, gate):
-    sidecar = run_dir / "vocals" / f"j{junction}-{take['label']}-raw.json"
+def share_note(sidecar, gate):
+    """The objective line under one take, or why there is none.
+
+    A vocal stem at the measurement floor is an empty stem, not a clean fill: the share
+    of a near-zero vocal against music would read as the best possible pass.
+    """
     if not sidecar.is_file():
         return "vocal share not measured"
     record = json.loads(sidecar.read_text())
-    share = record["vocal_energy_share_db"]
     level = record.get("vocals_rms_dbfs")
+    if record.get("vocal_stem_empty") or (level is not None and level <= SILENCE_DB):
+        return "vocal stem empty (not measured)"
+    share = record["vocal_energy_share_db"]
     tail = f" · vocals {level:+.1f} dBFS" if level is not None else ""
-    if gate is None:
-        return f"vocal share {share:+.2f} dB{tail}"
-    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}{tail}"
+    verdict = "" if gate is None else f" · {'pass' if share <= gate else 'FAIL'}"
+    return f"vocal share {share:+.2f} dB{verdict}{tail}"
+
+
+def variant_note(run_dir, take, junction, gate):
+    return share_note(run_dir / "vocals" / f"j{junction}-{take['label']}-raw.json", gate)
 
 
 def reference_note(control_dir, attempt, gate):
     if not attempt.get("clip"):
         return None
-    sidecar = control_dir / "vocals" / f"{Path(attempt['clip']).stem}.json"
-    if not sidecar.is_file():
-        return "vocal share not measured"
-    record = json.loads(sidecar.read_text())
-    share = record["vocal_energy_share_db"]
-    level = record.get("vocals_rms_dbfs")
-    tail = f" · vocals {level:+.1f} dBFS" if level is not None else ""
-    if gate is None:
-        return f"vocal share {share:+.2f} dB{tail}"
-    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}{tail}"
+    return share_note(control_dir / "vocals" / f"{Path(attempt['clip']).stem}.json", gate)
 
 
 def reference_cell(root, control_dir, location, seed, alias_id, gate):

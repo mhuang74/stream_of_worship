@@ -1355,16 +1355,16 @@ def evaluate_status(metrics: dict[str, Any], splice_ok: bool) -> tuple[str, list
             value = metrics.get(key)
             if value is not None and value < CORRELATION_FLOOR:
                 reasons.append(f"{key} {value} < {CORRELATION_FLOOR} (reference not located)")
-    for key in ("a_residual_db", "b_residual_db"):
-        value = metrics.get(key)
-        if value is not None and abs(value) > 6.0:
-            reasons.append(f"|{key}| {value} dB > 6 dB")
+    joints = metrics.get("joint") or {}
     for name, label in (("a", "A joint"), ("b", "B joint")):
-        joint = metrics.get("joint", {}).get(name) or {}
+        joint = joints.get(name) or {}
         if joint.get("applicable") is False:
             # The boundary montages put digital silence on the outer side; a level step into
             # silence measures the construction, not the fill.
             continue
+        value = metrics.get(f"{name}_residual_db")
+        if value is not None and abs(value) > 6.0:
+            reasons.append(f"|{name}_residual_db| {value} dB > 6 dB")
         step = joint.get("step_db")
         if step is not None and abs(step) > 3.0:
             reasons.append(f"{label} level step {step} dB > 3 dB")

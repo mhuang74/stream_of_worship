@@ -97,9 +97,14 @@ def share_db(vocals: np.ndarray, instrumental: np.ndarray) -> float:
 
 
 def dbfs(values: np.ndarray) -> float:
-    """Absolute window level, so a near-silent stem cannot read as a clean pass on its own."""
+    """Absolute window level, so a near-silent stem cannot read as a clean pass on its own.
+
+    Level at or below `SILENCE_DB` reports that floor: nothing below it is a measurement.
+    """
     level = rms(values)
-    return 20 * math.log10(level) if level > 0 else SILENCE_DB
+    if level <= 0:
+        return SILENCE_DB
+    return max(20 * math.log10(level), SILENCE_DB)
 
 
 def read_pcm16(path: Path) -> np.ndarray:
@@ -195,6 +200,7 @@ def measure(root: Path, clip: Path, window: tuple[int, int] | None, *, force: bo
         "context_share_db": round(share_db(*context), 2) if context else None,
         "vocals_rms_dbfs": round(dbfs(scored[0]), 2),
         "instrumental_rms_dbfs": round(dbfs(scored[1]), 2),
+        "vocal_stem_empty": dbfs(scored[0]) <= SILENCE_DB,
         "vocals_sha256": digest(vocals_bytes),
         "instrumental_sha256": digest(instrumental_bytes),
     }

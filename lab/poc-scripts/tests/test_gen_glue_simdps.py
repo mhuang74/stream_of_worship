@@ -461,3 +461,38 @@ def test_runpod_inpaint_sets_catalog_flag(tmp_path, monkeypatch):
 def test_allow_production_bucket_requires_runpod():
     with pytest.raises(SystemExit):
         simdps.parse_args(["--provider", "modal", "--allow-production-bucket"])
+
+
+def test_silent_outer_side_is_not_a_joint_step_or_residual_flag():
+    """A boundary montage ends in digital silence; its own seam is not a defect.
+
+    `evaluate_status` runs on unsanitised metrics, where a step into silence reads as
+    `-inf` dB. Without the `applicable` flag every boundary take ships as `check` and the
+    run record reports a defect the fill never had.
+    """
+    glue = simdps.glue
+    silence_side = {
+        "glue_rms_db": -20.0,
+        "peak": 0.5,
+        "r_a": 0.99,
+        "r_b": 0.99,
+        "a_residual_db": float("-inf"),
+        "b_residual_db": 0.4,
+        "joint": {
+            "a": {"step_db": float("-inf"), "jump_ratio": 1.0, "applicable": False},
+            "b": {"step_db": 0.4, "jump_ratio": 1.0, "applicable": True},
+        },
+    }
+    assert glue.evaluate_status(silence_side, splice_ok=True) == ("ok", [])
+
+    measured_side = {
+        **silence_side,
+        "joint": {
+            "a": {"step_db": 3.4, "jump_ratio": 1.0, "applicable": True},
+            "b": {"step_db": 0.4, "jump_ratio": 1.0, "applicable": True},
+        },
+        "a_residual_db": 0.2,
+    }
+    status, reasons = glue.evaluate_status(measured_side, splice_ok=True)
+    assert status == "check"
+    assert reasons == ["A joint level step 3.4 dB > 3 dB"]
