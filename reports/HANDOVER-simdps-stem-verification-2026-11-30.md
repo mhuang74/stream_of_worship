@@ -1,9 +1,10 @@
 # Handover — real-credential verification of the SimDPS stem-guide change
 
-Written 2026-11-30 11:15 UTC. Branch `fix/depop-prototype-splices`, HEAD `98e74aac`, level with
-`origin/fix/depop-prototype-splices` (0 ahead, 0 behind), working tree clean.
-PR **[#370](https://github.com/mhuang74/stream_of_worship/pull/370)** — `MERGEABLE` / `CLEAN`, all seven
-checks `SUCCESS` at `98e74aac`.
+Written 2026-11-30 11:15 UTC; PR **#370 merged** at
+`a890237e55b6e665f71b5783436d69c5470ec69b`. Branch `fix/depop-prototype-splices` still exists and is
+level with `origin/fix/depop-prototype-splices` at `f9c2cc8b`; `main` is at `a890237e`. All seven PR
+checks were `SUCCESS` at `30817015`, the branch's last code commit. Everything below the
+"Live environment state at handover" heading predates the continuation log at the end of this file.
 
 ## Read this first
 
@@ -68,27 +69,31 @@ clean. These are not affected by anything below.
 
 ## Live environment state at handover
 
+**Superseded.** This section records the state when the handover was first written. The continuation
+log at the end of this file has the current state: RunPod release v8 and Modal v6 both run
+`sha256:93a691f6…`, the stem backfill closed all gaps, and claims A, B2 and C all pass. Read the
+paragraphs below only as history.
+
 Read directly from the RunPod API and Docker on this host:
 
-**RunPod endpoint** `sow-simdps-glue`, id `ry7hkdvvq7cvj7`, pools `AMPERE_24`, `workers.max=2`,
-`min=0`, `idleTimeout=10`, `initTimeout=900`, `timeout=300000`.
+**RunPod endpoint** `sow-simdps-glue`, id `ry7hkdvvq7cvj7`, `gpu.pools=["AMPERE_24"]`,
+`gpu.count=1`, `timeout=300000`, `scaling={queueDelay: 4, type: "QUEUE_DELAY"}`. (The console shows a
+2-worker cap; this API's GET response has no `workers`/`idleTimeout` block to read it from.)
 
 - **`timeout` is already 300000 ms** — the 300 s budget the runbook asks for. No change needed there.
-- **The deployed image is stale.** It is
-  `ghcr.io/mhuang74/stream_of_worship-simdps-worker@sha256:064167a1ab2c…`, published by workflow run
-  `46278537137` from commit `b52c98b6db` (2026-11-29, "Merge pull request #364"). That commit's
-  `delivery/simdps-worker/handler.py` still calls `method="multi"` and emits no `arm` field. So claim
-  **A** cannot pass against the current endpoint, and `lab/poc-scripts/gen_glue_simdps.py` will now
-  deliberately fail a RunPod take with `Worker reported arm None weight None` — that is the stale
-  image, **not a code bug**.
+- ~~**The deployed image is stale.**~~ **Fixed since:** RunPod release v8 and Modal `sow-glue-simdps`
+  v6 both run `sha256:93a691f6501e…`, built by workflow run `46442802093` at `30817015`. At the time of
+  writing the endpoint ran `sha256:064167a1ab2c…` (run `46278537137`, commit `b52c98b6db`), whose
+  `delivery/simdps-worker/handler.py` still called `method="multi"` and emitted no `arm` field — which
+  is what produced `Worker reported arm None weight None` in
+  `lab/poc-scripts/gen_glue_simdps.py`. After the pin, claim A passes with `arm=solo_lowpass`.
 
 **Analysis service** `config.analysis_url` is `http://100.121.214.94:8000`.
 
 - A container from this repo's `ops/analysis-service/docker-compose.yml` (`analysis-dev`) briefly ran at
-  11:06–11:11 UTC and answered `GET /` and `/openapi.json` with 200; `/api/v1/health` and
-  `/api/v1/jobs/stem-separation` are both in its schema. It exited 137 (killed) with no job activity —
-  it logged only its startup config table and the 30 s queue-start delay, then `Queue processing
-  starting`. **No stem job ran and no GPU spend occurred.**
+  11:06–11:11 UTC and answered `GET /` and `/openapi.json` with 200. **Since then it has been up for
+  hours and ran the whole ~102-separation backfill** (restarted once with `SOW_MVSEP_ENABLED=false` to
+  skip the MVSEP retry burn); `/api/v1/health` returns 200.
 - A rebuild attempt failed on `COPY --from=ghcr.io/astral-sh/uv:latest` with a DNS timeout
   (`lookup ghcr.io … i/o timeout`). DNS resolves again now, so it was transient.
 - **`docker images` shows `analysis-service-analysis-dev:latest` (`b72f38a6f5ab`, 3.64 GB) already
@@ -242,8 +247,9 @@ released with no paid spend, and the webapp copy
   `/opt/sow/.env` sets `SIMDPS_POC_R2_BUCKET=sow-simdps`, while the live endpoint reports
   `SIMDPS_R2_BUCKET=stream-of-worship`. `runpod_glue_fixture.py` therefore exits **20**
   ("Endpoint SIMDPS_R2_BUCKET=… does not match staging bucket …") before it ever reaches the arm check,
-  unless you pass `--allow-production-bucket`. Only after that does the stale image surface as
-  `Worker reported arm None weight None`. Diagnose in that order.
+  unless you pass `--allow-production-bucket`. Before the pin, the next failure was the stale image
+  (`Worker reported arm None weight None`); with `sha256:93a691f6…` deployed the arm check now passes.
+  Diagnose in that order.
 - **Prove the production arm through `--provider runpod`, not `--provider modal`.**
   `gen_glue_simdps.py --provider modal` calls the POC app
   `lab/poc-scripts/modal_apps/simdps_inpaint_app.py`, which takes `arm`/`candidate_weight` as arguments
@@ -256,3 +262,93 @@ released with no paid spend, and the webapp copy
 Redeploy the previous digest (`sha256:064167a1ab2c827efe1f2abbcf03a74cd8e7bd0181f1c889d5565c59d415a89b`)
 to RunPod and Modal. Reverting the worker strictness restores the old fallback and has no schema impact.
 Do not revert while a Glue job is mid-stage.
+
+## Session log (2026-11-30, continuation): image, pins, and proof A/B2
+
+**Published digest.** `ghcr.io/mhuang74/stream_of_worship-simdps-worker@sha256:93a691f6501e9ee8fec2786d44cc09a2fad365715f83d19d5bc235f347de598e`,
+built by `build-simdps-worker.yml` run 46442802093 at commit `30817015` (triggered by
+`gh workflow run --ref fix/depop-prototype-splices`; the token does have `workflow` scope, so the
+dispatch did not 403 as the plan predicted). The local `docker push` path is unavailable — the `gh`
+token carries only `gist, read:org, repo`, so neither `write:packages` (push) nor `read:packages`
+(inspect the package or its versions) works. The workflow's own build-push log is the authoritative
+digest source.
+
+**Both providers pinned to that digest.**
+- Modal `glue-production` / `sow-glue-simdps`: version **v6**, deployed 2026-11-30 23:01 CST from commit
+  `3081701` (`modal app history sow-glue-simdps --env glue-production`); previous was v5 at `4a32a34`.
+- RunPod `ry7hkdvvq7cvj7`: `PATCH /v2/serverless/…` returned 200; GET shows the new digest and release
+  **v8** records exactly `template.imageName` moving `064167a1ab2c…` → `93a691f6501e…`. A full snapshot
+  diff of GET before/after shows **only** `version 7→8`. Everything else in that GET is byte-identical:
+  `env` (`SIMDPS_R2_BUCKET`, `SIMDPS_R2_HOST`), the whole `gpu` block (`pools=["AMPERE_24"]`,
+  `count=1`, `minCudaVersion`, `excludedTypes`), `timeout=300000`, and `scaling`
+  (`{queueDelay: 4, type: "QUEUE_DELAY"}`). The endpoint's GET has no `workers.max`/`min`/`idle` block
+  at all, so the spec's `scaling.workers.max=2`/`min=0`/idle-10 assertions are **not** verifiable
+  through this API shape — the release's `workerCount: 1` is what it does expose.
+
+**Claim A proven** on songset `TmfbxfN_P-uvgXw7XMZ0S`, junction 0, job `81827f4d-27cb-4e4e-bb36-4aefc6ab6a82`
+(`clientRequestId 54f4f2a2-…`, accepted 202):
+- `glue_jobs`: `phase=ready`, `provider_contacted=true`, `resultingTakeId=139c9672-d3af-4776-87e8-21bfcc05cfa6`.
+- Modal log `glue.sampler.completed` for `submission_id c9af01fa-7450-4228-a72f-50338efff7ed` (the job's
+  attempt): `arm=solo_lowpass`, `candidate_weight=0.2`, `steps=100`, `gpu=NVIDIA L4`,
+  `sampling_seconds=22.744570737`, `model_load_seconds=9.27`, seed 304182108, revisions
+  `f5175f14…`/`e432212f…`.
+- `glue_takes` for the job's descriptor: the new take is `status=ready`, `provider=modal`,
+  `searchSource=instrumental_stem`, `audioSha256` present, `purged_at is null`. Note `glue_jobs` reached
+  `phase=ready` with `resulting_take_id` set, so the resolve path is proven, not just the take row.
+- UI: the junction 0 `Generated Transition to 美好的創造` panel reads **2 of 3 versions used** and lists
+  `Standard · 4 beats · 2 minutes ago` with Preview/Use/Delete; Preview plays (transport shows pause,
+  preview timer advances).
+
+**Claim B2 proven** on songset `2ZV5SHjAzw7ceJE-nREs2`, junction 0: `POST` → **409**,
+`{"code":"GLUE_SLOTS_FULL","message":"Three versions already exist here. Delete one before generating another.","detail":"versions 3/3"}`;
+`glue_jobs` count for that junction stayed at 5 (3 non-dismissed), i.e. no row and no provider contact.
+UI: the junction's `Generate · Fast` and `Generate · Standard` are `disabled=true`, header reads
+`In use · Standard · 8 beats — 3 of 3 versions used`.
+
+**Claim C was attempted too early and is re-queued.** A first run submitted `ebee7974-…` against the
+pre-merge Lambda; that build has no stem gate, so it went `composing`/`provider_contacted=true`/
+reservation `reserved` instead of failing free, and cancel returned `GLUE_PAID_NOT_CANCELLABLE` (409).
+Cost: one paid GPU attempt. Cleanup done: the `glue_jobs` row, the two orphaned R2 objects
+(`glue-simdps-tmp/15/ebee7974…/{guide,montage}.flac`), and the staging songset
+`1ck-v3g4_9qiACwGpwTty` are all gone (`songsets`/`songset_items` counts 0, R2 prefix listing 0). C must be
+re-run only after `deploy.yml` ships `glue_runpod.py`'s `GLUE_STEM_UNAVAILABLE` path to the Standard Lambda.
+
+**Backfill.** MVSEP was disabled for the session (`SOW_MVSEP_ENABLED=false docker compose up -d
+analysis-dev`): every job was spending six retries on a remote single-slot queue before failing over to
+Modal, which dominated wall time. With the failover skipped, Modal (`sow-stems`, `max_containers=2`)
+sustains ~1 separation/80 s. Gaps fell 102 → 25 as of 23:41 CST and → 0 at 00:07 CST with no duplicate paid runs (batches of 10–15, each
+polled to terminal before the next audit/submit; the pre-existing `backfill` has no in-flight dedupe).
+
+## Closeout (after merge + deploy)
+
+- **Backfill gate passes (songset scope only).** `sow-admin audio stems audit --songsets-only` (unpiped,
+  own `$?`) → `All 150 recording(s) have an instrumental stem.`, exit 0 — run twice, before and after
+  the claim-C cleanup. This is the **`--songsets-only`** gate, not whole-catalog coverage: a plain
+  `stems audit` still reports gaps for recordings no songset references (including claim C's
+  `0059761b1734`, deliberately left stem-less).
+- **Merged.** PR #370 → merge commit `a890237e55b6e665f71b5783436d69c5470ec69b`
+  (`gh pr merge 370 --merge`). `deploy.yml` run 46458405296 on `a890237e` → **success**, all jobs:
+  Detect Changes, Run DB Migrations, Deploy Render Worker to Lambda, Deploy Glue Worker to Standard
+  Lambda, Trigger Vercel Deploy. `sow-glue-worker-standard` reports `LastModified 2026-11-30T16:15:11Z`,
+  `Timeout 900`, `SOW_GLUE_MODAL_ENVIRONMENT=glue-production`.
+- **Claim C proven on the deployed strict worker.** Staging songset `ygc1PhQumUnTV0LEOfDZ9` (position 0
+  `XvP54FAoFYpHITzU7L_ef` → position 1 `kolvklj3RahZSwZbf_SNp`, whose only visible recording
+  `0059761b1734` has `audio.mp3` 5,500,844 B and **no** `stems/instrumental.flac`). `POST …/glue-jobs`
+  → 202, job `ee12c64d-1635-4813-97ce-5f994e617656`. Terminal row:
+  `phase=failed`, `error_code=GLUE_STEM_UNAVAILABLE`, `error_detail=instrumental-stem-missing`,
+  `retry_kind=free`, `provider_contacted=false`, `paid_reservation_state=released`; zero `glue_takes`
+  for that descriptor; zero objects under `glue-simdps-tmp/15/ee12c64d-…/`. The paid reservation was
+  released, so this attempt cost nothing.
+- **Claim C UI.** Song 1's arrangement sheet shows `Generated Transition to 我是天父的孩子 — 0 of 3
+  versions used` (a free failure does not consume a version slot), the row `Standard · 4 beats · 2
+  minutes ago · The last attempt did not finish`, and the exact copy
+  `This transition needs the incoming song's instrumental track, which isn't available yet.` with
+  `Finish` / `Dismiss`.
+- **Cleanup.** Staging songset deleted (`DELETE … → 200`; `songsets` and `glue_jobs` counts 0), no R2
+  objects left behind. The earlier cancelled attempt's rows/objects were removed the same way.
+- **Paid-spend observations.** One wasted Standard attempt on the pre-merge Lambda (claim C run too
+  early; provider contacted, reservation consumed, not cancellable — `GLUE_PAID_NOT_CANCELLABLE`).
+  One paid Standard attempt for claim A (Modal, 22.7 s sampling). The backfill itself was ~102 paid
+  Modal separations. No other paid provider contact occurred: B2 refused before contact, and the final
+  C attempt failed free.
+- **Rollback digest** unchanged: `sha256:064167a1ab2c827efe1f2abbcf03a74cd8e7bd0181f1c889d5565c59d415a89b`.
