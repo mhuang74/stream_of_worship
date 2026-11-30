@@ -12,6 +12,7 @@ const {
   mockDownloadOfflineArtifacts,
   mockUnlockAudioContext,
   mockOpen,
+  mockReplace,
   toastLoading,
   toastSuccess,
   toastError,
@@ -21,6 +22,7 @@ const {
   mockDownloadOfflineArtifacts: vi.fn<() => Promise<void>>(),
   mockUnlockAudioContext: vi.fn(),
   mockOpen: vi.fn(),
+  mockReplace: vi.fn(),
   toastLoading: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
@@ -59,7 +61,7 @@ vi.mock("@/contexts/SongsetListenContext", () => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: vi.fn(),
-    replace: vi.fn(),
+    replace: mockReplace,
     refresh: vi.fn(),
   }),
 }));
@@ -141,6 +143,7 @@ describe("SongsetsClient offline merge (issue #207)", () => {
   afterEach(() => {
     setConnectivityProbe(null);
     if (realFetch) globalThis.fetch = realFetch;
+    window.history.replaceState(null, "", "/");
   });
 
   // The Download for Offline item gates on Connectivity (fail toward
@@ -168,6 +171,22 @@ describe("SongsetsClient offline merge (issue #207)", () => {
     });
     fireEvent.click(menuButton);
   }
+
+  it.each([
+    ["/songsets", null],
+    ["/songsets?page=1", "/songsets"],
+    ["/songsets/set?glueTarget=intro", null],
+  ])("syncs the list URL from %s only when needed", async (url, replacement) => {
+    window.history.replaceState(null, "", url);
+    renderClient();
+    await screen.findByText("Sunday Worship");
+
+    if (replacement) {
+      expect(mockReplace).toHaveBeenCalledWith(replacement);
+    } else {
+      expect(mockReplace).not.toHaveBeenCalled();
+    }
+  });
 
   it("opens the keyed Listen dialog for a row and unlocks audio synchronously", async () => {
     renderClient();
