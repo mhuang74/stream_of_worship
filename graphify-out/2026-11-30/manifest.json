@@ -6820,5 +6820,23 @@
     "seen": 1795966162.3755188,
     "ast_hash": "2531b7e4f8d37b616a657a841c9c10d7",
     "semantic_hash": ""
+  },
+  "lab/poc-scripts/compare_glue_providers.py": {
+    "mtime": 1795987272.240817,
+    "seen": 1795987369.0347946,
+    "ast_hash": "2ad2282d57aadfc59178598acf8c004d",
+    "semantic_hash": ""
+  },
+  "lab/poc-scripts/glue_provider_report.py": {
+    "mtime": 1795987235.1112506,
+    "seen": 1795987369.0367987,
+    "ast_hash": "581767b1f564e11200201d555565aebc",
+    "semantic_hash": ""
+  },
+  "lab/poc-scripts/glue_provider_report.html": {
+    "mtime": 1795988716.3320522,
+    "seen": 1795988797.0255404,
+    "ast_hash": "ce5a6385b542a9fd138cb86ee1bc9bd3",
+    "semantic_hash": ""
   }
 }
