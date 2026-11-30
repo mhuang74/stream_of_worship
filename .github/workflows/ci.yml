@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "delivery/webapp/**"
+      - "delivery/marketing/**"
       - "delivery/render-worker/**"
       - "delivery/simdps-worker/**"
       - "ops/admin-cli/**"
@@ -105,3 +106,27 @@ jobs:
         run: ./scripts/install-ffmpeg-ci.sh "${FFMPEG_VERSION}" "${FFMPEG_SHA256}"
 
       - run: PYTHONPATH=src pytest tests/ -v
+
+  marketing-build:
+    name: Marketing Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: delivery/marketing
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm build
