@@ -336,6 +336,13 @@ ALTER_RECORDINGS_LRC_SOURCE_COLUMN = """
 ALTER TABLE recordings ADD COLUMN IF NOT EXISTS lrc_source TEXT;
 """
 
+# Stem-separation outputs persisted by `audio stems backfill`. NULL = never recorded.
+ALTER_RECORDINGS_STEM_URLS_COLUMNS = """
+ALTER TABLE recordings ADD COLUMN IF NOT EXISTS r2_vocals_url TEXT;
+ALTER TABLE recordings ADD COLUMN IF NOT EXISTS r2_vocals_dry_url TEXT;
+ALTER TABLE recordings ADD COLUMN IF NOT EXISTS r2_instrumental_url TEXT;
+"""
+
 # Column list for song_components SELECT queries (matches SongComponent.from_row).
 # v5: 16 original + 11 new = 27 columns.
 SONG_COMPONENT_COLUMNS_SELECT = """
@@ -406,7 +413,8 @@ RECORDING_COLUMNS_SELECT = """
     embeddings_shape, analysis_status, analysis_job_id, lrc_status,
     lrc_job_id, created_at, updated_at, youtube_url,
     structured_lyrics_raw, structured_lyrics, visibility_status,
-    download_status, deleted_at, theme, vocal_posture, lrc_source
+    download_status, deleted_at, theme, vocal_posture, lrc_source,
+    r2_vocals_url, r2_vocals_dry_url, r2_instrumental_url
 """
 
 # Column lists for JOIN queries (used by catalog service and other query builders)
@@ -416,7 +424,7 @@ RECORDING_COLUMNS_FOR_JOIN = ", ".join(
 )
 
 SONG_COLUMN_COUNT = 24
-RECORDING_COLUMN_COUNT = 39
+RECORDING_COLUMN_COUNT = 42
 
 # SQL for listing active (non-deleted) songs
 ACTIVE_SONGS_QUERY = f"""

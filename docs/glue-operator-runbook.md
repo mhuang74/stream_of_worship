@@ -512,6 +512,25 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
    of polling. It runs from the workstation against `config.analysis_url`;
    nothing in AWS calls the analysis
    service.
+
+   `--format ids` prints one hash prefix per gap, so the audit drives the
+   batch directly:
+
+   ```bash
+   sow-admin audio stems audit --format ids \
+     | sow-admin audio stems backfill --stdin --yes
+   ```
+
+   `--stdin` accepts song IDs or hash prefixes and re-applies the gap rule, so
+   piping a full `audio list --format ids` never spends a job on an already
+   stemmed recording. Each completed `backfill` job writes `r2_stems_url`,
+   `r2_instrumental_url`, `r2_vocals_url` and `r2_vocals_dry_url` to the
+   recording row; `--no-wait` writes nothing. Separation stems already in R2
+   without recorded rows are filled for free by
+   `sow-admin audio stems sync-urls` (R2 HEADs only, no jobs, `--dry-run` to
+   review; a rerun is a no-op). It covers the stem-separation FLACs, not the
+   full-tier Demucs `.wav` set — that `r2_stems_url` comes from the
+   `audio analyze --analysis-tier full` writeback.
 2. Publish with `.github/workflows/build-simdps-worker.yml` (manual dispatch or
    a push under `delivery/simdps-worker/**`). The workflow builds linux/amd64,
    tags the commit SHA, and prints the immutable `@sha256:` digest. Record the

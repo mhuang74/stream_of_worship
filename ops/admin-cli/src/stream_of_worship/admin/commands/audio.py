@@ -49,6 +49,7 @@ from stream_of_worship.admin.db.schema import (
 from stream_of_worship.db.connection import ConnectionProvider
 from stream_of_worship.admin.services.analysis import (
     AnalysisClient,
+    AnalysisResult,
     AnalysisServiceError,
     JobInfo,
     _cached_components_have_llm_fields,
@@ -2266,6 +2267,12 @@ def show_recording(
         info_lines.append(f"[cyan]Audio URL:[/cyan] {recording.r2_audio_url}")
     if recording.r2_stems_url:
         info_lines.append(f"[cyan]Stems URL:[/cyan] {recording.r2_stems_url}")
+    if recording.r2_instrumental_url:
+        info_lines.append(f"[cyan]Instrumental URL:[/cyan] {recording.r2_instrumental_url}")
+    if recording.r2_vocals_url:
+        info_lines.append(f"[cyan]Vocals URL:[/cyan] {recording.r2_vocals_url}")
+    if recording.r2_vocals_dry_url:
+        info_lines.append(f"[cyan]Vocals (dry) URL:[/cyan] {recording.r2_vocals_dry_url}")
     if recording.r2_lrc_url:
         info_lines.append(f"[cyan]LRC URL:[/cyan] {recording.r2_lrc_url}")
 
@@ -10263,6 +10270,81 @@ def _missing_instrumental_stems(
     return missing
 
 
+def _resolve_stdin_recordings(
+    db_client: DatabaseClient,
+    console: Console,
+) -> Optional[List[Recording]]:
+    """Resolve stdin song IDs or hash prefixes to unique active recordings.
+
+    Returns None when stdin yielded no IDs (the message is already printed).
+    """
+    tokens = read_song_ids_from_stdin()
+    if not tokens:
+        console.print("[yellow]No song IDs provided via stdin[/yellow]")
+        return None
+    selected: List[Recording] = []
+    seen: Set[str] = set()
+    not_found: List[str] = []
+    for token in tokens:
+        try:
+            recording = _get_single_active_recording_for_song(db_client, token, console)
+        except typer.Exit:
+            recording = None
+        if recording is None:
+            recording = db_client.get_recording_by_hash(token)
+        if recording is None:
+            not_found.append(token)
+            continue
+        if recording.hash_prefix in seen:
+            continue
+        seen.add(recording.hash_prefix)
+        selected.append(recording)
+    if not_found:
+        preview = ", ".join(not_found[:5])
+        suffix = "..." if len(not_found) > 5 else ""
+        console.print(
+            f"[yellow]No active recording for {len(not_found)} id(s): {preview}{suffix}[/yellow]"
+        )
+    return selected
+
+
+# Mirrors analysis-service STEM_LEGACY_NAMES (storage/r2.py): canonical first, legacy fallback.
+STEM_FILENAME_CANDIDATES = {
+    "instrumental": ("instrumental.flac", "instrumental_clean.flac"),
+    "vocals": ("vocals.flac", "vocals_reverb.flac"),
+    "vocals_dry": ("vocals_dry.flac", "vocals_clean.flac"),
+}
+
+
+def _resolve_stem_url(
+    hash_prefix: str,
+    stem: str,
+    bucket: str,
+    exists: Callable[[str], bool],
+) -> Optional[str]:
+    """Return the S3 URL of the first existing file for ``stem``, canonical first."""
+    for filename in STEM_FILENAME_CANDIDATES[stem]:
+        key = f"{hash_prefix}/stems/{filename}"
+        if exists(key):
+            return f"s3://{bucket}/{key}"
+    return None
+
+
+def _resolve_stem_urls(
+    hash_prefix: str,
+    bucket: str,
+    exists: Callable[[str], bool],
+) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Return (r2_stems_url, r2_instrumental_url, r2_vocals_url, r2_vocals_dry_url)."""
+    instrumental = _resolve_stem_url(hash_prefix, "instrumental", bucket, exists)
+    vocals = _resolve_stem_url(hash_prefix, "vocals", bucket, exists)
+    vocals_dry = _resolve_stem_url(hash_prefix, "vocals_dry", bucket, exists)
+    stems_dir = (
+        f"s3://{bucket}/{hash_prefix}/stems/" if instrumental or vocals or vocals_dry else None
+    )
+    return stems_dir, instrumental, vocals, vocals_dry
+
+
 def _missing_by_visibility(
     recordings: Sequence[Recording],
     missing: Sequence[Recording],
@@ -10297,7 +10379,7 @@ def _load_stem_settings(
 
 @stems_app.command("audit")
 def stems_audit(
-    format_: str = typer.Option("table", "--format", help="Output format (table|json)"),
+    format_: str = typer.Option("table", "--format", help="Output format (table|json|ids)"),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum rows to report"),
     by_visibility: bool = typer.Option(
         False,
@@ -10325,11 +10407,18 @@ def stems_audit(
     ``--by-visibility`` replaces the per-recording list with a summary grouped
     by ``visibility_status`` (NULL is reported as ``none``). Its JSON form also
     lists each bucket's gap hash prefixes, which ``stems backfill --visibility``
-    can reproduce as a batch. It cannot be combined with ``--limit``.
+    can reproduce as a batch. It cannot be combined with ``--limit`` or
+    ``--format ids``.
+
+    ``--format ids`` prints one hash prefix per gap on stdout, so the audit
+    pipes straight into ``stems backfill --stdin``.
     """
-    _validate_choice(format_, {"table", "json"}, "--format")
+    _validate_choice(format_, {"table", "json", "ids"}, "--format")
     if by_visibility and limit is not None:
         console.print("[red]--by-visibility cannot be combined with --limit.[/red]")
+        raise typer.Exit(1)
+    if by_visibility and format_ == "ids":
+        console.print("[red]--by-visibility cannot be combined with --format ids.[/red]")
         raise typer.Exit(1)
     _, db_client, r2_client = _load_stem_settings(config_path)
     try:
@@ -10341,7 +10430,10 @@ def stems_audit(
     finally:
         db_client.close()
 
-    if format_ == "json" and by_visibility:
+    if format_ == "ids":
+        for recording in missing:
+            print(recording.hash_prefix)
+    elif format_ == "json" and by_visibility:
         buckets = _missing_by_visibility(recordings, missing)
         print(
             json.dumps(
@@ -10422,6 +10514,9 @@ def stems_backfill(
         None, help="Backfill one hash prefix instead of every gap"
     ),
     no_wait: bool = typer.Option(False, "--no-wait", help="Submit and exit without polling"),
+    stdin: bool = typer.Option(
+        False, "--stdin", help="Read song IDs (or hash prefixes) from stdin, one per line"
+    ),
     force: bool = typer.Option(
         False, "--force", help="Re-generate even if the stems are cached"
     ),
@@ -10448,16 +10543,33 @@ def stems_backfill(
     ``{hash_prefix}/stems/instrumental.flac``. Exit 1 when any submission or
     queued job fails.
 
+    On completion the recording row receives
+    ``r2_stems_url = s3://{bucket}/{hash_prefix}/stems/``, ``r2_vocals_url``,
+    ``r2_vocals_dry_url`` and ``r2_instrumental_url`` (the job result's exact
+    URL). A completed job that reports no ``instrumental_url`` counts as a
+    failure and leaves the row untouched.
+
     Each submission is a paid GPU separation, so a bulk run (more than one
     target) asks for confirmation unless ``--yes`` is given.
 
     ``--visibility`` restricts the batch to one ``visibility_status`` bucket
     reported by ``stems audit --by-visibility`` (``none`` = unset).
+
+    Batch mode reads song IDs (or hash prefixes) from stdin:
+
+        sow-admin audio list --format ids | sow-admin audio stems backfill --stdin --yes
+        sow-admin audio stems audit --format ids | sow-admin audio stems backfill --stdin --yes
     """
     if visibility is not None:
         _validate_choice(visibility, VISIBILITY_FILTER_VALUES, "--visibility")
     if hash_prefix and visibility is not None:
         console.print("[red]--visibility cannot be combined with a hash prefix.[/red]")
+        raise typer.Exit(1)
+    if stdin and hash_prefix:
+        console.print("[red]--stdin cannot be combined with a hash prefix.[/red]")
+        raise typer.Exit(1)
+    if stdin and songsets_only:
+        console.print("[red]--songsets-only cannot be combined with --stdin.[/red]")
         raise typer.Exit(1)
     config, db_client, r2_client = _load_stem_settings(config_path)
     try:
@@ -10467,6 +10579,17 @@ def stems_backfill(
             if recording is None:
                 console.print(f"[red]No recording with hash prefix {hash_prefix}.[/red]")
                 raise typer.Exit(1)
+        elif stdin:
+            selected = _resolve_stdin_recordings(db_client, console)
+            if selected is None:
+                return
+            if visibility is not None:
+                selected = [
+                    recording
+                    for recording in selected
+                    if (recording.visibility_status or "none") == visibility
+                ]
+            targets = _missing_instrumental_stems(selected, r2_client.file_exists, limit)
         else:
             recordings = (
                 db_client.list_recordings_in_songsets() if songsets_only
@@ -10483,7 +10606,15 @@ def stems_backfill(
         db_client.close()
 
     if not targets:
-        console.print("[green]Nothing to backfill: every recording has an instrumental stem.[/green]")
+        if stdin:
+            console.print(
+                "[green]Nothing to backfill: the supplied recordings already have "
+                "an instrumental stem.[/green]"
+            )
+        else:
+            console.print(
+                "[green]Nothing to backfill: every recording has an instrumental stem.[/green]"
+            )
         return
 
     if len(targets) > 1 and not yes:
@@ -10525,6 +10656,7 @@ def stems_backfill(
     if no_wait:
         console.print(f"Job IDs: {', '.join(job_id for _, job_id in submitted)}")
         console.print("Not waiting (--no-wait). Poll with 'sow-admin audio status <job_id>'.")
+        console.print("Recording rows are not updated in --no-wait mode.")
         if submission_failures:
             console.print(
                 f"[red]{len(submission_failures)} of {len(targets)} submissions failed: "
@@ -10535,6 +10667,7 @@ def stems_backfill(
 
     console.print("Waiting for stem separation to complete...")
     completion_failures = 0
+    persisted: List[Tuple[Recording, AnalysisResult]] = []
     for recording, job_id in submitted:
         try:
             result = client.wait_for_completion(
@@ -10544,16 +10677,172 @@ def stems_backfill(
             console.print(f"  [red]{recording.hash_prefix}: {e}[/red]")
             completion_failures += 1
             continue
-        if result.status == "completed":
-            console.print(f"  [green]{recording.hash_prefix}: stems ready[/green]")
-        else:
+        if result.status != "completed":
             console.print(
                 f"  [red]{recording.hash_prefix}: {result.status} "
                 f"{result.error_message or ''}[/red]"
             )
             completion_failures += 1
+            continue
+        stem_result = result.result if isinstance(result.result, AnalysisResult) else None
+        if stem_result is None or not stem_result.instrumental_url:
+            console.print(
+                f"  [red]{recording.hash_prefix}: job completed but reported no "
+                "instrumental_url; recording row not updated. "
+                "Verify with 'sow-admin audio stems audit'.[/red]"
+            )
+            completion_failures += 1
+            continue
+        console.print(f"  [green]{recording.hash_prefix}: stems ready[/green]")
+        persisted.append((recording, stem_result))
+
+    if persisted:
+        writer = get_db_client(config)
+        try:
+            for recording, stem_result in persisted:
+                try:
+                    writer.update_recording_stem_urls(
+                        hash_prefix=recording.hash_prefix,
+                        r2_stems_url=f"s3://{config.r2_bucket}/{recording.hash_prefix}/stems/",
+                        r2_vocals_url=stem_result.vocals_url,
+                        r2_vocals_dry_url=stem_result.vocals_dry_url,
+                        r2_instrumental_url=stem_result.instrumental_url,
+                    )
+                except Exception as e:
+                    completion_failures += 1
+                    console.print(
+                        f"  [red]{recording.hash_prefix}: stem URLs not recorded: {e}. "
+                        "Run 'sow-admin db init' if the schema predates the stem URL columns.[/red]"
+                    )
+        finally:
+            writer.close()
 
     failed = len(submission_failures) + completion_failures
     console.print(f"\nDone: {len(submitted) - completion_failures} succeeded, {failed} failed")
     if failed:
         raise typer.Exit(1)
+
+
+@stems_app.command("sync-urls")
+def stems_sync_urls(
+    stdin: bool = typer.Option(
+        False, "--stdin", help="Read song IDs (or hash prefixes) from stdin, one per line"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report resolved URLs without writing"),
+    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum recordings to scan"),
+    visibility: Optional[str] = typer.Option(
+        None,
+        "--visibility",
+        help="Only recordings with this visibility status (published|review|hold|none)",
+    ),
+    songsets_only: bool = typer.Option(
+        False, "--songsets-only", help="Only recordings whose song appears in a songset"
+    ),
+    config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
+) -> None:
+    """Fill stem URL columns from stem files already in R2 (no GPU jobs).
+
+    Free: only R2 HEAD requests. Canonical filenames win over legacy ones
+    (``instrumental_clean.flac``, ``vocals_reverb.flac``, ``vocals_clean.flac``),
+    matching the analysis service's cache lookup. Only NULL columns are filled;
+    a value already present in the row is never rewritten. Recordings with no
+    separation FLAC are reported and left untouched (full-tier Demucs ``.wav``
+    sets are not covered; their ``r2_stems_url`` comes from the analyze writeback).
+
+        sow-admin audio stems sync-urls --dry-run
+        sow-admin audio stems sync-urls --songsets-only
+        sow-admin audio list --format ids | sow-admin audio stems sync-urls --stdin
+    """
+    if visibility is not None:
+        _validate_choice(visibility, VISIBILITY_FILTER_VALUES, "--visibility")
+    if stdin and songsets_only:
+        console.print("[red]--songsets-only cannot be combined with --stdin.[/red]")
+        raise typer.Exit(1)
+    config, db_client, r2_client = _load_stem_settings(config_path)
+    try:
+        if stdin:
+            recordings = _resolve_stdin_recordings(db_client, console)
+            if recordings is None:
+                return
+        else:
+            recordings = (
+                db_client.list_recordings_in_songsets() if songsets_only
+                else db_client.list_recordings()
+            )
+        if visibility is not None:
+            recordings = [
+                recording
+                for recording in recordings
+                if (recording.visibility_status or "none") == visibility
+            ]
+        if limit is not None:
+            recordings = recordings[:limit]
+    finally:
+        db_client.close()
+
+    resolved: List[Tuple[Recording, str, Optional[str], Optional[str], Optional[str]]] = []
+    without_stems = 0
+    unchanged = 0
+    for recording in recordings:
+        stems_url, instrumental, vocals, vocals_dry = _resolve_stem_urls(
+            recording.hash_prefix, config.r2_bucket, r2_client.file_exists
+        )
+        if stems_url is None:
+            without_stems += 1
+            continue
+        current = (
+            recording.r2_stems_url,
+            recording.r2_instrumental_url,
+            recording.r2_vocals_url,
+            recording.r2_vocals_dry_url,
+        )
+        merged = (
+            current[0] or stems_url,
+            current[1] or instrumental,
+            current[2] or vocals,
+            current[3] or vocals_dry,
+        )
+        if merged == current:
+            unchanged += 1
+            continue
+        resolved.append((recording, *merged))
+
+    if not resolved:
+        console.print(
+            f"[green]Nothing to sync: {unchanged} already recorded, "
+            f"{without_stems} without stem files.[/green]"
+        )
+        return
+
+    if dry_run:
+        table = Table(title=f"Stem URLs to record ({len(resolved)})")
+        table.add_column("Hash")
+        table.add_column("Instrumental")
+        table.add_column("Vocals")
+        table.add_column("Vocals dry")
+        for recording, _stems_url, instrumental, vocals, vocals_dry in resolved:
+            table.add_row(
+                recording.hash_prefix, instrumental or "-", vocals or "-", vocals_dry or "-"
+            )
+        console.print(table)
+        console.print(
+            f"[dim]{unchanged} already recorded, {without_stems} without stem files.[/dim]"
+        )
+        return
+
+    writer = get_db_client(config)
+    try:
+        for recording, stems_url, instrumental, vocals, vocals_dry in resolved:
+            writer.update_recording_stem_urls(
+                hash_prefix=recording.hash_prefix,
+                r2_stems_url=stems_url,
+                r2_vocals_url=vocals,
+                r2_vocals_dry_url=vocals_dry,
+                r2_instrumental_url=instrumental,
+            )
+    finally:
+        writer.close()
+    console.print(
+        f"[green]Recorded stem URLs for {len(resolved)} recording(s).[/green] "
+        f"[dim]{unchanged} already recorded, {without_stems} without stem files.[/dim]"
+    )

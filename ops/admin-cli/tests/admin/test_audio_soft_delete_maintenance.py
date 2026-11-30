@@ -873,6 +873,9 @@ def test_list_soft_deleted_recordings_with_counts_uses_schema_column_count():
         None,  # theme
         None,  # vocal_posture
         None,  # lrc_source
+        None,  # r2_vocals_url
+        None,  # r2_vocals_dry_url
+        None,  # r2_instrumental_url
     )
     assert len(recording_values) == RECORDING_COLUMN_COUNT
     cursor = FakeCursor(fetchall_rows=[recording_values + (4,)])

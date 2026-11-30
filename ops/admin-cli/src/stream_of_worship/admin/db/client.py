@@ -642,8 +642,9 @@ class DatabaseClient:
                 downbeats, sections, embeddings_shape, analysis_status,
                 analysis_job_id, lrc_status, lrc_job_id, visibility_status,
                 download_status, created_at, updated_at, youtube_url,
-                structured_lyrics_raw, structured_lyrics
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                structured_lyrics_raw, structured_lyrics,
+                r2_vocals_url, r2_vocals_dry_url, r2_instrumental_url
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (content_hash) DO UPDATE SET
                 hash_prefix = EXCLUDED.hash_prefix,
                 song_id = CASE WHEN recordings.song_id IS NOT NULL THEN recordings.song_id ELSE EXCLUDED.song_id END,
@@ -673,6 +674,9 @@ class DatabaseClient:
                 youtube_url = EXCLUDED.youtube_url,
                 structured_lyrics_raw = EXCLUDED.structured_lyrics_raw,
                 structured_lyrics = EXCLUDED.structured_lyrics,
+                r2_vocals_url = EXCLUDED.r2_vocals_url,
+                r2_vocals_dry_url = EXCLUDED.r2_vocals_dry_url,
+                r2_instrumental_url = EXCLUDED.r2_instrumental_url,
                 deleted_at = NULL
             """,
             (
@@ -706,6 +710,9 @@ class DatabaseClient:
                 recording.youtube_url,
                 recording.structured_lyrics_raw,
                 recording.structured_lyrics,
+                recording.r2_vocals_url,
+                recording.r2_vocals_dry_url,
+                recording.r2_instrumental_url,
             ),
         )
 
@@ -2200,6 +2207,44 @@ class DatabaseClient:
                 WHERE hash_prefix = %s
                 """,
                 (r2_audio_url, hash_prefix),
+            )
+
+    def update_recording_stem_urls(
+        self,
+        hash_prefix: str,
+        r2_stems_url: Optional[str] = None,
+        r2_vocals_url: Optional[str] = None,
+        r2_vocals_dry_url: Optional[str] = None,
+        r2_instrumental_url: Optional[str] = None,
+    ) -> None:
+        """Record stem-separation outputs, preserving values passed as None.
+
+        Args:
+            hash_prefix: The hash prefix of the recording.
+            r2_stems_url: Stems directory URL.
+            r2_vocals_url: Stage 1 vocals URL.
+            r2_vocals_dry_url: De-reverbed vocals URL.
+            r2_instrumental_url: Instrumental stem URL.
+        """
+        with self.transaction() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE recordings SET
+                    r2_stems_url = COALESCE(%s, r2_stems_url),
+                    r2_vocals_url = COALESCE(%s, r2_vocals_url),
+                    r2_vocals_dry_url = COALESCE(%s, r2_vocals_dry_url),
+                    r2_instrumental_url = COALESCE(%s, r2_instrumental_url),
+                    updated_at = NOW()
+                WHERE hash_prefix = %s
+                """,
+                (
+                    r2_stems_url,
+                    r2_vocals_url,
+                    r2_vocals_dry_url,
+                    r2_instrumental_url,
+                    hash_prefix,
+                ),
             )
 
     def update_recording_visibility(
