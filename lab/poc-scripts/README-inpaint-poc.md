@@ -12,6 +12,9 @@ These scripts replace exactly one region of a rendered Songset with generated au
 | `gen_glue_elevenlabs.py` | the junction Glue between adjacent songs | ElevenLabs music API | `elevenlabs_glue` | `--out-root` (default `output/elevenlabs-glue`) |
 | `gen_glue_treblo.py` | the junction Glue between adjacent songs | Treblo `POST /generations/v2/inpaint` | `glue_treblo` | `--out-root` (default `output/treblo-glue`) |
 | `gen_glue_simdps.py` | the junction Glue between adjacent songs | SimDPS-Multi with ACE-Step 1.5 base (Modal L4 or RunPod L4) | `audio_inpaint` | `--out-root` (default `output/simdps-glue`) |
+| `stems_for_songset.py` | nothing — it writes the catalog's `stems/instrumental.flac` | `sow-stems` Mel-Band Roformer (Modal L4) | `audio_inpaint` | `--out-root` (default `output/stems`) |
+| `score_glue_vocals.py` | nothing — it measures a take's vocal share | `sow-stems` (Modal L4) | `audio_inpaint` | the scored run or comparison directory |
+| `glue_provider_report.py` | nothing — it writes the arm comparison page | none | `audio_inpaint` | `--output` (default `output/glue-variants/<songset>`) |
 
 ## Naming convention
 
@@ -351,7 +354,7 @@ Listening works the same way as the ElevenLabs page above — serve the run dire
 
 ## gen_glue_simdps.py — Glue guided by the incoming instrumental stem
 
-The CLI loads a 2–5 song Songset from Postgres and reads the original mixes from R2. The montage contains the outgoing arrangement's last 12 seconds, silence for the requested beats, and the incoming arrangement's first 12 seconds. Each invocation selects one backend. Modal searches the full arranged instrumental stem and uses the full incoming arrangement when the stem is missing. RunPod searches the first 18 arranged seconds of the stem, or of the incoming mix when the stem is missing or too short. The incoming mix can contain vocals. RunPod checks the model window and guide length before submitting each take.
+The CLI loads a 2–5 song Songset from Postgres and reads the original mixes from R2. The montage contains the outgoing arrangement's last 12 seconds, silence for the requested beats, and the incoming arrangement's first 12 seconds. Each invocation selects one backend and one arm. Modal searches the full arranged instrumental stem (`--guide-source stem`, the default) or the incoming mix (`--guide-source mix`), and `--arm` picks the upstream method: `multi` (SimDPS-Multi), `solo` (the packaged `solo_lowpass` config) or `search` (the best latent match, no diffusion). A missing stem fails the take with the prefix named and no Modal call unless `--allow-mix-fallback` is given; the incoming mix can contain vocals. RunPod always runs the production `solo_lowpass` arm with candidate weight 0.2, whatever `--arm` says (only `multi` is accepted so old commands keep working), searches the first 18 arranged seconds of the stem, or of the incoming mix when the stem is missing or too short, and checks the model window and guide length before submitting each take. Each take records the arm the worker reported.
 
 Both backends produce an exact-length 44.1 kHz stereo float WAV. The pinned SimDPS sampler uses a 15-second model window around the gap and requires context beyond the latent mask on both sides. The Modal app uses Python 3.11, an L4, and the ACE-Step 1.5 base prior. Its first invocation downloads the model weights to the `sow-simdps-models` Modal volume. [Pinned SimDPS API](https://github.com/s-turland/SimDPSInpainting/blob/f5175f14b3be67e28ffc7c95874265a0390a9ada/simdps/inpainter.py)
 
@@ -392,6 +395,11 @@ uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
 | `--steps` | `100` sampler steps |
 | `--provider` | `modal`. RunPod uses 100 steps, up to 12 seconds of context per side, and nonnegative signed 64-bit seeds. |
 | `--allow-production-bucket` | Off. RunPod only. Stages inputs in the catalog bucket under `glue-simdps-tmp/poc/<uuid>/` instead of requiring a distinct `SIMDPS_POC_R2_BUCKET`. |
+| `--locations` | `junctions`. `boundaries` generates only the intro and outro montages; `all` generates both. A boundary row is 2 s of silence against the recorded entrance (intro), or the recorded ending against 2 s of silence (outro), with the fill from the same one recording. |
+| `--arm` | `multi`. `solo` runs the packaged `solo_lowpass` config; `search` returns the best latent match without diffusion. Modal only. |
+| `--guide-source` | `stem`. `mix` searches the incoming mix instead of the catalog instrumental stem. |
+| `--allow-mix-fallback` | Off. Without it, a missing instrumental stem fails the take instead of silently searching the vocal mix. |
+| `--candidate-weight` | Off. Sets the upstream `candidates.weight`, the guidance share of the searched candidates. Rejected with `--arm search`, which runs no diffusion. |
 | `--production-duration` | Off. Uses a minimum gap of 3 seconds and production millisecond rounding when enabled. |
 | `--out-root` | `lab/poc-scripts/output/simdps-glue` |
 | `--run-name` | `run1` |
@@ -418,3 +426,115 @@ Automated vocal checks were inconclusive. YAMNet gave singing a score below 0.00
 
 - Modal reported an NVIDIA L4 and returned exactly 132,300 stereo frames at 44.1 kHz for the same take with `--production-duration`. Sampling took 28.75 seconds. Both song sides matched the arranged context files in the full pair and the full set.
 - RunPod reported an NVIDIA L4 and returned exactly 132,300 stereo frames at 44.1 kHz for the same take, run against endpoint `ry7hkdvvq7cvj7` on image `ghcr.io/mhuang74/stream_of_worship-simdps-worker@sha256:23fbb0f528633b2a5034166c54efadd83246d8bf6d94d2ed5b921b61fd051cc6`. Sampling took 18.694 seconds, model load 9.055 seconds, and the take 22.607 seconds of processing and 50.38 seconds of wall time. The guide was the instrumental stem clamped to the 18-second request cap (793,800 frames) instead of Modal's 7,819,371-frame stem, so the search window matched while the earlier part of the incoming arrangement was not visible. Both song sides matched the arranged context files sample for sample in the full pair, the production pair, and the 326.82-second full set, and production staging returned `ok`. Peak was 0.346 with joint level steps 1.10 / 2.00 dB. A human listen heard no vocals in the raw fill, a discontinuity at joint A (Here I Bow → fill) only, and judged the take equivalent to the Modal reference. That endpoint raised `idleTimeout` to 300 seconds so a cold-start failure could be retried warm, unlike the production endpoint's 10 seconds, which `.github/workflows/check-simdps-capacity.yml` asserts; the worker is otherwise identical. The stored `--provider modal` artifacts never carried a staged WAV, so `junctions/j1/glues/beats-4-production.wav` is the first live check of the production staging path, and it writes PCM_16 by design (`glue_staging._wav_bytes`) rather than the fixture's FLOAT raw fill.
+
+## The instrumental-stem arms — stems, vocal screen, comparison page
+
+**Outcome (2026-11-30 blind rating, 8 rows):** `stem · solo_lowpass` with
+`--candidate-weight 0.2` wins on mean at 3.12 (ElevenLabs reference 4.50; `stem · solo` 2.88,
+`stem · search` 2.88, `stem · multi` 1.38, `mix · multi` 1.12). That arm is now the **production**
+arm in `delivery/simdps-worker/handler.py`, pinned through
+`PRODUCTION_METHOD/CONFIG/CANDIDATE_WEIGHT` in
+`delivery/render-worker/src/sow_render_worker/simdps_audio.py`, and the production path requires
+the instrumental stem (`GLUE_STEM_UNAVAILABLE` when missing, no mix fallback). `search` stays a
+POC alternative — it ties on mean with a much wider spread. See
+`docs/adr/0021-simdps-solo-lowpass-stem-guide.md`, and keep the arms in
+`gen_glue_simdps.py` / `simdps_inpaint_app.py` for future experiments.
+
+Four SimDPS arms answer one question: does guiding the latent search with the incoming
+*instrumental stem*, instead of the vocal mix, remove the gibberish vocals that the
+mix-guided takes produced? Every arm reuses the same montage, seeds, beat count and step
+count, so only the method and the search source differ.
+
+### 1. Write the stems the arms need
+
+`stems_for_songset.py` separates each recording of a songset once on `sow-stems` with the
+class defaults (Mel-Band Roformer, `output_format=FLAC`) and writes
+`{hash_prefix}/stems/instrumental.flac` into the catalog. It is idempotent, keeps the
+separated FLAC under `--out-root` so a failed upload never costs another GPU run, and
+writes only `instrumental`: the analysis-service stem job additionally requires `vocals`,
+so this never marks that job complete.
+
+```bash
+set -a && . /opt/sow/.env && set +a
+uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+  python lab/poc-scripts/stems_for_songset.py --songset 2ZV5SHjAzw7ceJE-nREs2   # --dry-run to list
+```
+
+### 2. Generate the arms
+
+```bash
+for arm in multi solo search; do
+  uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+    python lab/poc-scripts/gen_glue_simdps.py --provider modal --production-duration \
+      --songset 2ZV5SHjAzw7ceJE-nREs2 --arm "$arm" --guide-source stem \
+      --run-name "arm-$arm" --takes 2 --seed-base 42001 --beats 8
+done
+uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+  python lab/poc-scripts/gen_glue_simdps.py --provider modal --production-duration \
+    --songset 2ZV5SHjAzw7ceJE-nREs2 --arm multi --guide-source mix \
+    --run-name arm-mix-multi --takes 2 --seed-base 42001 --beats 8
+```
+
+`--production-duration` is what reproduces the rated ElevenLabs geometry: 8 beats at the
+incoming tempo rounded to the millisecond gives 319,284 frames at junction 1 and 303,276
+at junction 2, where beat-exact gives 319,276 and 303,266. `--beats 8` is not the default
+(`4`), and the default songset is the older reference, so pass both explicitly.
+
+The junctions are the default set. The intro and outro rows of a songset are separate
+locations, so each arm that should cover them needs a second run with
+`--locations boundaries` and its own `--run-name` (suffix `-boundary`); the report reads
+those runs for the intro/outro rows and the junction runs for the rest:
+
+```bash
+for arm in multi solo search; do
+  uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+    python lab/poc-scripts/gen_glue_simdps.py --provider modal --production-duration \
+      --songset 2ZV5SHjAzw7ceJE-nREs2 --arm "$arm" --guide-source stem \
+      --locations boundaries --run-name "arm-$arm-boundary" --takes 2 --seed-base 42001 --beats 8
+done
+```
+
+### 3. Measure the vocal share
+
+`score_glue_vocals.py` separates every clip on `sow-stems` and reports the vocal stem's
+share of the generated audio's energy:
+
+`vocal_energy_share_db = 20·log10(rms(vocals) / (rms(vocals) + rms(instrumental)))`
+
+scored over the generated window only — `fill_start`–`fill_end` of a reference clip, the
+whole file for a raw fill, which is nothing but the take. Reference clips also report
+`context_share_db`, the same statistic over their recorded context, because that context
+is real worship music with real vocals and dominates a whole-clip measurement. Every record
+also keeps `vocals_rms_dbfs` and `instrumental_rms_dbfs`, because the share is a ratio and
+a silent vocal stem would otherwise read as a clean pass even if the fill carried no music.
+Stems are cached next to the sidecars, so re-scoring never repeats GPU work.
+
+```bash
+uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+  python lab/poc-scripts/score_glue_vocals.py --calibrate --workers 4
+uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint \
+  python lab/poc-scripts/score_glue_vocals.py --run arm-multi --run arm-solo \
+    --run arm-search --run arm-mix-multi
+```
+
+The gate is calibrated on the 24 already-rated clips: eight ElevenLabs fills (rated 4-5)
+and sixteen known-gibberish fills from the Modal/RunPod rounds. When the two ranges
+separate, the threshold is their midpoint; when they overlap the script uses the ranking
+rule instead — a take passes below the *worst* ElevenLabs share — and says so. The chosen
+literal is recorded in [AUDIO_INPAINT_RUNS.md](AUDIO_INPAINT_RUNS.md) as
+`vocal pass: share ≤ <X> dB`.
+
+### 4. Compare on one page
+
+`glue_provider_report.py` writes a five-column page: the rated ElevenLabs reference plus
+`stem-multi`, `stem-solo`, `stem-search` and `mix-multi`, with the objective vocal share and
+its pass/fail under every take. It hardlinks the existing ElevenLabs clips into its own
+directory and keeps its own `localStorage` id, so the previous round's ratings cannot leak
+in; the revealed labels are anonymised until **Reveal providers** is pressed.
+
+```bash
+uv run --project delivery/render-worker \
+  python lab/poc-scripts/glue_provider_report.py --output lab/poc-scripts/output/glue-variants/2ZV5SHjAzw7ceJE-nREs2
+python -m http.server 8092 --bind 127.0.0.1 \
+  --directory lab/poc-scripts/output/glue-variants/2ZV5SHjAzw7ceJE-nREs2
+```

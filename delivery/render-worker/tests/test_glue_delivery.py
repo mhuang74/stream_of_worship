@@ -58,7 +58,7 @@ def _upload() -> dict:
         "model": "acestep-v15-base",
         "upstream_revision": "u" * 40,
         "checkpoint_revision": "c" * 40,
-        "search_source": "incoming_mix",
+        "search_source": "instrumental_stem",
     }
 
 
@@ -110,7 +110,7 @@ def test_standard_generate_persists_v4_intent_and_returns_after_one_submit(monke
         "b_frames": 200,
         "guide_frames": 900,
         "seed": job.seed,
-        "search_source": "incoming_mix",
+        "search_source": "instrumental_stem",
     }
     monkeypatch.setattr(
         module.gpu, "prepare_audio", lambda *a, **k: ((b"montage", b"guide", geometry), None)

@@ -69,10 +69,29 @@ class SimDPSInpaint:
 
     @modal.method()
     def inpaint(
-        self, montage_flac: bytes, guide_flac: bytes, gap: tuple[int, int], seed: int, steps: int
+        self,
+        montage_flac: bytes,
+        guide_flac: bytes,
+        gap: tuple[int, int],
+        seed: int,
+        steps: int,
+        arm: str = "multi",
+        candidate_weight: float | None = None,
     ) -> tuple[bytes, dict]:
         import soundfile as sf
         import torch
+
+        # Packaged upstream configs, by the method each one defines.
+        arms = {
+            "multi": {"method": "multi"},
+            "solo": {"method": "solo", "config": "solo_lowpass"},
+            "search": {"method": "search"},
+        }
+        if arm not in arms:
+            raise ValueError(f"unknown arm {arm!r}")
+        if candidate_weight is not None and arm == "search":
+            raise ValueError("candidate weight does not apply to arm search")
+        settings = arms[arm]
 
         started = perf_counter()
         montage = _decode_flac(montage_flac)
@@ -87,10 +106,12 @@ class SimDPSInpaint:
             SAMPLE_RATE,
             tuple(frame / SAMPLE_RATE for frame in gap),
             source=torch.from_numpy(guide.T.copy()),
-            method="multi",
             raw=True,
             seed=seed,
             steps=steps,
+            **settings,
+            # `weight` is the guidance share of the searched candidates (candidates.weight).
+            **({} if candidate_weight is None else {"weight": candidate_weight}),
         )
         sampling_seconds = perf_counter() - sampling_started
         fill = extract_fill(
@@ -101,7 +122,9 @@ class SimDPSInpaint:
         return output.getvalue(), {
             "model_id": MODEL_ID,
             "upstream_revision": UPSTREAM_REVISION,
-            "method": "multi",
+            "method": settings["method"],
+            "arm": arm,
+            "candidate_weight": candidate_weight,
             "gpu": torch.cuda.get_device_name(),
             "seed": seed,
             "steps": steps,

@@ -3,6 +3,7 @@
 import contextlib
 import json
 from datetime import datetime
+from typing import Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -6353,3 +6354,337 @@ class TestBeatGridBackfill:
         assert mock_client.get_job.call_count == 1
 
         _drop_all_tables(make_test_provider)
+
+
+class TestStemsAudit:
+    """`sow-admin audio stems audit` gates the SimDPS deploy."""
+
+    @staticmethod
+    def _recording(hash_prefix: str, song_id: Optional[str] = "song_001") -> Recording:
+        return Recording(
+            content_hash=hash_prefix * 5 + "a" * 4,
+            hash_prefix=hash_prefix,
+            original_filename=f"{hash_prefix}.mp3",
+            file_size_bytes=1024,
+            imported_at="2026-01-01T00:00:00Z",
+            song_id=song_id,
+            r2_audio_url=f"s3://bucket/{hash_prefix}/audio.mp3",
+        )
+
+    def test_missing_rule_skips_present_stems_and_missing_audio(self):
+        from stream_of_worship.admin.commands.audio import _missing_instrumental_stems
+
+        objects = {
+            "aaa/audio.mp3",
+            "aaa/stems/instrumental.flac",
+            "bbb/audio.mp3",
+            # ccc has no audio at all: nothing to separate.
+        }
+        recordings = [self._recording("aaa"), self._recording("bbb"), self._recording("ccc")]
+
+        missing = _missing_instrumental_stems(recordings, objects.__contains__)
+
+        assert [r.hash_prefix for r in missing] == ["bbb"]
+
+    def test_limit_caps_the_reported_gaps(self):
+        from stream_of_worship.admin.commands.audio import _missing_instrumental_stems
+
+        objects = {f"{prefix}/audio.mp3" for prefix in ("aaa", "bbb", "ccc")}
+        recordings = [self._recording(p) for p in ("aaa", "bbb", "ccc")]
+
+        missing = _missing_instrumental_stems(recordings, objects.__contains__, limit=2)
+
+        assert [r.hash_prefix for r in missing] == ["aaa", "bbb"]
+
+    def test_command_exits_one_on_a_gap(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.r2_bucket = "bucket"
+        config.r2_endpoint_url = "https://fake.r2.cloudflarestorage.com"
+        config.r2_region = "auto"
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("bbb")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(audio_commands.app, ["stems", "audit"], env=WIDE_ENV)
+
+        assert result.exit_code == 1
+        assert "bbb" in result.stdout
+        assert "sow-admin audio stems backfill" in result.stdout
+        db_client.close.assert_called_once()
+
+    def test_command_exits_zero_when_every_recording_is_stemmed(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("aaa")]
+        r2_client = MagicMock()
+        r2_client.file_exists.return_value = True
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(audio_commands.app, ["stems", "audit"], env=WIDE_ENV)
+
+        assert result.exit_code == 0
+
+    def test_json_format_lists_the_gaps(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("bbb")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--format", "json"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == [
+            {"song_id": "song_001", "hash_prefix": "bbb", "original_filename": "bbb.mp3"}
+        ]
+
+
+    def test_songsets_only_scopes_the_audit(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("zzz")]
+        db_client.list_recordings_in_songsets.return_value = [self._recording("aaa")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key.endswith("audio.mp3")
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app,
+                ["stems", "audit", "--songsets-only", "--format", "json"],
+                env=WIDE_ENV,
+            )
+
+        assert result.exit_code == 1
+        # zzz is a catalog-only recording; the deploy gate ignores it.
+        assert [row["hash_prefix"] for row in json.loads(result.stdout)] == ["aaa"]
+        db_client.list_recordings.assert_not_called()
+
+
+class TestStemsBackfill:
+    """`sow-admin audio stems backfill` submits the only instrumental-stem writer."""
+
+    def _recording(self) -> Recording:
+        return Recording(
+            content_hash="c" * 64,
+            hash_prefix="bbb",
+            original_filename="bbb.mp3",
+            file_size_bytes=1024,
+            imported_at="2026-01-01T00:00:00Z",
+            song_id="song_001",
+            r2_audio_url="s3://bucket/bbb/audio.mp3",
+        )
+
+    def test_bulk_run_asks_before_submitting(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        second = Recording(
+            content_hash="d" * 64,
+            hash_prefix="ccc",
+            original_filename="ccc.mp3",
+            file_size_bytes=1024,
+            imported_at="2026-01-01T00:00:00Z",
+            song_id="song_002",
+            r2_audio_url="s3://bucket/ccc/audio.mp3",
+        )
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording(), second]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key.endswith("audio.mp3")
+        client = MagicMock()
+        client.submit_stem_separation.return_value = JobInfo(
+            job_id="job-1", status="queued", job_type="stem_separation"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            # Declining the prompt must not reach the paid submit path.
+            declined = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--no-wait"], env=WIDE_ENV, input="n\n"
+            )
+            declined_calls = client.submit_stem_separation.call_count
+            submitted = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--yes", "--no-wait"], env=WIDE_ENV
+            )
+
+        assert declined.exit_code == 1
+        assert "Aborted" in declined.stdout
+        assert declined_calls == 0
+        assert submitted.exit_code == 0
+        assert client.submit_stem_separation.call_count == 2
+
+    def test_submits_stem_separation_for_each_gap(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording()]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        client = MagicMock()
+        client.submit_stem_separation.return_value = JobInfo(
+            job_id="job-1", status="queued", job_type="stem_separation"
+        )
+        client.wait_for_completion.return_value = JobInfo(
+            job_id="job-1", status="completed", job_type="stem_separation"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(audio_commands.app, ["stems", "backfill"], env=WIDE_ENV)
+
+        assert result.exit_code == 0
+        client.submit_stem_separation.assert_called_once_with(
+            "s3://bucket/bbb/audio.mp3", "c" * 64, force=False
+        )
+        assert client.wait_for_completion.call_args.args[0] == "job-1"
+
+    def test_failed_job_exits_one(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording()]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        client = MagicMock()
+        client.submit_stem_separation.return_value = JobInfo(
+            job_id="job-1", status="queued", job_type="stem_separation"
+        )
+        client.wait_for_completion.return_value = JobInfo(
+            job_id="job-1", status="failed", job_type="stem_separation", error_message="boom"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(audio_commands.app, ["stems", "backfill"], env=WIDE_ENV)
+
+        assert result.exit_code == 1
+
+    def test_no_wait_prints_job_ids_without_polling(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording()]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        client = MagicMock()
+        client.submit_stem_separation.return_value = JobInfo(
+            job_id="job-1", status="queued", job_type="stem_separation"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--no-wait"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 0
+        assert "job-1" in result.stdout
+        client.wait_for_completion.assert_not_called()
+
+    def _two_gap_setup(self):
+        """Two gaps (bbb, ccc) whose first submission fails and whose second succeeds."""
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        second = Recording(
+            content_hash="d" * 64,
+            hash_prefix="ccc",
+            original_filename="ccc.mp3",
+            file_size_bytes=1024,
+            imported_at="2026-01-01T00:00:00Z",
+            song_id="song_002",
+            r2_audio_url="s3://bucket/ccc/audio.mp3",
+        )
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording(), second]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key.endswith("audio.mp3")
+        client = MagicMock()
+        client.submit_stem_separation.side_effect = [
+            AnalysisServiceError("rejected"),
+            JobInfo(job_id="job-1", status="queued", job_type="stem_separation"),
+        ]
+        return audio_commands, config, db_client, r2_client, client
+
+    def test_partial_submission_failure_exits_one(self):
+        audio_commands, config, db_client, r2_client, client = self._two_gap_setup()
+        client.wait_for_completion.return_value = JobInfo(
+            job_id="job-1", status="completed", job_type="stem_separation"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--yes"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        assert "1 succeeded, 1 failed" in result.stdout
+        assert client.submit_stem_separation.call_count == 2
+
+    def test_no_wait_partial_submission_failure_exits_one(self):
+        audio_commands, config, db_client, r2_client, client = self._two_gap_setup()
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "backfill", "--yes", "--no-wait"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        assert "job-1" in result.stdout
+        assert "1 of 2 submissions failed" in result.stdout
+        assert "bbb" in result.stdout
+        client.wait_for_completion.assert_not_called()

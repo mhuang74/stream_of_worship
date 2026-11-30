@@ -55,6 +55,10 @@ GLUE_INPUTS_CHANGED = "GLUE_INPUTS_CHANGED"
 GLUE_EXCERPT_TOO_SHORT = "GLUE_EXCERPT_TOO_SHORT"
 GLUE_AUDIO_UNAVAILABLE = "GLUE_AUDIO_UNAVAILABLE"
 GLUE_JUNCTION_AUDIO_UNAVAILABLE = "GLUE_JUNCTION_AUDIO_UNAVAILABLE"
+# The incoming song has no {prefix}/stems/instrumental.flac. Terminal and free:
+# no provider is contacted, so nothing is spent. Remedy is `sow-admin audio
+# stems backfill`, not a retry.
+GLUE_STEM_UNAVAILABLE = "GLUE_STEM_UNAVAILABLE"
 
 # Fast internal provider request budgets. They are bounded API calls, never a
 # promise about GPU latency.

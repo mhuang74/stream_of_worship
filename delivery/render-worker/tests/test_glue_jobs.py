@@ -313,3 +313,28 @@ def test_staging_mode_without_raw_fails_free(monkeypatch):
     )
     glue_jobs.execute_glue_job(JOB_ID, USER_ID, FakeConn(), mode="staging")
     assert called == ["staging"]
+
+
+def test_missing_instrumental_stem_fails_terminal_and_free(monkeypatch):
+    """GLUE_STEM_UNAVAILABLE reaches the DB as a free terminal failure."""
+    job = _make_job(provider_contacted=False)
+    finished = []
+    released = []
+    monkeypatch.setattr(glue_jobs, "get_glue_job", lambda *a, **k: job)
+    monkeypatch.setattr(glue_jobs, "finish_glue_job", lambda *a, **k: finished.append(k) or job)
+    monkeypatch.setattr(
+        glue_jobs, "_release_unconsumed_reservation", lambda conn, current: released.append(current)
+    )
+    monkeypatch.setattr(glue_jobs, "insert_glue_notification", lambda *a, **k: True)
+
+    glue_jobs._handle_failure(
+        FakeConn(),
+        job,
+        glue_jobs.GlueJobError(glue_jobs.GLUE_STEM_UNAVAILABLE, "free", "instrumental-stem-missing"),
+        log=lambda *a, **k: None,
+    )
+
+    assert finished[0]["phase"] == "failed"
+    assert finished[0]["error_code"] == "GLUE_STEM_UNAVAILABLE"
+    assert finished[0]["retry_kind"] == "free"
+    assert released == [job]

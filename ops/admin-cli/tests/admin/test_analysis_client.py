@@ -837,3 +837,51 @@ class TestSubmitLrcTracePayload:
 
         payload = mock_post.call_args.kwargs["json"]
         assert payload["options"]["lrc_generator"] == "qwen3_asr"
+
+
+class TestSubmitStemSeparation:
+    """Tests for AnalysisClient.submit_stem_separation."""
+
+    @patch("stream_of_worship.admin.services.analysis.requests.post")
+    def test_posts_to_the_stem_separation_route(self, mock_post, api_key_env):
+        """The job type is selected by the route, not by an options field."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "job_id": "job-123",
+            "status": "queued",
+            "job_type": "stem_separation",
+        }
+        mock_post.return_value = mock_response
+
+        client = AnalysisClient("http://localhost:8000")
+        job = client.submit_stem_separation("s3://bucket/abc/audio.mp3", "abc", force=True)
+
+        assert job.job_id == "job-123"
+        assert job.job_type == "stem_separation"
+        url = mock_post.call_args.args[0]
+        assert url == "http://localhost:8000/api/v1/jobs/stem-separation"
+        assert mock_post.call_args.kwargs["json"] == {
+            "audio_url": "s3://bucket/abc/audio.mp3",
+            "content_hash": "abc",
+            "options": {"force": True},
+        }
+
+    @patch("stream_of_worship.admin.services.analysis.requests.post")
+    def test_401_unauthorized(self, mock_post, api_key_env):
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_post.return_value = mock_response
+
+        client = AnalysisClient("http://localhost:8000")
+        with pytest.raises(AnalysisServiceError) as exc_info:
+            client.submit_stem_separation("s3://bucket/abc/audio.mp3", "abc")
+
+        assert exc_info.value.status_code == 401
+
+    @patch("stream_of_worship.admin.services.analysis.requests.post")
+    def test_connection_error(self, mock_post, api_key_env):
+        mock_post.side_effect = requests.exceptions.ConnectionError("Connection refused")
+
+        client = AnalysisClient("http://localhost:8000")
+        with pytest.raises(AnalysisServiceError, match="Cannot connect"):
+            client.submit_stem_separation("s3://bucket/abc/audio.mp3", "abc")

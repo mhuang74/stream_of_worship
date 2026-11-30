@@ -68,6 +68,12 @@ class FixtureAPI(RunpodAPI):
                 value = output.get(key)
                 if type(value) in (int, float) and 0 <= value <= 3600:
                     self.diagnostics[key] = value
+            arm = output.get("arm")
+            if isinstance(arm, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", arm):
+                self.diagnostics["arm"] = arm
+            weight = output.get("candidate_weight")
+            if type(weight) in (int, float) and 0 <= weight <= 1:
+                self.diagnostics["candidate_weight"] = weight
         return status, reply
 
     def look_up_gpu(self):

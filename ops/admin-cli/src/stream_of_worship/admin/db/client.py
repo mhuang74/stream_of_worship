@@ -1533,6 +1533,28 @@ class DatabaseClient:
             results.append(Recording.from_row(tuple(row)))
         return results
 
+    def list_recordings_in_songsets(self) -> list[Recording]:
+        """List recordings whose song appears in at least one songset.
+
+        The Glue deploy gate only needs stems for songs a user can actually
+        pick into a songset, so this scopes the audit to that subset instead of
+        every catalog recording.
+
+        Returns:
+            List of non-deleted recordings referenced by ``songset_items``.
+        """
+        cursor = self.connection.cursor()
+        cursor.execute(
+            f"""SELECT {RECORDING_COLUMNS_SELECT} FROM recordings r
+                WHERE r.deleted_at IS NULL
+                  AND r.hash_prefix IN (
+                      SELECT si.recording_hash_prefix FROM songset_items si
+                      WHERE si.recording_hash_prefix IS NOT NULL
+                  )
+                ORDER BY r.imported_at DESC"""
+        )
+        return [Recording.from_row(tuple(row)) for row in cursor.fetchall()]
+
     def list_recordings_with_songs(
         self,
         status: Optional[str] = None,

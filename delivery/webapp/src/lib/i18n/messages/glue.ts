@@ -128,6 +128,8 @@ export const glueBundle = bundle({
       "The Generated Transition audio could not be loaded. Try again.",
     "glue.error.junctionAudioUnavailable":
       "This junction can't be generated right now. Change the transition length or the arrangement, then try again.",
+    "glue.error.stemUnavailable":
+      "This transition needs the incoming song's instrumental track, which isn't available yet.",
     "glue.error.junctionTooLong":
       "Too long for this junction. {beats} beats will work.",
     "glue.error.junctionTooLongNoBeats":
@@ -315,6 +317,7 @@ export const glueBundle = bundle({
     "glue.error.audioUnavailable": "無法載入生成轉場音訊，請再試一次。",
     "glue.error.junctionAudioUnavailable":
       "這個接點的音訊目前無法產生；請調整編排或轉場長度後再試。",
+    "glue.error.stemUnavailable": "此轉場需要下一首詩歌的伴奏音軌，目前尚未準備好。",
     "glue.error.junctionTooLong": "這個接點太長，無法製作生成轉場；改用 {beats} 拍即可。",
     "glue.error.junctionTooLongNoBeats":
       "兩側的編排都太長，無法製作生成轉場；請縮短其中一側的編排後再試。",

@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transition listening comparison</title>
+<style>
+  :root { color-scheme: light; color: #18302a; background: #f1f5f2; font: 16px/1.5 system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { max-width: 1190px; margin: auto; padding: 32px 20px 64px; }
+  h1 { font-size: clamp(1.8rem, 4vw, 2.85rem); line-height: 1.1; margin: 8px 0 14px; }
+  h2 { font-size: 1.25rem; margin: 0; }
+  h3, p { margin: 0 0 10px; }
+  header { border-bottom: 1px solid #cadbd2; padding-bottom: 20px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 18px; }
+  button, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid #7fa194; border-radius: 8px; padding: 6px 12px; background: #fff; }
+  #reveal { color: white; background: #195e49; border-color: #195e49; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid #126756; outline-offset: 3px;
+  }
+  section { margin-top: 25px; }
+  .row-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
+  .detail, .timings, .status { color: #486258; font-size: .87rem; }
+  .cells { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: 10px; }
+  .cell { border: 1px solid #cadbd2; border-radius: 12px; padding: 13px; background: #fff; overflow-wrap: anywhere; min-width: 0; }
+  audio { width: 100%; display: block; height: 42px; }
+  .timeline { display: flex; height: 9px; gap: 2px; margin: 10px 0 5px; overflow: hidden; border-radius: 4px; }
+  .timeline span { background: #d6e6de; min-width: 0; }
+  .timeline .generated { background: #408976; }
+  .markers { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; margin-bottom: 10px; }
+  .markers button { font-size: .78rem; padding: 1px 5px; }
+  .rating { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 14px 0 8px; }
+  textarea { width: 100%; display: block; resize: vertical; padding: 5px 7px; border: 1px solid #93ab9f; border-radius: 6px; }
+  .status { margin-bottom: 9px; }
+  #summary { padding: 15px; background: #e6efe9; border-radius: 12px; overflow-x: auto; }
+  #summary h2 { margin: 0 0 8px; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 14px; font-size: .9rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #bdcfc4; vertical-align: top; }
+  a { color: #195e49; }
+  @media (max-width: 790px) { .cells { grid-template-columns: 1fr; } }
+</style>
+<header>
+  <h1 id="title"></h1>
+  <p id="intro">Compare three generated transitions at each location and seed. The green segment marks the generated audio between the original recording excerpts.</p>
+  <p class="detail">Score overall quality from 1 to 5, mark takes you could use as-is, and note audible seams or unintended vocals. The results describe this songset.</p>
+  <div class="toolbar">
+    <button id="reveal" type="button" aria-pressed="false">Reveal providers</button>
+    <button id="export" type="button">Export ratings JSON</button>
+    <span class="detail" id="progress" role="status"></span>
+  </div>
+</header>
+<section id="summary" hidden></section>
+<main id="rows"></main>
+<script type="application/json" id="report-data">__REPORT_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.querySelector("#report-data").textContent);
+const storageKey = "glue-provider-review/" + data.id;
+let ratings = {};
+try { ratings = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
+let revealed = false;
+let activeAudio;
+let storageFailed = false;
+const providerIds = Object.keys(data.names);
+const allCells = data.rows.flatMap(row => row.cells);
+const playable = allCells.filter(cell => cell.audio);
+const summary = document.querySelector("#summary");
+const reveal = document.querySelector("#reveal");
+const revealedFields = [];
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function updateProgress() {
+  const rated = playable.filter(cell => ratings[cell.id]?.score).length;
+  const message = storageFailed ? " · Local storage unavailable. Export to keep your ratings." : "";
+  document.querySelector("#progress").textContent =
+    `${playable.length} of ${allCells.length} clips ready · ${rated} scored${message}`;
+}
+
+function setRating(cell, field, value) {
+  ratings[cell.id] = { ...ratings[cell.id], [field]: value };
+  try { localStorage.setItem(storageKey, JSON.stringify(ratings)); } catch { storageFailed = true; }
+  updateProgress();
+  if (revealed) renderSummary();
+}
+
+const localSources = new WeakMap();
+
+function loaded(audio) {
+  return new Promise((resolve, reject) => {
+    audio.addEventListener("loadedmetadata", () => resolve(), { once: true });
+    audio.addEventListener("error", () => reject(new Error("the take did not decode")), { once: true });
+    audio.load();
+  });
+}
+
+async function focusTime(audio, cell, seconds) {
+  // Seek directly whenever the loaded take is already seekable to the target, which is the
+  // one-request path on a server that answers Range requests.
+  if (audio.seekable.length && audio.seekable.end(0) >= seconds) {
+    audio.currentTime = seconds;
+    return;
+  }
+  // Otherwise the server sent the whole file as 200 without range support, and Chrome treats
+  // that stream as seekable only at offset 0, dropping every later offset. Re-read the take as
+  // a blob, which is seekable across its full duration, instead of loading the element first.
+  if (!localSources.has(audio)) {
+    localSources.set(audio, (async () => {
+      const response = await fetch(cell.audio);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const url = URL.createObjectURL(await response.blob());
+      audio.src = url;
+      try {
+        await loaded(audio);
+      } catch (error) {
+        URL.revokeObjectURL(url);
+        throw error;
+      }
+      return url;
+    })().catch(error => { localSources.delete(audio); throw error; }));
+  }
+  await localSources.get(audio);
+  audio.currentTime = Math.min(seconds, Math.max(0, audio.duration - 0.05));
+}
+
+function audioControls(cell) {
+  const wrapper = el("div");
+  const audio = el("audio");
+  audio.controls = true;
+  // preload="none" keeps the src for the native controls but defers the fetch until play,
+  // a marker click, or explicit load(): the server sends whole files, so any eager fetch is
+  // a multi-megabyte download per take.
+  audio.preload = "none";
+  audio.src = cell.audio;
+  audio.setAttribute("aria-label", "Take " + cell.letter);
+  audio.addEventListener("play", () => {
+    if (activeAudio && activeAudio !== audio) activeAudio.pause();
+    activeAudio = audio;
+  });
+  const failure = el("p", undefined, "status");
+  const fail = message => { failure.textContent = message; failure.hidden = false; };
+  failure.hidden = true;
+  audio.addEventListener("error", () => fail("This take could not be loaded. Press play to retry, or reload the page."));
+  audio.addEventListener("loadedmetadata", () => { failure.textContent = ""; failure.hidden = true; });
+  const timeline = el("div", undefined, "timeline");
+  timeline.setAttribute("aria-hidden", "true");
+  const segments = [cell.start, cell.end - cell.start, 0].map((length, index) => {
+    const segment = el("span", undefined, index === 1 ? "generated" : "");
+    segment.style.flex = String(length);
+    timeline.append(segment);
+    return segment;
+  });
+  audio.addEventListener("loadedmetadata", () => {
+    segments[2].style.flex = String(Math.max(0, audio.duration - cell.end));
+  });
+  const markers = el("div", undefined, "markers");
+  for (const [label, seconds] of [["Generated start", cell.start], ["Generated end", cell.end]]) {
+    const marker = el("button", `${label} ${seconds.toFixed(3)} s`);
+    marker.type = "button";
+    marker.addEventListener("click", () => {
+      focusTime(audio, cell, seconds).catch(() => fail("This take could not be loaded. Press play to retry, or reload the page."));
+    });
+    markers.append(marker);
+  }
+  wrapper.append(audio, timeline, markers, failure);
+  return wrapper;
+}
+
+function ratingControls(cell) {
+  const wrapper = el("div");
+  const controls = el("div", undefined, "rating");
+  for (const [field, label, choices] of [
+    ["score", "Score ", [[0, "—"], ...[1, 2, 3, 4, 5].map(v => [v, v])]],
+    ["usable", "Usable as-is ", [["", "—"], ["yes", "Yes"], ["no", "No"]]],
+  ]) {
+    const labelNode = el("label", label);
+    const select = el("select");
+    for (const [value, text] of choices) {
+      const option = el("option", text);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = ratings[cell.id]?.[field] ?? choices[0][0];
+    select.addEventListener("change", () => setRating(
+      cell, field, field === "score" ? Number(select.value) : select.value,
+    ));
+    labelNode.append(select);
+    controls.append(labelNode);
+  }
+  const notes = el("label", "Listening notes");
+  const textarea = el("textarea");
+  textarea.rows = 2;
+  textarea.value = ratings[cell.id]?.notes ?? "";
+  textarea.addEventListener("input", () => setRating(cell, "notes", textarea.value));
+  notes.append(textarea);
+  wrapper.append(controls, notes);
+  return wrapper;
+}
+
+function renderRows() {
+  for (const row of data.rows) {
+    const section = el("section");
+    section.dataset.row = row.id;
+    const heading = el("div", undefined, "row-title");
+    heading.append(el("h2", row.label), el("span",
+      `Seed ${row.seed} · ${row.duration.toFixed(3)} s generated`, "detail"));
+    const cells = el("div", undefined, "cells");
+    cells.style.setProperty("--cols", row.cells.length);
+    for (const cell of row.cells) {
+      const card = el("article", undefined, "cell");
+      card.dataset.cell = cell.id;
+      const heading = el("h3", cell.letter);
+      const name = el("span");
+      const telemetry = el("p", undefined, "timings");
+      revealedFields.push({ name, telemetry, cell });
+      heading.append(name);
+      card.append(heading);
+      if (cell.note) card.append(el("p", cell.note, "detail"));
+      if (cell.audio) {
+        card.append(audioControls(cell), ratingControls(cell));
+      } else {
+        card.append(el("p", cell.status, "status"));
+      }
+      card.append(telemetry);
+      cells.append(card);
+    }
+    section.append(heading, cells);
+    document.querySelector("#rows").append(section);
+  }
+}
+
+function table(headers, rows) {
+  const node = el("table"), head = el("thead"), body = el("tbody"), labels = el("tr");
+  for (const label of headers) {
+    const th = el("th", label);
+    th.scope = "col";
+    labels.append(th);
+  }
+  head.append(labels);
+  for (const row of rows) {
+    const tr = el("tr");
+    for (const value of row) tr.append(el("td", value));
+    body.append(tr);
+  }
+  node.append(head, body);
+  return node;
+}
+
+function renderSummary() {
+  const stats = Object.fromEntries(providerIds.map(id => [id, { wins: 0, ties: 0, yes: 0, verdicts: 0 }]));
+  let matched = 0;
+  const scores = row => Object.fromEntries(row.cells.map(cell =>
+    [cell.provider, cell.audio ? ratings[cell.id]?.score : undefined]));
+  for (const row of data.rows) {
+    const values = scores(row);
+    if (providerIds.every(id => values[id])) {
+      matched++;
+      const max = Math.max(...Object.values(values));
+      const leaders = providerIds.filter(id => values[id] === max);
+      for (const id of leaders) stats[id][leaders.length === 1 ? "wins" : "ties"]++;
+    }
+    for (const cell of row.cells) {
+      const verdict = cell.audio && ratings[cell.id]?.usable;
+      if (verdict) stats[cell.provider].verdicts++;
+      if (verdict === "yes") stats[cell.provider].yes++;
+    }
+  }
+  const costs = data.costs;
+  const counts = providerIds.map(id => {
+    const count = data.counts[id];
+    const { wins, ties, yes, verdicts } = stats[id];
+    const priced = data.estimates[id] || [];
+    const cost = costs ? (costs[id] ?? "—") :
+      id === "elevenlabs" ? "852–1,932 credits planned" :
+      priced.length ? `$${priced.reduce((a, b) => a + b, 0).toFixed(4)} / ${priced.length} priced` : "Unavailable";
+    return [data.names[id], wins, ties, `${yes} / ${verdicts}`, count.submitted || 0,
+      count.completed || 0, count.failed || 0,
+      data.rows.length - (count.completed || 0) - (count.failed || 0), cost];
+  });
+  const differences = data.rows.filter((_, i) => i % 2 === 0).map((row, index) => {
+    const first = scores(row), second = scores(data.rows[index * 2 + 1]);
+    return [row.label, ...providerIds.map(id => {
+      if (!first[id] || !second[id]) return "—";
+      const delta = second[id] - first[id];
+      return `${delta > 0 ? "+" : ""}${delta}`;
+    })];
+  });
+  const notes = data.notes || [
+    `ElevenLabs plan estimate is 852 credits with cached excerpts or 1,932 with all six uploaded once. Local uploads completed ${data.uploads.completed || 0}, failed ${data.uploads.failed || 0}, unresolved ${data.uploads.uploading || 0}.`,
+    "GPU estimates use reported L4 processing time for Modal ($0.000222/s) and execution time for the reported RunPod GPU class ($0.75/h for L4 and RTX A5000), with processing time as the RunPod fallback. RunPod’s modeled 10 s worker idle cost is shown separately per take. The Modal estimate covers handler GPU time. Startup, model loading, idle, CPU and memory billing are excluded. Missing provider timings and unknown GPU costs are marked per take.",
+    "Modal and RunPod used the same SimDPS settings and arranged recording mix at each location. The listening excerpts come from the same original samples for all three providers.",
+  ];
+  summary.replaceChildren(
+    el("h2", "Listening results"),
+    el("p", `${matched} of ${data.rows.length} rows fully scored. Wins count sole top scores, and ties count shared top scores.`),
+    table(["Provider", "Wins", "Ties", "Usable / rated", "Submitted", "Completed", "Failed",
+      "Unresolved", "Estimated cost"], counts),
+    el("h3", "Score change from seed 42001 to 42002"),
+    table(["Location", ...providerIds.map(id => data.names[id])], differences),
+    ...notes.map(text => el("p", text, "detail")),
+  );
+  const pricing = data.pricing || [["ElevenLabs", "https://elevenlabs.io/pricing"],
+    ["Modal", "https://modal.com/pricing"], ["RunPod", "https://www.runpod.io/pricing"]];
+  if (!pricing.length) return;
+  const links = el("p", undefined, "detail");
+  for (const [name, url] of pricing) {
+    if (links.childNodes.length) links.append(" · ");
+    const link = el("a", name + " pricing");
+    link.href = url;
+    links.append(link);
+  }
+  summary.append(links);
+}
+
+reveal.addEventListener("click", () => {
+  revealed = !revealed;
+  reveal.textContent = revealed ? "Hide providers" : "Reveal providers";
+  reveal.setAttribute("aria-pressed", String(revealed));
+  for (const { name, telemetry, cell } of revealedFields) {
+    name.textContent = revealed ? " · " + data.names[cell.provider] : "";
+    telemetry.textContent = revealed ? [cell.error, cell.timings].filter(Boolean).join(" · ") : "";
+  }
+  summary.hidden = !revealed;
+  if (revealed) renderSummary();
+});
+
+document.querySelector("#export").addEventListener("click", () => {
+  const rows = data.rows.map(row => ({
+    location: row.label,
+    seed: row.seed,
+    takes: row.cells.map(cell => ({
+      id: cell.id, take: cell.letter, status: cell.status,
+      ...(revealed ? { provider: data.names[cell.provider] } : {}),
+      score: ratings[cell.id]?.score || null,
+      usable_as_is: ratings[cell.id]?.usable ? ratings[cell.id].usable === "yes" : null,
+      notes: ratings[cell.id]?.notes || "",
+    })),
+  }));
+  const blob = new Blob([JSON.stringify({ songset: data.name, revealed, rows }, null, 2) + "\n"],
+    { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = el("a");
+  link.href = url;
+  link.download = "glue-provider-ratings.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+document.querySelector("#title").textContent = data.name;
+document.querySelector("#intro").textContent = data.intro ||
+  "Compare three generated transitions at each location and seed. The green segment marks the generated audio between the original recording excerpts.";
+document.title = data.name + " · Transition listening comparison";
+renderRows();
+updateProgress();
+</script>
+</html>

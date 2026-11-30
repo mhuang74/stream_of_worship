@@ -82,7 +82,10 @@ VARIANTS_META: dict[str, dict[str, str]] = {
     },
     "crossfade": {
         "label": "Splice crossfade",
-        "description": "Half-overlap equal-power crossfade at hard junctions, gated ramp where no material exists.",
+        "description": (
+            "Equal-power crossfade at adjacent hard song junctions with source material "
+            "on both sides. Other hard junctions use the gated ramp."
+        ),
     },
     "zero-snap": {
         "label": "Zero-crossing snap",
@@ -184,24 +187,6 @@ def _is_snapped(
     return bounds is not None and bounds[1] is not None
 
 
-def _declick(
-    length: float, *, fade_in: bool, fade_out: bool, curve: str, seconds: float
-) -> list[str]:
-    """Declick ramp pair for one clip/item of ``length`` seconds."""
-    if length <= 0:
-        return []
-    filters: list[str] = []
-    if fade_in:
-        emitted = _fade_in(seconds, curve, length)
-        if emitted:
-            filters.append(emitted)
-    if fade_out:
-        emitted = _fade_out(seconds, curve, length)
-        if emitted:
-            filters.append(emitted)
-    return filters
-
-
 # ---------------------------------------------------------------------------
 # Strategy pre-passes
 # ---------------------------------------------------------------------------
@@ -220,6 +205,12 @@ def _apply_splice_crossfades(
     overlaps: dict[int, float] = {}
     half = splice_crossfade_seconds / 2.0
     for i in range(len(work) - 1):
+        # Earlier overlaps can move an entry's start on the working timeline.
+        original_outgoing, original_incoming = audio_files[i], audio_files[i + 1]
+        original_end_ms = original_outgoing["start_ms"] + original_outgoing["duration_ms"]
+        gap_ms = original_incoming["start_ms"] - original_end_ms
+        if abs(gap_ms) > VALIDATION_TOLERANCE_SECONDS * 1000:
+            continue
         outgoing, incoming = work[i], work[i + 1]
         if outgoing["crossfade_ms"] > 0 or incoming["crossfade_ms"] > 0:
             continue
@@ -230,11 +221,11 @@ def _apply_splice_crossfades(
         last = outgoing["clips"][-1]
         first = incoming["clips"][0]
 
-        ext_out = half
         info = get_audio_info(last["path"])
-        if info is not None:
-            available = info["duration_seconds"] - last["source_end_seconds"]
-            ext_out = min(half, max(0.0, available))
+        if info is None:
+            continue
+        available = info["duration_seconds"] - last["source_end_seconds"]
+        ext_out = min(half, max(0.0, available))
         ext_in = min(half, max(0.0, first["source_start_seconds"]))
         if ext_out <= 0 or ext_in <= 0:
             continue
@@ -402,73 +393,40 @@ def build_depop_filter_complex(
             nominal_start = clip["source_start_seconds"]
             nominal_end = clip["source_end_seconds"]
 
-            snapped_start = snap_bounds.get((i, k, "start"))
-            snapped_end = snap_bounds.get((i, k, "end"))
-            start_value = (
-                snapped_start[1]
-                if snapped_start is not None and snapped_start[1] is not None
-                else None
-            )
-            end_value = (
-                snapped_end[1] if snapped_end is not None and snapped_end[1] is not None else None
-            )
-            snapped = start_value is not None or end_value is not None
-
-            if snapped:
-                source_start = start_value if start_value is not None else nominal_start
-                source_end = end_value if end_value is not None else nominal_end
-                head_pad = source_start - nominal_start
-                filters = [
-                    f"atrim=start={source_start:.6f}:end={source_end:.6f}",
-                    "asetpts=PTS-STARTPTS",
-                ]
-                if head_pad > 0:
-                    filters.append(f"adelay={head_pad * 1000.0:.3f}|{head_pad * 1000.0:.3f}")
-                if length > 0:
-                    filters.append(f"apad=whole_dur={length:.6f}")
+            start_key = (i, k, "start")
+            end_key = (i, k, "end")
+            _, start_value = snap_bounds.get(start_key, (nominal_start, None))
+            _, end_value = snap_bounds.get(end_key, (nominal_end, None))
+            source_start = nominal_start if start_value is None else start_value
+            source_end = nominal_end if end_value is None else end_value
+            filters = [
+                f"atrim=start={source_start:.6f}:end={source_end:.6f}",
+                "asetpts=PTS-STARTPTS",
+            ]
+            head_pad = source_start - nominal_start
+            if head_pad > 0:
+                filters.append(f"adelay={head_pad * 1000.0:.3f}|{head_pad * 1000.0:.3f}")
+            if decorated and length > 0:
+                filters.append(f"apad=whole_dur={length:.6f}")
+                if start_value is not None or end_value is not None:
                     filters.append(f"atrim=end={length:.6f}")
-                disp[(i, k, "start")] = "zero-snap"
+
+            if decorated:
+                ramp_label = f"ramp {depop_seconds * 1000:.0f}ms"
+                if start_value is not None:
+                    disp[start_key] = "zero-snap"
+                elif k > 0 and (ramp_contiguous or not _contiguous(clips[k - 1], clip)):
+                    fade_in = _fade_in(depop_seconds, curve, length)
+                    if fade_in:
+                        filters.append(fade_in)
+                        disp[start_key] = ramp_label
                 if end_value is not None:
-                    disp[(i, k, "end")] = "zero-snap"
-                    if k + 1 < len(clips):
-                        disp[(i, k + 1, "start")] = "zero-snap"
-                if start_value is not None and k > 0:
-                    disp[(i, k - 1, "end")] = "zero-snap"
-            else:
-                filters = [
-                    f"atrim=start={nominal_start:.6f}:end={nominal_end:.6f}",
-                    "asetpts=PTS-STARTPTS",
-                ]
-                if decorated and length > 0:
-                    filters.append(f"apad=whole_dur={length:.6f}")
-                if decorated:
-                    # Each side is gated on its own edge: a snapped edge already
-                    # lands on a zero crossing, an unsnapped one still steps and
-                    # needs the ramp. Keying on the partner edge would leave a
-                    # one-sided snap as a full-amplitude cut.
-                    fade_in_clip = (
-                        k > 0
-                        and (ramp_contiguous or not _contiguous(clips[k - 1], clip))
-                        and not _is_snapped(snap_bounds, (i, k, "start"))
-                    )
-                    fade_out_clip = (
-                        k < len(clips) - 1
-                        and (ramp_contiguous or not _contiguous(clip, clips[k + 1]))
-                        and not _is_snapped(snap_bounds, (i, k, "end"))
-                    )
-                    filters.extend(
-                        _declick(
-                            length,
-                            fade_in=fade_in_clip,
-                            fade_out=fade_out_clip,
-                            curve=curve,
-                            seconds=depop_seconds,
-                        )
-                    )
-                    if fade_in_clip:
-                        disp[(i, k, "start")] = f"ramp {depop_seconds * 1000:.0f}ms"
-                    if fade_out_clip:
-                        disp[(i, k, "end")] = f"ramp {depop_seconds * 1000:.0f}ms"
+                    disp[end_key] = "zero-snap"
+                elif k < len(clips) - 1 and (ramp_contiguous or not _contiguous(clip, clips[k + 1])):
+                    fade_out = _fade_out(depop_seconds, curve, length)
+                    if fade_out:
+                        filters.append(fade_out)
+                        disp[end_key] = ramp_label
 
             filter_parts.append(f"{branch}{','.join(filters)}{label}")
             item_labels.append(label)
@@ -837,6 +795,18 @@ def describe_seams(audio_files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return seams
 
 
+def describe_seam_treatment(
+    seam: dict[str, Any], dispositions: dict[tuple[int, int, str], str]
+) -> str:
+    i, k, side = seam["key"]
+    outgoing = dispositions.get((i, k, side), "hard-cut")
+    if seam["kind"] == "arrangement-join":
+        incoming = dispositions.get((i, k + 1, "start"), "hard-cut")
+        if outgoing != incoming:
+            return f"{outgoing} → {incoming}"
+    return outgoing
+
+
 def measure_seams(path: Path, seams: list[dict[str, Any]]) -> list[dict[str, Any]]:
     proc = subprocess.run(
         [
@@ -976,23 +946,15 @@ def render_variant(
 
     payload = captured["audio_files"]
     seams = describe_seams(payload)
-    dispositions_by_seam = []
-    for seam in seams:
-        key = tuple(seam["key"])
-        dispositions_by_seam.append(dispositions.get(key, "hard-cut"))
+    dispositions_by_seam = [describe_seam_treatment(seam, dispositions) for seam in seams]
 
+    record_note = ""
     if options["strategy"] == "crossfade" and not report.get("spliceCrossfadableJunctions"):
-        print(
-            "  note: crossfade — no junction has material to extend (every junction here "
-            "is Glue-backed), so this variant is the gated ramp",
-            file=sys.stderr,
-        )
         record_note = (
-            " No junction in this songset has material to extend (every junction is "
-            "Glue-backed), so this variant equals the gated ramp."
+            " This songset has no adjacent hard song junction with source material "
+            "on both sides. This variant uses the gated ramp at hard junctions."
         )
-    else:
-        record_note = ""
+        print(f"  crossfade note: {record_note.strip()}", file=sys.stderr)
 
     record: dict[str, Any] = {
         "id": variant,
