@@ -192,7 +192,12 @@ export function SongsetsClient({
   );
 
   useEffect(() => {
-    router.replace(buildSongsetsUrl(page, committedSearch));
+    const { pathname, search } = window.location;
+    const listUrl = buildSongsetsUrl(page, committedSearch);
+    // A redundant replace can interrupt an editor navigation from the Inbox.
+    if (pathname === "/songsets" && pathname + search !== listUrl) {
+      router.replace(listUrl);
+    }
   }, [page, committedSearch, router]);
 
   // Persist the list's current page + committed search so back-to-list
