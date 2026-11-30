@@ -44,9 +44,9 @@ import {
   type GlueResolverItem,
 } from "@/lib/glue/quote";
 import type { GlueBeats } from "@/lib/glue/descriptor";
-import type { GlueTarget } from "./boundary-types";
+import { songsetBoundaries, type GlueTarget } from "./boundary-types";
 import { updateSongsetBoundary } from "./boundaries";
-import { loadResolvedGlueJunctions } from "@/lib/glue/resolve";
+import { currentBoundaryTakeId, loadResolvedGlueJunctions } from "@/lib/glue/resolve";
 import { selectGlueTake } from "@/lib/db/songsets";
 
 // Durable Glue job spine (spec: specs/async_ai_transition_with_slots_v2.md §3,
@@ -1210,32 +1210,50 @@ export const glueJobRepository: GlueJobRepository = {
         .from(songsetItems)
         .where(eq(songsetItems.glueActiveTakeId, take.id))
         .limit(1);
-      const [legacyRef] = await tx
-        .select({ id: glueJobs.id })
-        .from(glueJobs)
-        .where(eq(glueJobs.activeTakeId, take.id))
-        .limit(1);
-      const songsetRows = await tx
-        .select({ settings: songsets.boundarySettings })
+      if (itemRef) return { kind: "in-use", reason: "selection" };
+
+      const boundaryRows = await tx
+        .select({ id: songsets.id, settings: songsets.boundarySettings })
         .from(songsets)
-        .where(eq(songsets.userId, userId));
-      const boundaryRef = songsetRows.some((row) => {
-        const settings = row.settings as Record<
-          string,
-          { takeId?: string | null; selections?: Record<string, string> } | undefined
-        >;
-        return Object.values(settings).some(
-          (config) =>
-            config?.takeId === take.id ||
-            Object.values(config?.selections ?? {}).includes(take.id)
-        );
-      });
-      if (itemRef || legacyRef || boundaryRef) {
-        return { kind: "in-use", reason: "selection" };
+        .where(and(eq(songsets.userId, userId), sql`
+          exists (
+            select 1 from jsonb_each(${songsets.boundarySettings}) as boundary(target, config)
+            where config ->> 'takeId' = ${take.id}
+               or exists (
+                 select 1 from jsonb_each_text(config -> 'selections') as selection(descriptor, take_id)
+                 where take_id = ${take.id}
+               )
+          )
+        `))
+        .orderBy(asc(songsets.id))
+        .for("update");
+
+      for (const { id, settings } of boundaryRows) {
+        const items = (await loadGlueItemRows([id], userId, tx)).get(id) ?? [];
+        if (songsetBoundaries.some((target) => {
+          const config = settings[target];
+          return config && currentBoundaryTakeId(target, items, config) === take.id;
+        })) return { kind: "in-use", reason: "selection" };
       }
 
       const keys = glueJobObjectKeys(job, take);
       await deleteObjects(keys);
+      for (const { id, settings } of boundaryRows) {
+        for (const target of songsetBoundaries) {
+          const config = settings[target];
+          if (!config) continue;
+          settings[target] = {
+            ...config,
+            takeId: config.takeId === take.id ? null : config.takeId,
+            selections: config.selections && Object.fromEntries(
+              Object.entries(config.selections).filter(([, value]) => value !== take.id)
+            ),
+          };
+        }
+        await tx.update(songsets).set({ boundarySettings: settings }).where(eq(songsets.id, id));
+      }
+      await tx.update(glueJobs).set({ activeTakeId: null })
+        .where(and(eq(glueJobs.userId, userId), eq(glueJobs.activeTakeId, take.id)));
       await tx
         .update(glueTakes)
         .set({ purgedAt: now, r2Key: null, rawResponseR2Key: null, updatedAt: now })

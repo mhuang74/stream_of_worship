@@ -30,6 +30,7 @@ export const arrangementBundle = bundle({
     "arrangement.draft.empty":
       "No components left. Undo the last change, reset to the original song, or add a section to start again.",
     "arrangement.status.saved": "Saved",
+    "arrangement.status.suggested": "Suggested arrangement",
     "arrangement.status.unsaved": "Unsaved changes",
     "arrangement.meta.key": "Key {key}",
     "arrangement.meta.tempo": "{bpm} BPM",
@@ -39,6 +40,7 @@ export const arrangementBundle = bundle({
     "arrangement.action.save": "Save",
     "arrangement.action.saving": "Saving...",
     "arrangement.action.cancel": "Cancel",
+    "arrangement.action.close": "Close",
     "arrangement.action.addSection": "Add section",
     "arrangement.action.duplicateAria": "Duplicate step",
     "arrangement.action.removeAria": "Remove step",
@@ -176,6 +178,7 @@ export const arrangementBundle = bundle({
     "arrangement.draft.empty":
       "已沒有段落。可以復原上一個變更、重設為原始歌曲，或加入段落重新開始。",
     "arrangement.status.saved": "已儲存",
+    "arrangement.status.suggested": "建議編排",
     "arrangement.status.unsaved": "有未儲存的變更",
     "arrangement.meta.key": "調性 {key}",
     "arrangement.meta.tempo": "{bpm} BPM",
@@ -185,6 +188,7 @@ export const arrangementBundle = bundle({
     "arrangement.action.save": "儲存",
     "arrangement.action.saving": "儲存中...",
     "arrangement.action.cancel": "取消",
+    "arrangement.action.close": "關閉",
     "arrangement.action.addSection": "加入段落",
     "arrangement.action.duplicateAria": "複製步驟",
     "arrangement.action.removeAria": "移除步驟",

@@ -69,7 +69,7 @@ A worker-built canonical 12 s (or shorter when the side is shorter) arranged aud
 _Avoid_: clip, sample, snippet
 
 **Glue Take**:
-The immutable audio result of a Glue Job. The user can listen to a stale take or delete its saved audio.
+The immutable audio result of a Glue Job. A take belongs to the Junction, Songset Intro, or Songset Outro that generated it. The user can listen to a stale take or delete its saved audio once it is no longer selected.
 _Avoid_: generation, attempt
 
 **Glue Job**:
