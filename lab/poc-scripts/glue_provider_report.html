@@ -21,7 +21,7 @@
   section { margin-top: 25px; }
   .row-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
   .detail, .timings, .status { color: #486258; font-size: .87rem; }
-  .cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .cells { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: 10px; }
   .cell { border: 1px solid #cadbd2; border-radius: 12px; padding: 13px; background: #fff; overflow-wrap: anywhere; min-width: 0; }
   audio { width: 100%; display: block; height: 42px; }
   .timeline { display: flex; height: 9px; gap: 2px; margin: 10px 0 5px; overflow: hidden; border-radius: 4px; }
@@ -41,7 +41,7 @@
 </style>
 <header>
   <h1 id="title"></h1>
-  <p>Compare three generated transitions at each location and seed. The green segment marks the generated audio between the original recording excerpts.</p>
+  <p id="intro">Compare three generated transitions at each location and seed. The green segment marks the generated audio between the original recording excerpts.</p>
   <p class="detail">Score overall quality from 1 to 5, mark takes you could use as-is, and note audible seams or unintended vocals. The results describe this songset.</p>
   <div class="toolbar">
     <button id="reveal" type="button" aria-pressed="false">Reveal providers</button>
@@ -210,6 +210,7 @@ function renderRows() {
     heading.append(el("h2", row.label), el("span",
       `Seed ${row.seed} · ${row.duration.toFixed(3)} s generated`, "detail"));
     const cells = el("div", undefined, "cells");
+    cells.style.setProperty("--cols", row.cells.length);
     for (const cell of row.cells) {
       const card = el("article", undefined, "cell");
       card.dataset.cell = cell.id;
@@ -219,6 +220,7 @@ function renderRows() {
       revealedFields.push({ name, telemetry, cell });
       heading.append(name);
       card.append(heading);
+      if (cell.note) card.append(el("p", cell.note, "detail"));
       if (cell.audio) {
         card.append(audioControls(cell), ratingControls(cell));
       } else {
@@ -268,15 +270,17 @@ function renderSummary() {
       if (verdict === "yes") stats[cell.provider].yes++;
     }
   }
+  const costs = data.costs;
   const counts = providerIds.map(id => {
     const count = data.counts[id];
     const { wins, ties, yes, verdicts } = stats[id];
-    const priced = data.estimates[id];
+    const priced = data.estimates[id] || [];
+    const cost = costs ? (costs[id] ?? "—") :
+      id === "elevenlabs" ? "852–1,932 credits planned" :
+      priced.length ? `$${priced.reduce((a, b) => a + b, 0).toFixed(4)} / ${priced.length} priced` : "Unavailable";
     return [data.names[id], wins, ties, `${yes} / ${verdicts}`, count.submitted || 0,
       count.completed || 0, count.failed || 0,
-      8 - (count.completed || 0) - (count.failed || 0),
-      id === "elevenlabs" ? "852–1,932 credits planned" :
-        priced.length ? `$${priced.reduce((a, b) => a + b, 0).toFixed(4)} / ${priced.length} priced` : "Unavailable"];
+      data.rows.length - (count.completed || 0) - (count.failed || 0), cost];
   });
   const differences = data.rows.filter((_, i) => i % 2 === 0).map((row, index) => {
     const first = scores(row), second = scores(data.rows[index * 2 + 1]);
@@ -286,20 +290,25 @@ function renderSummary() {
       return `${delta > 0 ? "+" : ""}${delta}`;
     })];
   });
+  const notes = data.notes || [
+    `ElevenLabs plan estimate is 852 credits with cached excerpts or 1,932 with all six uploaded once. Local uploads completed ${data.uploads.completed || 0}, failed ${data.uploads.failed || 0}, unresolved ${data.uploads.uploading || 0}.`,
+    "GPU estimates use reported L4 processing time for Modal ($0.000222/s) and execution time for the reported RunPod GPU class ($0.75/h for L4 and RTX A5000), with processing time as the RunPod fallback. RunPod’s modeled 10 s worker idle cost is shown separately per take. The Modal estimate covers handler GPU time. Startup, model loading, idle, CPU and memory billing are excluded. Missing provider timings and unknown GPU costs are marked per take.",
+    "Modal and RunPod used the same SimDPS settings and arranged recording mix at each location. The listening excerpts come from the same original samples for all three providers.",
+  ];
   summary.replaceChildren(
     el("h2", "Listening results"),
-    el("p", `${matched} of 8 rows fully scored. Wins count sole top scores, and ties count shared top scores.`),
+    el("p", `${matched} of ${data.rows.length} rows fully scored. Wins count sole top scores, and ties count shared top scores.`),
     table(["Provider", "Wins", "Ties", "Usable / rated", "Submitted", "Completed", "Failed",
       "Unresolved", "Estimated cost"], counts),
     el("h3", "Score change from seed 42001 to 42002"),
     table(["Location", ...providerIds.map(id => data.names[id])], differences),
-    el("p", `ElevenLabs plan estimate is 852 credits with cached excerpts or 1,932 with all six uploaded once. Local uploads completed ${data.uploads.completed || 0}, failed ${data.uploads.failed || 0}, unresolved ${data.uploads.uploading || 0}.`, "detail"),
-    el("p", "GPU estimates use reported L4 processing time for Modal ($0.000222/s) and execution time for the reported RunPod GPU class ($0.75/h for L4 and RTX A5000), with processing time as the RunPod fallback. RunPod’s modeled 10 s worker idle cost is shown separately per take. The Modal estimate covers handler GPU time. Startup, model loading, idle, CPU and memory billing are excluded. Missing provider timings and unknown GPU costs are marked per take.", "detail"),
-    el("p", "Modal and RunPod used the same SimDPS settings and arranged recording mix at each location. The listening excerpts come from the same original samples for all three providers.", "detail"),
+    ...notes.map(text => el("p", text, "detail")),
   );
+  const pricing = data.pricing || [["ElevenLabs", "https://elevenlabs.io/pricing"],
+    ["Modal", "https://modal.com/pricing"], ["RunPod", "https://www.runpod.io/pricing"]];
+  if (!pricing.length) return;
   const links = el("p", undefined, "detail");
-  for (const [name, url] of [["ElevenLabs", "https://elevenlabs.io/pricing"],
-    ["Modal", "https://modal.com/pricing"], ["RunPod", "https://www.runpod.io/pricing"]]) {
+  for (const [name, url] of pricing) {
     if (links.childNodes.length) links.append(" · ");
     const link = el("a", name + " pricing");
     link.href = url;
@@ -343,6 +352,8 @@ document.querySelector("#export").addEventListener("click", () => {
 });
 
 document.querySelector("#title").textContent = data.name;
+document.querySelector("#intro").textContent = data.intro ||
+  "Compare three generated transitions at each location and seed. The green segment marks the generated audio between the original recording excerpts.";
 document.title = data.name + " · Transition listening comparison";
 renderRows();
 updateProgress();

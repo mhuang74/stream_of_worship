@@ -53,6 +53,22 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--provider", choices=("modal", "runpod"), default="modal")
     parser.add_argument(
+        "--arm", choices=("multi", "solo", "search"), default="multi",
+        help="SimDPS method arm: multi, solo (solo_lowpass) or search (no diffusion)",
+    )
+    parser.add_argument(
+        "--guide-source", choices=("stem", "mix"), default="stem",
+        help="latent search source: the catalog instrumental stem or the incoming mix",
+    )
+    parser.add_argument(
+        "--allow-mix-fallback", action="store_true",
+        help="guide from the incoming mix when the instrumental stem is missing",
+    )
+    parser.add_argument(
+        "--candidate-weight", type=float, default=None,
+        help="guidance share of the searched candidates (upstream candidates.weight)",
+    )
+    parser.add_argument(
         "--allow-production-bucket", action="store_true",
         help="stage RunPod inputs under the catalog bucket's glue-simdps-tmp/poc/ prefix",
     )
@@ -69,6 +85,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     args.beats = list(dict.fromkeys(args.beats))
     if args.allow_production_bucket and args.provider != "runpod":
         parser.error("--allow-production-bucket requires --provider runpod")
+    if args.candidate_weight is not None:
+        if args.arm == "search":
+            parser.error("--candidate-weight does not apply to --arm search")
+        if args.provider == "runpod":
+            parser.error("--candidate-weight is a Modal-only arm setting")
+    if args.provider == "runpod" and args.arm != "multi":
+        parser.error("--arm other than multi requires --provider modal")
     if min(args.beats) < 1 or min(args.steps, args.takes) < 1:
         parser.error("--beats, --steps and --takes must be positive")
     if not math.isfinite(args.context_seconds) or args.context_seconds * glue.SR < 1:
@@ -387,34 +410,54 @@ def process_junction(
     guide = None
     guide_error = None
     guide_data = b""
-    try:
-        guide = arrange_guide(
-            item, args.out_root, r2, cap_frames=RUNPOD_GUIDE_FRAMES if runpod else None
-        )
-        if runpod:
-            entry["input_summary"] = "RunPod searches up to 18 arranged seconds per take"
-        elif guide is None:
-            guide_data = (run_dir / entry["to"]["file"]).read_bytes()
-            entry["search_source"] = "incoming_mix"
-            entry["input_summary"] = (
-                f"incoming mix search source {len(b) / glue.SR:.2f} s · instrumental stem missing"
+
+    def fill_source() -> bytes:
+        return (run_dir / entry["to"]["file"]).read_bytes()
+
+    if args.guide_source == "mix":
+        guide_data = fill_source()
+        entry["search_source"] = "incoming_mix"
+        entry["input_summary"] = f"incoming mix search source {len(b) / glue.SR:.2f} s"
+    else:
+        try:
+            guide = arrange_guide(
+                item, args.out_root, r2, cap_frames=RUNPOD_GUIDE_FRAMES if runpod else None
             )
+        except (BotoCoreError, ClientError, OSError, RuntimeError, ValueError) as exc:
+            denied = (
+                isinstance(exc, ClientError)
+                and exc.response.get("Error", {}).get("Code") == "AccessDenied"
+            )
+            guide_error = (
+                "Instrumental stem access denied (AccessDenied). Check catalog R2 permissions."
+                if denied
+                else "Could not read the instrumental stem. Check catalog R2 and audio decoding."
+            )
+            entry["error"] = guide_error
+            entry["input_summary"] = "instrumental guide unavailable"
         else:
-            path = base / "guide.flac"
-            glue.write_flac(run_dir / path, guide, subtype="PCM_24")
-            guide_data = (run_dir / path).read_bytes()
-            entry["search_source"] = "instrumental_stem"
-            entry["guide"] = path.as_posix()
-            entry["guide_frames"] = len(guide)
-            entry["input_summary"] = f"instrumental search source {len(guide) / glue.SR:.2f} s"
-    except (BotoCoreError, ClientError, OSError, RuntimeError, ValueError) as exc:
-        denied = isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") == "AccessDenied"
-        guide_error = (
-            "Instrumental stem access denied (AccessDenied). Check catalog R2 permissions."
-            if denied else "Could not read the instrumental stem. Check catalog R2 and audio decoding."
-        )
-        entry["error"] = guide_error
-        entry["input_summary"] = "instrumental guide unavailable"
+            if guide is None and not args.allow_mix_fallback:
+                guide_error = (
+                    f"instrumental stem missing for {item.hash_prefix}; run stems_for_songset.py"
+                )
+                entry["input_summary"] = "instrumental guide unavailable"
+            elif guide is None:
+                guide_data = fill_source()
+                entry["search_source"] = "incoming_mix"
+                entry["input_summary"] = (
+                    f"incoming mix search source {len(b) / glue.SR:.2f} s · "
+                    "instrumental stem missing"
+                )
+            elif runpod:
+                entry["input_summary"] = "RunPod searches up to 18 arranged seconds per take"
+            else:
+                path = base / "guide.flac"
+                glue.write_flac(run_dir / path, guide, subtype="PCM_24")
+                guide_data = (run_dir / path).read_bytes()
+                entry["search_source"] = "instrumental_stem"
+                entry["guide"] = path.as_posix()
+                entry["guide_frames"] = len(guide)
+                entry["input_summary"] = f"instrumental search source {len(guide) / glue.SR:.2f} s"
 
     context = glue.seconds_to_samples(args.context_seconds)
     glues = {}
@@ -430,6 +473,8 @@ def process_junction(
             "take": number,
             "seed": args.seed_base + number - 1,
             "steps": args.steps,
+            "arm": args.arm,
+            "candidate_weight": args.candidate_weight,
             "target_frames": end - start,
             "target_seconds": (end - start) / glue.SR,
             "gap_frames": [start, end],
@@ -466,12 +511,17 @@ def process_junction(
                 try:
                     data, meta = modal_inpainter().inpaint.remote(
                         montage, guide_data, (start, end), take["seed"], args.steps,
+                        args.arm, args.candidate_weight,
                     )
                 except Exception as exc:
                     raise RuntimeError(
                         f"Modal inpaint failed ({type(exc).__name__}). "
                         "Check the Modal profile, deployed app, and app logs."
                     ) from None
+                if (meta.get("arm"), meta.get("candidate_weight")) != (
+                    args.arm, args.candidate_weight,
+                ):
+                    raise RuntimeError("SimDPS returned different settings")
             take["model"] = meta
             take["wall_seconds"] = round(perf_counter() - started, 3)
             take["summary"] = model_summary(take, meta)
@@ -629,14 +679,23 @@ def execute_run(args: argparse.Namespace) -> int:
         "songset_id": args.songset,
         "review": "simdps-glue",
         "provider": args.provider,
+        "arm": args.arm,
+        "candidate_weight": args.candidate_weight,
+        "guide_source": args.guide_source,
         "duration_mode": duration_mode,
         "report_title": "SimDPS Glue POC",
-        "report_heading": "SimDPS Glue",
+        "report_heading": f"SimDPS Glue · {args.arm} arm",
         "report_summary": (
-            f"SimDPS-Multi · {'RunPod' if args.provider == 'runpod' else 'Modal'} · "
+            f"SimDPS {args.arm} · {'RunPod' if args.provider == 'runpod' else 'Modal'} · "
             f"{duration_mode} duration · {args.context_seconds:g} s context per side · "
             f"{args.steps} steps · "
-            "Listen to the raw fill and mark vocals heard if you hear singing."
+            f"{args.guide_source} guide"
+            + (
+                f" · candidate weight {args.candidate_weight:g}"
+                if args.candidate_weight is not None
+                else ""
+            )
+            + " · Listen to the raw fill and mark vocals heard if you hear singing."
         ),
         "model_id": MODEL_ID,
         "upstream_revision": UPSTREAM_REVISION,

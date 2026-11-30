@@ -145,3 +145,101 @@ def test_gpu_receipt_rejects_mismatched_seed_and_model():
         compare.verify_gpu_response(route, {**response, "seed": 42002})
     with pytest.raises(ValueError, match="does not match"):
         compare.verify_gpu_response(route, {**response, "model_id": "different"})
+
+
+def fixture_variant_inputs(tmp_path):
+    """A 3-song snapshot, its rated ElevenLabs clips and one synthetic arm run."""
+    rate = compare.SAMPLE_RATE
+    control = tmp_path / "control"
+    control.mkdir()
+    locations = [
+        {"id": 0, "label": "Intro", "duration_ms": 7430, "descriptor": {"target": "intro"}},
+        {"id": 1, "label": "A → B", "duration_ms": 7240, "descriptor": {"beats": 8}},
+        {"id": 2, "label": "B → C", "duration_ms": 6877, "descriptor": {"beats": 8}},
+        {"id": 3, "label": "Outro", "duration_ms": 6877, "descriptor": {"target": "outro"}},
+    ]
+    snapshot = {"prefix": "glue-variants/test", "name": "Fixture songset", "locations": locations}
+    for location in locations:
+        for seed in compare.SEEDS:
+            key = compare.cell_key(location, seed, "elevenlabs")
+            clip = control / f"{key}.wav"
+            sf.write(clip, np.zeros((rate, 2), dtype=np.int16), rate, subtype="PCM_16")
+            compare.save(control / f"{key}.json", {
+                "status": "completed", "clip": clip.name, "fill_start": 0,
+                "fill_end": rate, "sample_rate": rate, "wall_seconds": 1.5,
+            })
+    compare.save(control / "vocal-threshold.json", {"threshold_db": -12.0})
+    (control / "vocals").mkdir()
+    (control / "vocals" / "0-42001-elevenlabs.json").write_text(
+        '{"vocal_energy_share_db": -30.0}'
+    )
+
+    runs = {}
+    for column, name in report.VARIANT_RUNS.items():
+        run_dir = tmp_path / name
+        index = {"items": [{"file": f"context/song-0{n}.flac"} for n in (1, 2, 3)],
+                 "junctions": []}
+        (run_dir / "context").mkdir(parents=True)
+        for junction, duration in ((1, 7240), (2, 6877)):
+            (run_dir / f"junctions/j{junction}/full").mkdir(parents=True)
+            to_frames = 2 * rate
+            sf.write(run_dir / f"context/song-0{junction + 1}.flac",
+                     np.zeros((to_frames, 2), dtype="float32"), rate, subtype="PCM_24")
+            fill = compare.milliseconds_to_frames(duration)
+            a_frames = 3 * rate
+            full = np.zeros((a_frames + fill + to_frames, 2), dtype="float32")
+            full[a_frames : a_frames + fill] = 0.25
+            sf.write(run_dir / f"junctions/j{junction}/full/beats-8-t1.flac", full, rate,
+                     subtype="PCM_24")
+            take = {
+                "id": f"j{junction}-beats-8-t1", "label": "beats-8-t1", "seed": 42001,
+                "status": "check", "target_frames": fill, "wall_seconds": 30.0,
+                "files": {"full": f"junctions/j{junction}/full/beats-8-t1.flac"},
+                "model": {"sampling_seconds": 22.0},
+            }
+            index["junctions"].append({"id": f"j{junction}", "takes": [take]})
+            (run_dir / "vocals").mkdir(exist_ok=True)
+            (run_dir / "vocals" / f"j{junction}-beats-8-t1-raw.json").write_text(
+                '{"vocal_energy_share_db": %s}' % (-40.0 if junction == 1 else -5.0)
+            )
+        compare.save(run_dir / "index.json", index)
+        runs[column] = run_dir
+    return control, snapshot, runs
+
+
+def test_variant_report_has_five_columns_and_keeps_the_rated_reference(tmp_path):
+    control, snapshot, runs = fixture_variant_inputs(tmp_path)
+    root = tmp_path / "variants"
+
+    report.write_variant_report(root, snapshot, runs, control_dir=control)
+
+    data = report.variant_data(root, snapshot, runs, control)
+    assert data["id"] == "variants"
+    assert len(data["rows"]) == 8
+    assert {cell["provider"] for row in data["rows"] for cell in row["cells"]} == set(
+        report.VARIANT_COLUMNS
+    )
+    assert all(len(row["cells"]) == 5 for row in data["rows"])
+    assert all([cell["letter"] for cell in row["cells"]] == list("ABCDE") for row in data["rows"])
+    # Blind: the letters follow the alias hash, so the reference is not always slot A.
+    assert any(row["cells"][0]["provider"] != "elevenlabs" for row in data["rows"])
+    assert len({row["cells"][0]["provider"] for row in data["rows"]}) > 1
+    first = {cell["provider"]: cell for cell in data["rows"][0]["cells"]}
+    assert first["elevenlabs"]["audio"] and first["elevenlabs"]["note"] == "vocal share -30.00 dB · pass"
+    assert first["stem-solo"]["audio"] is None
+    assert first["stem-solo"]["status"].startswith("not generated")
+    junction = {cell["provider"]: cell for cell in data["rows"][2]["cells"]}
+    assert junction["elevenlabs"]["note"] == "vocal share not measured"
+    assert junction["stem-multi"]["note"] == "vocal share -40.00 dB · pass"
+    assert junction["stem-solo"]["note"] == "vocal share -40.00 dB · pass"
+    second = {cell["provider"]: cell for cell in data["rows"][4]["cells"]}
+    assert second["stem-search"]["note"] == "vocal share -5.00 dB · FAIL"
+    assert junction["stem-multi"]["start"] == 3.0  # the fixture leaves 3 s of outgoing context
+    assert junction["stem-multi"]["end"] == 3.0 + 7240 / 1000
+    clip = root / junction["stem-multi"]["audio"]
+    assert sf.info(clip).frames == 3 * compare.SAMPLE_RATE + compare.milliseconds_to_frames(7240) \
+        + 2 * compare.SAMPLE_RATE
+    assert data["counts"]["stem-multi"]["check"] == 2
+    html = (root / "report.html").read_text()
+    assert "Fixture songset" in html and '"threshold_db": -12.0' in html
+    assert "repeat(var(--cols, 3)" in html

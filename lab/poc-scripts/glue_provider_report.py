@@ -1,10 +1,24 @@
 """Build the self-contained listening interface from local comparison state."""
 
+import argparse
 import json
 from collections import Counter
 from pathlib import Path
+from string import ascii_uppercase
 
-from compare_glue_providers import PROVIDERS, atomic_write, cell_key, digest, matrix, read
+import numpy as np
+import soundfile as sf
+
+from compare_glue_providers import (
+    PROVIDERS,
+    SAMPLE_RATE,
+    SONGSET_ID,
+    atomic_write,
+    cell_key,
+    digest,
+    matrix,
+    read,
+)
 
 NAMES = {"elevenlabs": "ElevenLabs", "modal": "Modal", "runpod": "RunPod"}
 MODAL_L4_RATE = 0.000222
@@ -61,6 +75,16 @@ def timing_and_cost(provider, attempt, duration_ms):
     return ", ".join(parts), amount
 
 
+def blind(cells):
+    """Sort by local identity and label the takes A, B, C … so providers stay hidden."""
+    if len(cells) > len(ascii_uppercase):
+        raise ValueError(f"{len(cells)} takes exceed the {len(ascii_uppercase)} blind letters")
+    cells.sort(key=lambda cell: cell.get("alias", cell["id"]))
+    for letter, cell in zip(ascii_uppercase[: len(cells)], cells, strict=True):
+        cell["letter"] = letter
+    return cells
+
+
 def report_data(root, snapshot):
     rows = []
     counts = {provider: Counter() for provider in PROVIDERS}
@@ -110,9 +134,7 @@ def report_data(root, snapshot):
                     "end": attempt["fill_end"] / attempt["sample_rate"] if audio else None,
                 }
             )
-        cells.sort(key=lambda cell: cell["id"])
-        for letter, cell in zip("ABC", cells, strict=True):
-            cell["letter"] = letter
+        blind(cells)
         rows.append(
             {
                 "id": row_id,
@@ -145,3 +167,277 @@ def write_report(root, snapshot):
     atomic_write(root / "report.html", template.replace("__REPORT_DATA__", payload).encode())
     completed = sum(values["completed"] for values in data["counts"].values())
     print(f"{completed}/24 clips ready at {root / 'report.html'}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# SimDPS arm variants next to the rated ElevenLabs reference
+# ---------------------------------------------------------------------------
+
+VARIANT_CONTEXT_FRAMES = 6 * SAMPLE_RATE
+VARIANT_COLUMNS = {
+    "elevenlabs": "ElevenLabs (rated reference)",
+    "stem-multi": "SimDPS stem · multi",
+    "stem-solo": "SimDPS stem · solo",
+    "stem-search": "SimDPS stem · search",
+    "mix-multi": "SimDPS mix · multi",
+}
+VARIANT_RUNS = {
+    "stem-multi": "arm-multi",
+    "stem-solo": "arm-solo",
+    "stem-search": "arm-search",
+    "mix-multi": "arm-mix-multi",
+}
+VARIANT_INTRO = (
+    "Five takes at each inter-song junction: the previously rated ElevenLabs reference plus "
+    "four SimDPS arms generated at the same seeds, 8-beat fill and 100 steps. The objective "
+    "line under each take is the separated vocal stem's share of the take's energy. Intro and "
+    "outro rows carry their ElevenLabs reference only — this POC generator produces "
+    "inter-song junctions."
+)
+VARIANT_NOTES = (
+    "The vocal share is 20·log10(rms(vocals) / (rms(vocals) + rms(instrumental))) over the "
+    "generated window, measured by `score_glue_vocals.py` with the catalog stem separator. "
+    "Lower is better, and the pass threshold was calibrated on the rated reference clips, "
+    "scored over their generated window rather than their recorded context.",
+    "Every arm used the same arranged stems, 8-beat fill, 100 steps and seeds 42001/42002, and "
+    "the same montage per row. Only the SimDPS method and the latent search source differ: "
+    "`stem` searches the incoming instrumental, `mix` the incoming mix, `solo` runs the "
+    "`solo_lowpass` config, and `search` returns the best latent match without diffusion.",
+)
+
+
+def junction_locations(snapshot):
+    """Locations this POC generator can produce, in junction order (1-based)."""
+    return [
+        location
+        for location in snapshot["locations"]
+        if location["descriptor"].get("target") not in {"intro", "outro"}
+    ]
+
+
+def taken(index, junction, seed):
+    for take in index["junctions"][junction - 1]["takes"]:
+        if take["seed"] == seed:
+            return take
+    return None
+
+
+def variant_note(run_dir, take, junction, gate):
+    sidecar = run_dir / "vocals" / f"j{junction}-{take['label']}-raw.json"
+    if not sidecar.is_file():
+        return "vocal share not measured"
+    share = json.loads(sidecar.read_text())["vocal_energy_share_db"]
+    if gate is None:
+        return f"vocal share {share:+.2f} dB"
+    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}"
+
+
+def reference_note(control_dir, attempt, gate):
+    if not attempt.get("clip"):
+        return None
+    sidecar = control_dir / "vocals" / f"{Path(attempt['clip']).stem}.json"
+    if not sidecar.is_file():
+        return "vocal share not measured"
+    share = json.loads(sidecar.read_text())["vocal_energy_share_db"]
+    if gate is None:
+        return f"vocal share {share:+.2f} dB"
+    return f"vocal share {share:+.2f} dB · {'pass' if share <= gate else 'FAIL'}"
+
+
+def reference_cell(root, control_dir, location, seed, alias_id, gate):
+    attempt = read(control_dir / f"{cell_key(location, seed, 'elevenlabs')}.json")
+    status = attempt.get("status", "not started")
+    audio = None
+    start = end = None
+    if status == "completed" and attempt.get("clip"):
+        original = control_dir / attempt["clip"]
+        if original.is_file():
+            alias = root / f"take-{alias_id}.wav"
+            if not alias.is_file() or not alias.samefile(original):
+                alias.unlink(missing_ok=True)
+                alias.hardlink_to(original)
+            audio = alias.name
+            start = attempt["fill_start"] / attempt["sample_rate"]
+            end = attempt["fill_end"] / attempt["sample_rate"]
+        else:
+            status = "missing clip"
+    return {
+        "id": f"{location['id']}-{seed}-elevenlabs",
+        "provider": "elevenlabs",
+        "status": status,
+        "error": attempt.get("error"),
+        "audio": audio,
+        "start": start,
+        "end": end,
+        "timings": f"{attempt['wall_seconds']:.1f} s wall" if attempt.get("wall_seconds") else "",
+        "note": reference_note(control_dir, attempt, gate),
+    }
+
+
+def arm_cell(root, run_dir, location, seed, provider, junction, alias_id, gate):
+    index = read(run_dir / "index.json")
+    take = taken(index, junction, seed) if index.get("junctions") else None
+    base = {
+        "id": f"{location['id']}-{seed}-{provider}",
+        "provider": provider,
+        "audio": None,
+        "start": None,
+        "end": None,
+        "note": None,
+    }
+    if take is None:
+        return {**base, "status": "not generated in this run", "error": None, "timings": ""}
+    if take["status"] == "failed" or "full" not in take.get("files", {}):
+        return {
+            **base,
+            "status": "failed",
+            "error": take.get("error"),
+            "timings": "",
+            "note": variant_note(run_dir, take, junction, gate),
+        }
+    full = run_dir / take["files"]["full"]
+    to_frames = sf.info(run_dir / index["items"][junction]["file"]).frames
+    with sf.SoundFile(full) as source:
+        total = len(source)
+        audio = source.read(dtype="float32", always_2d=True)
+    fill = take["target_frames"]
+    a_frames = total - fill - to_frames
+    if a_frames < 0:
+        raise ValueError(f"{provider} {take['id']}: the full set is shorter than its parts")
+    left = audio[max(0, a_frames - VARIANT_CONTEXT_FRAMES) : a_frames]
+    right = audio[a_frames + fill : a_frames + fill + min(to_frames, VARIANT_CONTEXT_FRAMES)]
+    clip = root / f"take-{alias_id}.wav"
+    sf.write(clip, np.concatenate((left, audio[a_frames : a_frames + fill], right)), SAMPLE_RATE,
+             format="WAV", subtype="PCM_16")
+    meta = take.get("model") or {}
+    timings = " · ".join(
+        f"{meta[key]:.2f} s {label}"
+        for key, label in (("sampling_seconds", "sampling"), ("processing_seconds", "processing"))
+        if key in meta
+    )
+    return {
+        **base,
+        "status": take["status"],
+        "error": take.get("error"),
+        "audio": clip.name,
+        "start": len(left) / SAMPLE_RATE,
+        "end": (len(left) + fill) / SAMPLE_RATE,
+        "timings": f"{take['wall_seconds']:.1f} s wall" + (f" · {timings}" if timings else ""),
+        "note": variant_note(run_dir, take, junction, gate),
+    }
+
+
+def variant_data(root, snapshot, runs, control_dir):
+    threshold_path = control_dir / "vocal-threshold.json"
+    gate = json.loads(threshold_path.read_text())["threshold_db"] if threshold_path.is_file() else None
+    columns = list(VARIANT_COLUMNS)
+    junctions = {location["id"]: position for position, location in enumerate(
+        junction_locations(snapshot), start=1)}
+    rows = []
+    counts = {column: Counter() for column in columns}
+    for location, seed in matrix(snapshot):
+        row_id = f"{location['id']}-{seed}"
+        cells = []
+        for column in columns:
+            alias_id = digest(f"{snapshot['prefix']}/{row_id}/{column}".encode())[:20]
+            if column == "elevenlabs":
+                cell = reference_cell(root, control_dir, location, seed, alias_id, gate)
+            elif location["id"] not in junctions:
+                cell = {
+                    "id": f"{location['id']}-{seed}-{column}",
+                    "provider": column,
+                    "status": "not generated: this POC produces inter-song junctions",
+                    "error": None,
+                    "audio": None,
+                    "start": None,
+                    "end": None,
+                    "timings": "",
+                    "note": None,
+                }
+            else:
+                cell = arm_cell(
+                    root, runs[column], location, seed, column, junctions[location["id"]],
+                    alias_id, gate,
+                )
+            # The blind order has to come from the alias hash, not the column name.
+            cell["alias"] = alias_id
+            counts[column][cell["status"]] += 1
+            cells.append(cell)
+        blind(cells)
+        rows.append(
+            {
+                "id": row_id,
+                "location": location["id"],
+                "label": location["label"],
+                "seed": seed,
+                "duration": location["duration_ms"] / 1000,
+                "cells": cells,
+            }
+        )
+    return {
+        "id": root.name,
+        "name": snapshot["name"],
+        "intro": VARIANT_INTRO,
+        "notes": list(VARIANT_NOTES),
+        "pricing": [],
+        "costs": dict.fromkeys(columns, "—"),
+        "rows": rows,
+        "names": dict(VARIANT_COLUMNS),
+        "counts": counts,
+        "estimates": {column: [] for column in columns},
+        "uploads": {},
+        "threshold_db": gate,
+    }
+
+
+def write_variant_report(root, snapshot, runs, control_dir=None):
+    """Write the arm comparison page, leaving the rated comparison directory untouched."""
+    if not snapshot:
+        raise ValueError("Local songset snapshot is missing")
+    control_dir = control_dir or (
+        Path(__file__).resolve().parent / "output" / "glue-provider-quality" / SONGSET_ID
+    )
+    missing = [name for name, path in runs.items() if not (path / "index.json").is_file()]
+    if missing:
+        raise SystemExit(f"missing arm run(s): {', '.join(missing)}")
+    root.mkdir(parents=True, exist_ok=True)
+    data = variant_data(root, snapshot, runs, control_dir)
+    # Escape HTML delimiters so titles or provider error text cannot end the script.
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    template = Path(__file__).with_suffix(".html").read_text()
+    atomic_write(root / "report.html", template.replace("__REPORT_DATA__", payload).encode())
+    ready = sum(
+        cell["audio"] is not None for row in data["rows"] for cell in row["cells"]
+    )
+    total = len(data["rows"]) * len(VARIANT_COLUMNS)
+    print(f"{ready}/{total} takes ready at {root / 'report.html'}", flush=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Write the SimDPS arm comparison page.")
+    output = Path(__file__).resolve().parent / "output" / "glue-variants" / SONGSET_ID
+    parser.add_argument("--output", type=Path, default=output)
+    parser.add_argument(
+        "--control-dir", type=Path,
+        default=Path(__file__).resolve().parent / "output" / "glue-provider-quality" / SONGSET_ID,
+    )
+    parser.add_argument(
+        "--run-root", type=Path,
+        default=Path(__file__).resolve().parent / "output" / "simdps-glue",
+    )
+    parser.add_argument("--run", action="append", default=[], metavar="COLUMN=DIR",
+                        help="override a column's run directory, e.g. stem-solo=path")
+    args = parser.parse_args(argv)
+    snapshot = read(args.control_dir / "snapshot.json")
+    runs = {column: args.run_root / name for column, name in VARIANT_RUNS.items()}
+    for override in args.run:
+        column, _, path = override.partition("=")
+        if column not in runs:
+            parser.error(f"unknown column {column!r}; choose from {', '.join(runs)}")
+        runs[column] = Path(path)
+    write_variant_report(args.output, snapshot, runs, control_dir=args.control_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

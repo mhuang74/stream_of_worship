@@ -105,7 +105,7 @@ def test_run_keeps_song_sides_exact_and_reports_every_junction(
                 raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
             simdps.glue.write_flac(path, source, subtype="PCM_24")
 
-    def remote(montage, guide, gap, seed, steps):
+    def remote(montage, guide, gap, seed, steps, arm="multi", candidate_weight=None):
         if uses_mix and not requests:
             np.testing.assert_allclose(
                 read_audio(BytesIO(guide)), expected_guide / 3, atol=1 / 32768
@@ -115,11 +115,17 @@ def test_run_keeps_song_sides_exact_and_reports_every_junction(
         assert sf.info(BytesIO(guide)).format == "FLAC"
         assert sf.info(BytesIO(montage)).format == "FLAC"
         assert (gap, seed, steps) == ((SR, SR + SR // 2), 0, 100)
+        assert (arm, candidate_weight) == ("multi", None)
         np.testing.assert_array_equal(read_audio(BytesIO(montage))[slice(*gap)], 0)
         requests.append(guide)
         output = BytesIO()
         sf.write(output, np.full((SR // 2, 2), 0.2), SR, format="WAV", subtype="FLOAT")
-        return output.getvalue(), {"sampling_seconds": 1.0, "gpu": "NVIDIA L4"}
+        return output.getvalue(), {
+            "sampling_seconds": 1.0,
+            "gpu": "NVIDIA L4",
+            "arm": arm,
+            "candidate_weight": candidate_weight,
+        }
 
     for name in simdps.ENV_KEYS:
         monkeypatch.setenv(name, "offline")
@@ -135,7 +141,8 @@ def test_run_keeps_song_sides_exact_and_reports_every_junction(
         simdps, "modal_inpainter", lambda: SimpleNamespace(inpaint=SimpleNamespace(remote=remote))
     )
 
-    code = simdps.main(["--out-root", str(tmp_path), "--beats", "1", "--context-seconds", "1"])
+    code = simdps.main(["--out-root", str(tmp_path), "--beats", "1", "--context-seconds", "1",
+                        "--allow-mix-fallback"])
 
     assert code == (2 if stem_state == "denied" else 0)
     assert len(requests) == (1 if stem_state == "denied" else 2)
@@ -193,6 +200,52 @@ def test_run_keeps_song_sides_exact_and_reports_every_junction(
             np.testing.assert_array_equal(full[offset : offset + len(context)], context)
             offset += len(context) + SR // 2
         assert len(full) == offset - SR // 2
+
+
+def test_missing_stem_without_fallback_fails_the_take(tmp_path, monkeypatch):
+    import psycopg
+    from stream_of_worship.admin.services import r2
+
+    prefixes = ["first-song", "second-song"]
+    steps = [{"startSeconds": 0.0, "endSeconds": 0.5}]
+    items = [SongsetItem(i, prefix, prefix, prefix, 2.0, False, 0.1, steps)
+             for i, prefix in enumerate(prefixes)]
+    recordings = {
+        prefix: Recording(prefix, None, 2, 120, "C", "major", None) for prefix in prefixes
+    }
+    source = np.repeat(np.array([0.125, 0.25], dtype=np.float32), SR // 2)
+    source = np.stack((source, -source), axis=1)
+    downloaded = []
+
+    class FakeR2:
+        def __init__(self, **_kwargs):
+            pass
+
+        def file_exists(self, key):
+            return False
+
+        def download_file(self, key, path):
+            downloaded.append(key)
+
+    def forbidden():
+        pytest.fail("no Modal call may be made without a guide")
+
+    for name in simdps.ENV_KEYS:
+        monkeypatch.setenv(name, "offline")
+    monkeypatch.setattr(r2, "R2Client", FakeR2)
+    monkeypatch.setattr(psycopg, "connect", lambda _: BytesIO())
+    monkeypatch.setattr(simdps.glue, "fetch_songset", lambda *_: (items, recordings))
+    monkeypatch.setattr(simdps.glue, "ensure_source_audio", lambda prefix, *_: source)
+    monkeypatch.setattr(simdps, "modal_inpainter", forbidden)
+
+    code = simdps.main(["--out-root", str(tmp_path), "--beats", "1", "--context-seconds", "1"])
+
+    assert code == 2
+    assert downloaded == []
+    take = json.loads((tmp_path / "run1" / "index.json").read_text())["junctions"][0]["takes"][0]
+    assert take["status"] == "failed"
+    assert take["error"] == "instrumental stem missing for second-song; run stems_for_songset.py"
+    assert "model" not in take and "generation" not in take["files"]
 
 
 @pytest.fixture
@@ -331,7 +384,7 @@ def test_runpod_artifacts_and_preflight(
     monkeypatch.setattr(subprocess, "run", run)
     assert simdps.main([
         "--provider", "runpod", "--production-duration", "--beats", "40,4",
-        "--out-root", str(tmp_path),
+        "--out-root", str(tmp_path), "--allow-mix-fallback",
     ]) == 2
     run_dir = tmp_path / "run1"
     index = json.loads((run_dir / "index.json").read_text())

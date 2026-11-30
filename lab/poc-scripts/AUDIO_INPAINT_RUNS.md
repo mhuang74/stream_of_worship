@@ -129,3 +129,70 @@ measured; the per-take `head pad` and `dead edge` numbers in each report are tha
 
 What changed and why, the measured results, the review surfaces and the verification:
 `reports/audio_inpaint_poc_impl_summary.md`.
+
+## SimDPS vocal screen
+
+`vocal pass: share ≤ -8.29 dB` (worst-control; ElevenLabs -22.59 … -8.29 dB, gibberish -9.27 … -5.41 dB; the ranges overlap — ranking gate).
+
+Measured by `score_glue_vocals.py`: `sow-stems` separates each clip, and the share is
+`20·log10(rms(vocals) / (rms(vocals) + rms(instrumental)))` over the generated window
+(`fill_start`–`fill_end` of a reference clip, the whole file for a raw fill). The recorded
+context column is the same statistic over the clip's real audio, whose singing is why the
+whole-clip share cannot separate the classes.
+
+| clip | generated window (dB) | recorded context (dB) | pass |
+|---|---|---|---|
+| `0-42001-elevenlabs` | -22.34 | -4.81 | yes |
+| `0-42001-modal` | -5.62 | -4.76 | no |
+| `0-42001-runpod` | -5.41 | -4.92 | no |
+| `0-42002-elevenlabs` | -22.59 | -4.76 | yes |
+| `0-42002-modal` | -5.84 | -4.87 | no |
+| `0-42002-runpod` | -5.51 | -5.04 | no |
+| `1-42001-elevenlabs` | -8.29 | -8.40 | yes |
+| `1-42001-modal` | -7.76 | -8.57 | no |
+| `1-42001-runpod` | -7.97 | -8.60 | no |
+| `1-42002-elevenlabs` | -8.30 | -8.19 | yes |
+| `1-42002-modal` | -7.64 | -8.67 | no |
+| `1-42002-runpod` | -7.68 | -8.70 | no |
+| `2-42001-elevenlabs` | -8.49 | -7.77 | yes |
+| `2-42001-modal` | -8.89 | -7.73 | yes |
+| `2-42001-runpod` | -8.77 | -7.92 | yes |
+| `2-42002-elevenlabs` | -8.47 | -7.37 | yes |
+| `2-42002-modal` | -9.27 | -8.21 | yes |
+| `2-42002-runpod` | -8.91 | -7.90 | yes |
+| `3-42001-elevenlabs` | -10.05 | -6.11 | yes |
+| `3-42001-modal` | -7.44 | -6.66 | no |
+| `3-42001-runpod` | -7.70 | -6.66 | no |
+| `3-42002-elevenlabs` | -9.53 | -6.32 | yes |
+| `3-42002-modal` | -7.27 | -6.91 | no |
+| `3-42002-runpod` | -7.75 | -6.59 | no |
+
+### Instrumental-stem arms
+
+Four arms on songset `2ZV5SHjAzw7ceJE-nREs2`, Modal L4, seeds 42001-42002, 8 beats, 100 steps,
+`--production-duration` (319,284 frames at junction 1, 303,276 at junction 2 — the rated
+ElevenLabs geometry). Every arm searched the catalog instrumental stem except `mix-multi`,
+which searched the incoming mix with the same montage as the rated round. The screen above
+passes at `≤ -8.29 dB`; lower is less vocal.
+
+| location | seed | ElevenLabs | stem · multi | stem · solo | stem · search | mix · multi |
+|---|---|---|---|---|---|---|
+| 我揚聲敬拜 → 祢的救恩 | 42001 | -8.29 | -13.54 | -36.02 | -41.71 | -8.91 |
+| 我揚聲敬拜 → 祢的救恩 | 42002 | -8.30 | -29.62 | -41.16 | -41.69 | -14.78 |
+| 祢的救恩 → 當祢走進我們當中 | 42001 | -8.49 | -8.48 | -27.08 | -29.29 | -7.58 |
+| 祢的救恩 → 當祢走進我們當中 | 42002 | -8.47 | -9.10 | -35.96 | -29.42 | -8.01 |
+
+All sixteen arm takes pass the screen. `stem · solo` and `stem · search` sit 20-30 dB below
+the reference because neither re-synthesises much: `search` runs no diffusion and returns
+the best latent match, so its two seeds differ by at most `0.004` full scale and are
+effectively one take, and `solo` runs the packaged single-step config. `stem · multi` is the
+arm that lands nearest the reference at both junctions (-13.54/-29.62 and -8.48/-9.10). The
+mix-guided control, generated at the same geometry, passes junction 1 (-8.91, -14.78) and
+fails junction 2 (-7.58, -8.01) — the control is not literally the rated mix round, which
+came from the production Lambda path with its 18-second guide cap.
+
+Vocal share is not the whole verdict. The joint checks flagged a level step of `4.801 dB`
+on `j1-beats-8-t1` (stem · multi), `9.101 dB` on `j1-beats-8-t2` (stem · solo), and joint
+jumps above the local 99.99th percentile on `j2-beats-8-t1` and `j2-beats-8-t2` (stem ·
+multi, 2.229x). The same magnitudes appeared in the rated round, so the stem guide removes
+the vocal energy without fixing level continuity or joint clicks.
