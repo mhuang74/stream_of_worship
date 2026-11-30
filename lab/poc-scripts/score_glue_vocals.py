@@ -310,7 +310,8 @@ def write_log(gate: dict, scores: dict[str, dict]) -> None:
     if SECTION in text:
         head, _, tail = text.partition(SECTION)
         rest = tail.split("\n## ", 1)
-        if len(rest) == 1 and "\n### " in rest[0]:
+        # rest[0] is dropped on either branch, so a `###` subsection there would vanish.
+        if "\n### " in rest[0]:
             raise SystemExit(f"{LOG}: a `###` heading follows the screen section and would be lost")
         text = head + section + ("\n## " + rest[1] if len(rest) == 2 else "")
     else:
