@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -100,43 +101,45 @@ export function GlueNotificationsBell() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuLabel>{t("glue.notifications.title")}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {count === 0 ? (
-          <p className="px-2 py-3 text-xs text-muted-foreground">
-            {t("glue.notifications.empty")}
-          </p>
-        ) : (
-          notifications.map((notification) => (
-            <DropdownMenuItem
-              key={notification.id}
-              className="items-start gap-2 py-2 text-xs"
-              data-testid={`glue-notification-${notification.id}`}
-              onSelect={(event) => {
-                event.preventDefault();
-                void openNotification(notification);
-              }}
-            >
-              <span
-                className={
-                  notification.kind === "failed"
-                    ? "mt-1 size-2 shrink-0 rounded-full bg-amber-500"
-                    : "mt-1 size-2 shrink-0 rounded-full bg-sky-500"
-                }
-                aria-hidden="true"
-              />
-              <span className="min-w-0 leading-relaxed">
-                {t(
-                  notification.kind === "failed"
-                    ? "glue.notifications.failed"
-                    : "glue.notifications.ready"
-                )
-                  .replace("{songset}", notification.songsetName)
-                  .replace("{beats}", String(notification.beats))}
-              </span>
-            </DropdownMenuItem>
-          ))
-        )}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t("glue.notifications.title")}</DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          {count === 0 ? (
+            <p className="px-2 py-3 text-xs text-muted-foreground">
+              {t("glue.notifications.empty")}
+            </p>
+          ) : (
+            notifications.map((notification) => (
+              <DropdownMenuItem
+                key={notification.id}
+                className="items-start gap-2 py-2 text-xs"
+                data-testid={`glue-notification-${notification.id}`}
+                onSelect={(event) => {
+                  event.preventDefault();
+                  void openNotification(notification);
+                }}
+              >
+                <span
+                  className={
+                    notification.kind === "failed"
+                      ? "mt-1 size-2 shrink-0 rounded-full bg-amber-500"
+                      : "mt-1 size-2 shrink-0 rounded-full bg-sky-500"
+                  }
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 leading-relaxed">
+                  {t(
+                    notification.kind === "failed"
+                      ? "glue.notifications.failed"
+                      : "glue.notifications.ready"
+                  )
+                    .replace("{songset}", notification.songsetName)
+                    .replace("{beats}", String(notification.beats))}
+                </span>
+              </DropdownMenuItem>
+            ))
+          )}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
