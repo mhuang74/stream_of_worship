@@ -500,7 +500,13 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
    2026-11-30: 102 of 150 songset recordings vs 388 of 515 catalog recordings).
 
    `--format json` lists `song_id`, `hash_prefix` and `original_filename` for
-   scripts. Each `backfill` submission is a paid GPU separation, so a run with
+   scripts. Add `--by-visibility` to either output format to group the gaps by
+   `visibility_status` (`none` = unset) instead of listing recordings; the
+   summary's JSON form also lists each bucket's `hash_prefixes`, which
+   `stems backfill --visibility <bucket>` (or `--songsets-only --visibility`)
+   reproduces as a batch. `--by-visibility` cannot be combined with `--limit`,
+   and `--visibility` cannot be combined with a single hash prefix. Each
+   `backfill` submission is a paid GPU separation, so a run with
    more than one target asks for confirmation; pass `--limit` to keep batches
    small, `--yes` to skip the prompt, and `--no-wait` to print job IDs instead
    of polling. It runs from the workstation against `config.analysis_url`;

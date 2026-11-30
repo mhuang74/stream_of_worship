@@ -10232,6 +10232,7 @@ def key_review_accept_detected(
 
 
 INSTRUMENTAL_STEM_KEY = "stems/instrumental.flac"
+STEM_VISIBILITY_ORDER = ("published", "review", "hold", "none")
 
 
 def _instrumental_stem_key(hash_prefix: str) -> str:
@@ -10262,6 +10263,24 @@ def _missing_instrumental_stems(
     return missing
 
 
+def _missing_by_visibility(
+    recordings: Sequence[Recording],
+    missing: Sequence[Recording],
+) -> list[tuple[str, list[str], int]]:
+    """Return (visibility, missing hash prefixes, recording count) in canonical order."""
+    missing_hashes = {recorded.hash_prefix for recorded in missing}
+    totals: dict[str, int] = {}
+    gaps: dict[str, list[str]] = {}
+    for recording in recordings:
+        bucket = recording.visibility_status or "none"
+        totals[bucket] = totals.get(bucket, 0) + 1
+        if recording.hash_prefix in missing_hashes:
+            gaps.setdefault(bucket, []).append(recording.hash_prefix)
+    known = [bucket for bucket in STEM_VISIBILITY_ORDER if bucket in totals]
+    unknown = sorted(bucket for bucket in totals if bucket not in STEM_VISIBILITY_ORDER)
+    return [(bucket, gaps.get(bucket, []), totals[bucket]) for bucket in known + unknown]
+
+
 def _load_stem_settings(
     config_path: Optional[Path],
 ) -> Tuple[AdminConfig, DatabaseClient, R2Client]:
@@ -10280,6 +10299,11 @@ def _load_stem_settings(
 def stems_audit(
     format_: str = typer.Option("table", "--format", help="Output format (table|json)"),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum rows to report"),
+    by_visibility: bool = typer.Option(
+        False,
+        "--by-visibility",
+        help="Summarize gaps by visibility status instead of listing recordings",
+    ),
     songsets_only: bool = typer.Option(
         False,
         "--songsets-only",
@@ -10297,8 +10321,16 @@ def stems_audit(
 
     Only the stem-separation job writes that object; ``audio analyze
     --analysis-tier full`` writes the allin1 Demucs set and is not a remedy.
+
+    ``--by-visibility`` replaces the per-recording list with a summary grouped
+    by ``visibility_status`` (NULL is reported as ``none``). Its JSON form also
+    lists each bucket's gap hash prefixes, which ``stems backfill --visibility``
+    can reproduce as a batch. It cannot be combined with ``--limit``.
     """
     _validate_choice(format_, {"table", "json"}, "--format")
+    if by_visibility and limit is not None:
+        console.print("[red]--by-visibility cannot be combined with --limit.[/red]")
+        raise typer.Exit(1)
     _, db_client, r2_client = _load_stem_settings(config_path)
     try:
         recordings = (
@@ -10309,7 +10341,28 @@ def stems_audit(
     finally:
         db_client.close()
 
-    if format_ == "json":
+    if format_ == "json" and by_visibility:
+        buckets = _missing_by_visibility(recordings, missing)
+        print(
+            json.dumps(
+                {
+                    "missing_total": len(missing),
+                    "recordings_total": len(recordings),
+                    "by_visibility": [
+                        {
+                            "visibility": bucket,
+                            "missing_count": len(prefixes),
+                            "recording_count": total,
+                            "hash_prefixes": prefixes,
+                        }
+                        for bucket, prefixes, total in buckets
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif format_ == "json":
         print(
             json.dumps(
                 [
@@ -10324,6 +10377,19 @@ def stems_audit(
                 indent=2,
             )
         )
+    elif by_visibility:
+        table = Table(title="Instrumental stem gaps by visibility")
+        table.add_column("Visibility", style="cyan")
+        table.add_column("Missing", justify="right")
+        table.add_column("Recordings", justify="right")
+        for bucket, prefixes, total in _missing_by_visibility(recordings, missing):
+            table.add_row(bucket, str(len(prefixes)), str(total))
+        table.add_row("Total", str(len(missing)), str(len(recordings)))
+        console.print(table)
+        if missing:
+            console.print(
+                "[yellow]Remedy:[/yellow] sow-admin audio stems backfill <hash_prefix>"
+            )
     elif not missing:
         console.print(
             f"[green]All {len(recordings)} recording(s) have an instrumental stem.[/green]"
@@ -10360,6 +10426,11 @@ def stems_backfill(
         False, "--force", help="Re-generate even if the stems are cached"
     ),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum songs to submit"),
+    visibility: Optional[str] = typer.Option(
+        None,
+        "--visibility",
+        help="Only backfill recordings with this visibility status (published|review|hold|none)",
+    ),
     songsets_only: bool = typer.Option(
         False,
         "--songsets-only",
@@ -10379,7 +10450,15 @@ def stems_backfill(
 
     Each submission is a paid GPU separation, so a bulk run (more than one
     target) asks for confirmation unless ``--yes`` is given.
+
+    ``--visibility`` restricts the batch to one ``visibility_status`` bucket
+    reported by ``stems audit --by-visibility`` (``none`` = unset).
     """
+    if visibility is not None:
+        _validate_choice(visibility, VISIBILITY_FILTER_VALUES, "--visibility")
+    if hash_prefix and visibility is not None:
+        console.print("[red]--visibility cannot be combined with a hash prefix.[/red]")
+        raise typer.Exit(1)
     config, db_client, r2_client = _load_stem_settings(config_path)
     try:
         if hash_prefix:
@@ -10393,6 +10472,12 @@ def stems_backfill(
                 db_client.list_recordings_in_songsets() if songsets_only
                 else db_client.list_recordings()
             )
+            if visibility is not None:
+                recordings = [
+                    recording
+                    for recording in recordings
+                    if (recording.visibility_status or "none") == visibility
+                ]
             targets = _missing_instrumental_stems(recordings, r2_client.file_exists, limit)
     finally:
         db_client.close()

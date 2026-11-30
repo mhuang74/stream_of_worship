@@ -6360,7 +6360,9 @@ class TestStemsAudit:
     """`sow-admin audio stems audit` gates the SimDPS deploy."""
 
     @staticmethod
-    def _recording(hash_prefix: str, song_id: Optional[str] = "song_001") -> Recording:
+    def _recording(
+        hash_prefix: str, song_id: Optional[str] = "song_001", visibility: Optional[str] = None
+    ) -> Recording:
         return Recording(
             content_hash=hash_prefix * 5 + "a" * 4,
             hash_prefix=hash_prefix,
@@ -6369,6 +6371,7 @@ class TestStemsAudit:
             imported_at="2026-01-01T00:00:00Z",
             song_id=song_id,
             r2_audio_url=f"s3://bucket/{hash_prefix}/audio.mp3",
+            visibility_status=visibility,
         )
 
     def test_missing_rule_skips_present_stems_and_missing_audio(self):
@@ -6455,6 +6458,122 @@ class TestStemsAudit:
             {"song_id": "song_001", "hash_prefix": "bbb", "original_filename": "bbb.mp3"}
         ]
 
+    def test_missing_by_visibility_groups_in_canonical_order(self):
+        from stream_of_worship.admin.commands.audio import _missing_by_visibility
+
+        recordings = [
+            self._recording("aaa", visibility="review"),
+            self._recording("bbb", visibility="published"),
+            self._recording("ccc", visibility="published"),
+            self._recording("ddd"),  # NULL -> none
+        ]
+
+        assert _missing_by_visibility(recordings, [recordings[0], recordings[2]]) == [
+            ("published", ["ccc"], 2),
+            ("review", ["aaa"], 1),
+            ("none", [], 1),
+        ]
+
+    def _invoke_by_visibility(self, *args: str):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [
+            self._recording("ccc", visibility="published"),
+            self._recording("bbb", visibility="review"),
+            self._recording("aaa", visibility="review"),
+            self._recording("ddd", visibility="hold"),
+        ]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key in {
+            "ccc/audio.mp3",
+            "bbb/audio.mp3",
+            "aaa/audio.mp3",
+            "aaa/stems/instrumental.flac",
+            "ddd/audio.mp3",
+            "ddd/stems/instrumental.flac",
+        }
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--by-visibility", *args], env=WIDE_ENV
+            )
+        return result
+
+    def test_by_visibility_prints_a_summary_table(self):
+        result = self._invoke_by_visibility()
+
+        assert result.exit_code == 1
+        assert "published" in result.stdout
+        assert "review" in result.stdout
+        assert "hold" in result.stdout
+        assert "Total" in result.stdout
+        assert "sow-admin audio stems backfill" in result.stdout
+
+    def test_by_visibility_json_is_a_summary_object(self):
+        result = self._invoke_by_visibility("--format", "json")
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {
+            "missing_total": 2,
+            "recordings_total": 4,
+            "by_visibility": [
+                {
+                    "visibility": "published",
+                    "missing_count": 1,
+                    "recording_count": 1,
+                    "hash_prefixes": ["ccc"],
+                },
+                {
+                    "visibility": "review",
+                    "missing_count": 1,
+                    "recording_count": 2,
+                    "hash_prefixes": ["bbb"],
+                },
+                {
+                    "visibility": "hold",
+                    "missing_count": 0,
+                    "recording_count": 1,
+                    "hash_prefixes": [],
+                },
+            ],
+        }
+
+    def test_by_visibility_rejects_limit(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        result = runner.invoke(
+            audio_commands.app,
+            ["stems", "audit", "--by-visibility", "--limit", "5"],
+            env=WIDE_ENV,
+        )
+
+        assert result.exit_code == 1
+        assert "--by-visibility cannot be combined with --limit" in result.stdout
+
+    def test_by_visibility_table_shows_a_clean_catalog(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("aaa", visibility="published")]
+        r2_client = MagicMock()
+        r2_client.file_exists.return_value = True
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--by-visibility"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 0
+        assert "published" in result.stdout
+        assert "Total" in result.stdout
+        assert "sow-admin audio stems backfill" not in result.stdout
 
     def test_songsets_only_scopes_the_audit(self):
         from stream_of_worship.admin.commands import audio as audio_commands
@@ -6484,15 +6603,18 @@ class TestStemsAudit:
 class TestStemsBackfill:
     """`sow-admin audio stems backfill` submits the only instrumental-stem writer."""
 
-    def _recording(self) -> Recording:
+    def _recording(
+        self, hash_prefix: str = "bbb", visibility: Optional[str] = None
+    ) -> Recording:
         return Recording(
             content_hash="c" * 64,
-            hash_prefix="bbb",
-            original_filename="bbb.mp3",
+            hash_prefix=hash_prefix,
+            original_filename=f"{hash_prefix}.mp3",
             file_size_bytes=1024,
             imported_at="2026-01-01T00:00:00Z",
             song_id="song_001",
-            r2_audio_url="s3://bucket/bbb/audio.mp3",
+            r2_audio_url=f"s3://bucket/{hash_prefix}/audio.mp3",
+            visibility_status=visibility,
         )
 
     def test_bulk_run_asks_before_submitting(self):
@@ -6538,6 +6660,61 @@ class TestStemsBackfill:
         assert declined_calls == 0
         assert submitted.exit_code == 0
         assert client.submit_stem_separation.call_count == 2
+
+    def test_visibility_scopes_the_batch(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [
+            self._recording("bbb", "published"),
+            self._recording("eee", "review"),
+        ]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key.endswith("audio.mp3")
+        client = MagicMock()
+        client.submit_stem_separation.return_value = JobInfo(
+            job_id="job-1", status="queued", job_type="stem_separation"
+        )
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            result = runner.invoke(
+                audio_commands.app,
+                ["stems", "backfill", "--visibility", "published", "--yes", "--no-wait"],
+                env=WIDE_ENV,
+            )
+
+        assert result.exit_code == 0
+        assert client.submit_stem_separation.call_count == 1
+        assert client.submit_stem_separation.call_args.args[0] == "s3://bucket/bbb/audio.mp3"
+
+    def test_visibility_rejects_hash_prefix(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        result = runner.invoke(
+            audio_commands.app,
+            ["stems", "backfill", "abc", "--visibility", "published"],
+            env=WIDE_ENV,
+        )
+
+        assert result.exit_code == 1
+        assert "--visibility cannot be combined with a hash prefix" in result.stdout
+
+    def test_visibility_rejects_unknown_status(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        result = runner.invoke(
+            audio_commands.app, ["stems", "backfill", "--visibility", "bogus"], env=WIDE_ENV
+        )
+
+        assert result.exit_code == 1
+        assert "--visibility must be one of" in result.stdout
 
     def test_submits_stem_separation_for_each_gap(self):
         from stream_of_worship.admin.commands import audio as audio_commands
