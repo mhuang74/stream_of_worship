@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, exists, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { glueJobs, glueTakes, songsets, users } from "@/db/schema";
 import { defaultBoundarySettings, songsetBoundaries, type BoundarySettings, type SongsetBoundary, type SongsetBoundarySettings } from "./boundary-types";
@@ -47,6 +47,7 @@ export async function loadSongsetBoundaries(
     items,
     takes: takes.map(takeRowFromDb),
     jobs: jobs.map(jobRowFromDb),
+    scopeAvailableTakes: true,
     quota,
     cachedExcerptKeys: excerpts.cached,
     rejectedExcerptKeys: excerpts.rejected,
@@ -79,14 +80,19 @@ export async function updateSongsetBoundary(
     const now = new Date();
 
     if (patch.takeId === null) {
-      // Turn off: clear enabled and both selection pointers, retain beats.
       next.enabled = false;
       next.takeId = null;
-      const cleared = previous.takeId;
       if (next.selections) {
+        const cleared = new Set([previous.takeId]);
+        const items = (await loadGlueItemRows([songsetId], userId, tx)).get(songsetId) ?? [];
+        const inputs = getGlueTargetItems(items, target);
+        const current = inputs ? deriveGlueTarget(target, inputs.from, inputs.to) : null;
+        if (current?.ok) {
+          cleared.add(next.selections[current.descriptorKey] ?? null);
+        }
         next.selections = Object.fromEntries(
           Object.entries(next.selections).filter(
-            ([, value]) => value !== cleared
+            ([, value]) => !cleared.has(value)
           )
         );
       }
@@ -97,7 +103,17 @@ export async function updateSongsetBoundary(
       const [take] = await tx
         .select()
         .from(glueTakes)
-        .where(and(eq(glueTakes.id, patch.takeId), eq(glueTakes.userId, userId)))
+        .where(and(
+          eq(glueTakes.id, patch.takeId),
+          eq(glueTakes.userId, userId),
+          exists(tx.select({ id: glueJobs.id }).from(glueJobs).where(and(
+            eq(glueJobs.resultingTakeId, glueTakes.id),
+            eq(glueJobs.userId, userId),
+            eq(glueJobs.songsetId, songsetId),
+            eq(glueJobs.target, target),
+            isNull(glueJobs.dismissedAt)
+          )))
+        ))
         .for("share");
       if (!take || take.status !== "ready" || take.purgedAt !== null || take.r2Key === null) {
         return "stale";

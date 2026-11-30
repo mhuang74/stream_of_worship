@@ -104,10 +104,10 @@ describe("vercel.json — Glue routes", () => {
   const GLUE_ROUTES = [
     "src/app/api/songsets/[id]/glue-jobs/route.ts",
     "src/app/api/glue-jobs/[id]/route.ts",
-    "src/app/api/glue-jobs/[id]/events/route.ts",
     "src/app/api/glue-jobs/[id]/cancel/route.ts",
     "src/app/api/glue-jobs/[id]/redispatch/route.ts",
     "src/app/api/glue-jobs/[id]/resume/route.ts",
+    "src/app/api/glue-jobs/[id]/retry/route.ts",
     "src/app/api/glue-jobs/[id]/retry-processing/route.ts",
     "src/app/api/glues/[takeId]/audio/route.ts",
     "src/app/api/songsets/[id]/glue-quote/route.ts",

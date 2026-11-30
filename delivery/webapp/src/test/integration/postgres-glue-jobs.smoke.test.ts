@@ -9,6 +9,7 @@ import { getGlueQuote } from "@/lib/glue/quote";
 import { loadSongsetBoundaries, updateSongsetBoundary } from "@/lib/glue/boundaries";
 import { createRenderGlueSnapshot } from "@/lib/db/songsets";
 import { deleteSongsetItemWithGlue } from "@/lib/glue/cleanup";
+import { repairBorrowedTakes } from "@/lib/glue/repair-borrowed-takes";
 import { preciseTimestamp } from "@/lib/db/timestamps";
 
 vi.mock("@/db/mutation-db", async () => ({ mutationDb: (await import("@/db")).db }));
@@ -152,7 +153,7 @@ describe("Glue jobs on Postgres", () => {
         seed: 123, status: "ready", r2Key: "glues/ready.wav", seconds: 4,
         metricsJson: JSON.stringify({ audioSha256: "a".repeat(64) }),
       });
-      await db.update(schema.glueJobs).set({ active: false, phase: "ready" })
+      await db.update(schema.glueJobs).set({ active: false, phase: "ready", resultingTakeId: takeId, activeTakeId: takeId })
         .where(eq(schema.glueJobs.id, input.jobId));
       expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId })).toBe("saved");
       expect(await db.transaction((tx) => createRenderGlueSnapshot(
@@ -165,6 +166,52 @@ describe("Glue jobs on Postgres", () => {
             from_updated_at: stored.expected, to_updated_at: stored.expected,
           }],
         });
+      await db.update(schema.songsets).set({
+        boundarySettings: {
+          intro: { enabled: true, beats: 8, takeId: null, selections: { [quote!.descriptorKey]: takeId } },
+        },
+      }).where(eq(schema.songsets.id, songsetId));
+      expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId: null })).toBe("saved");
+      const [turnedOff] = await db.select().from(schema.songsets).where(eq(schema.songsets.id, songsetId));
+      expect(turnedOff.boundarySettings.intro).toMatchObject({
+        enabled: false, beats: 8, takeId: null, selections: {},
+      });
+      const copiedId = randomUUID();
+      await db.insert(schema.songsets).values({
+        id: copiedId,
+        userId,
+        name: "Borrowed intro fixture",
+        boundarySettings: {
+          intro: { enabled: true, beats: 8, takeId, selections: { [quote!.descriptorKey]: takeId } },
+        },
+      });
+      const [sourceItem] = await db.select().from(schema.songsetItems)
+        .where(eq(schema.songsetItems.id, fromItemId));
+      await db.insert(schema.songsetItems).values({
+        id: randomUUID(), songsetId: copiedId, songId, position: 0,
+        recordingHashPrefix: sourceItem.recordingHashPrefix,
+        arrangementSteps: sourceItem.arrangementSteps,
+      });
+      expect(await updateSongsetBoundary(copiedId, userId, "intro", { takeId })).toBe("stale");
+      const deps = createGlueJobDeps({ deleteObjects: vi.fn(async () => undefined) });
+      await expect(deleteGlueVersion({ jobId: input.jobId, userId }, deps).catch(describeGlueError))
+        .resolves.toMatchObject({ status: 409, body: { code: "GLUE_VERSION_IN_USE" } });
+      expect(await repairBorrowedTakes(userId, false)).toEqual({ junctions: 0, boundaries: 1 });
+      expect(await repairBorrowedTakes(userId, true)).toEqual({ junctions: 0, boundaries: 1 });
+      expect(await repairBorrowedTakes(userId, true)).toEqual({ junctions: 0, boundaries: 0 });
+      const [copy] = await db.select().from(schema.songsets).where(eq(schema.songsets.id, copiedId));
+      expect(copy.boundarySettings.intro).toMatchObject({ enabled: false, takeId: null, selections: {} });
+
+      expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId })).toBe("saved");
+      await expect(deleteGlueVersion({ jobId: input.jobId, userId }, deps).catch(describeGlueError))
+        .resolves.toMatchObject({ status: 409, body: { code: "GLUE_VERSION_IN_USE" } });
+      expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId: null })).toBe("saved");
+      await db.update(schema.songsets).set({
+        boundarySettings: { intro: { enabled: false, beats: 8, takeId: null, selections: { remembered: takeId } } },
+      }).where(eq(schema.songsets.id, songsetId));
+      await expect(deleteGlueVersion({ jobId: input.jobId, userId }, deps))
+        .resolves.toMatchObject({ purged: true });
+      expect(deps.deleteObjects).toHaveBeenCalledTimes(1);
       expect(await deleteSongsetItem(fromItemId, songsetId, userId)).toBe(true);
       expect(await glueJobRepository.findJob(input.jobId, userId)).toMatchObject({ target: "intro" });
       expect(await db.transaction((tx) => createRenderGlueSnapshot(
@@ -365,7 +412,7 @@ describe("Glue deletion cleanup", () => {
       },
     }).where(eq(schema.songsets.id, songsetId));
     await insertActiveJob(20);
-    await insertFailedJob(21);
+    const failed = await insertFailedJob(21);
     const dismissed = await insertFailedJob(22);
     await db.update(schema.glueJobs).set({ dismissedAt: now })
       .where(eq(schema.glueJobs.id, dismissed));
@@ -373,6 +420,8 @@ describe("Glue deletion cleanup", () => {
     expect(await listSongsetSummaries(userId, 10, 0)).toMatchObject({
       songsets: [{ id: songsetId, glueCounts: { active: 1, ready: 1, failed: 1 } }],
     });
+    await expect(glueJobRepository.prepareResume(failed, userId, randomUUID(), now))
+      .rejects.toMatchObject({ code: "GLUE_SLOTS_FULL" });
 
     const [{ id: readyJobId }] = await db.select({ id: schema.glueJobs.id }).from(schema.glueJobs)
       .where(eq(schema.glueJobs.resultingTakeId, auditionable));

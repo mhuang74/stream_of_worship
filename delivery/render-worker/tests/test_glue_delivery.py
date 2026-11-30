@@ -88,11 +88,15 @@ def test_standard_generate_persists_v4_intent_and_returns_after_one_submit(monke
 
     monkeypatch.setattr(spine, "_heartbeat", lambda *a, **k: None)
     monkeypatch.setattr(spine, "current_inputs", lambda *a, **k: SimpleNamespace())
-    monkeypatch.setattr(
-        spine,
-        "_prepare_side",
-        lambda *a, **k: SimpleNamespace(seconds=12.0, rejection_code=None),
-    )
+    def prepare_side(*args, side, local_only, include_rejected_audio, **kwargs):
+        # A cached ElevenLabs rejection still has a local WAV for Standard.
+        assert local_only and include_rejected_audio
+        return SimpleNamespace(
+            seconds=12.0,
+            rejection_code="GLUE_COPYRIGHT_REJECTED" if side == "B" else None,
+        )
+
+    monkeypatch.setattr(spine, "_prepare_side", prepare_side)
     import sow_render_worker.glue_delivery as module
 
     uploads = []

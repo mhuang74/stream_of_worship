@@ -44,9 +44,9 @@ import {
   type GlueResolverItem,
 } from "@/lib/glue/quote";
 import type { GlueBeats } from "@/lib/glue/descriptor";
-import type { GlueTarget } from "./boundary-types";
+import { songsetBoundaries, type GlueTarget } from "./boundary-types";
 import { updateSongsetBoundary } from "./boundaries";
-import { loadResolvedGlueJunctions } from "@/lib/glue/resolve";
+import { currentBoundaryTakeId, loadResolvedGlueJunctions } from "@/lib/glue/resolve";
 import { selectGlueTake } from "@/lib/db/songsets";
 
 // Durable Glue job spine (spec: specs/async_ai_transition_with_slots_v2.md §3,
@@ -521,8 +521,60 @@ function occupiedVersionWhere(
   );
 }
 
+type GlueMutation = Parameters<Parameters<typeof mutationDb.transaction>[0]>[0];
+
+async function checkGlueCapacity(
+  tx: GlueMutation,
+  job: { songsetId: string; userId: number; target?: string; fromItemId: string | null; mode: string }
+): Promise<Extract<CreateJobAtomicResult, { kind: "slots-full" | "in-flight-limit" }> | null> {
+  const target = job.target === "intro" || job.target === "outro" ? job.target : "junction";
+  const [occupied] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(glueJobs)
+    .where(occupiedVersionWhere(job.songsetId, job.userId, target, job.fromItemId ?? ""));
+  const count = Number(occupied?.count ?? 0);
+  if (count >= GLUE_TARGET_VERSION_LIMIT) {
+    return { kind: "slots-full", count, jobId: "" };
+  }
+
+  if (job.mode === "standard") {
+    const [inFlight] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(glueJobs)
+      .where(and(
+        eq(glueJobs.userId, job.userId),
+        eq(glueJobs.active, true),
+        eq(glueJobs.mode, "standard")
+      ));
+    const used = Number(inFlight?.count ?? 0);
+    if (used >= GLUE_STANDARD_IN_FLIGHT_LIMIT) {
+      return { kind: "in-flight-limit", used, limit: GLUE_STANDARD_IN_FLIGHT_LIMIT };
+    }
+  }
+  return null;
+}
+
+async function requireRecoveryCapacity(tx: GlueMutation, job: GlueJobRecord): Promise<void> {
+  if (job.active) return;
+  const limit = await checkGlueCapacity(tx, job);
+  if (limit?.kind === "slots-full") {
+    throw new GlueJobRequestError(
+      "GLUE_SLOTS_FULL",
+      "Three versions already exist here. Delete one before finishing this version.",
+      { jobId: job.id }
+    );
+  }
+  if (limit?.kind === "in-flight-limit") {
+    throw new GlueJobRequestError(
+      "GLUE_IN_FLIGHT_LIMIT",
+      "Six Standard generations are already running.",
+      { jobId: job.id, used: limit.used, limit: limit.limit }
+    );
+  }
+}
+
 async function lockJobForRecovery(
-  tx: Parameters<Parameters<typeof mutationDb.transaction>[0]>[0],
+  tx: GlueMutation,
   jobId: string,
   userId: number
 ): Promise<GlueJobRecord | undefined> {
@@ -703,45 +755,11 @@ export const glueJobRepository: GlueJobRepository = {
             }
           }
 
-          const [occupied] = await tx
-            .select({ count: sql<number>`count(*)::int` })
-            .from(glueJobs)
-            .where(
-              occupiedVersionWhere(
-                input.songsetId,
-                input.userId,
-                target,
-                target === "junction" ? input.fromItemId : ""
-              )
-            );
-          if (Number(occupied?.count ?? 0) >= GLUE_TARGET_VERSION_LIMIT) {
-            return {
-              kind: "slots-full",
-              count: Number(occupied?.count ?? 0),
-              jobId: input.dismissJobId ?? "",
-            } as const;
+          const capacity = await checkGlueCapacity(tx, input);
+          if (capacity?.kind === "slots-full") {
+            return { ...capacity, jobId: input.dismissJobId ?? "" } as const;
           }
-
-          if (input.mode === "standard") {
-            const [inFlight] = await tx
-              .select({ count: sql<number>`count(*)::int` })
-              .from(glueJobs)
-              .where(
-                and(
-                  eq(glueJobs.userId, input.userId),
-                  eq(glueJobs.active, true),
-                  eq(glueJobs.mode, "standard"),
-                  sql`${glueJobs.dismissedAt} IS NULL`
-                )
-              );
-            if (Number(inFlight?.count ?? 0) >= GLUE_STANDARD_IN_FLIGHT_LIMIT) {
-              return {
-                kind: "in-flight-limit",
-                used: Number(inFlight?.count ?? 0),
-                limit: GLUE_STANDARD_IN_FLIGHT_LIMIT,
-              } as const;
-            }
-          }
+          if (capacity) return capacity;
 
           const [takeMax] = await tx
             .select({ value: sql<number | null>`max(${glueTakes.ordinal})` })
@@ -966,6 +984,8 @@ export const glueJobRepository: GlueJobRepository = {
         return { kind: "not-redispatchable", phase: job.phase };
       }
 
+      await requireRecoveryCapacity(tx, job);
+
       const [updated] = await tx
         .update(glueJobs)
         .set({
@@ -1016,6 +1036,8 @@ export const glueJobRepository: GlueJobRepository = {
       if (!hasGlueRawResponse(job)) return { kind: "no-raw-response" };
       if (job.phase === "cancelled") return { kind: "not-retryable", phase: job.phase };
 
+      await requireRecoveryCapacity(tx, job);
+
       const [updated] = await tx
         .update(glueJobs)
         .set({
@@ -1058,6 +1080,8 @@ export const glueJobRepository: GlueJobRepository = {
         return { kind: "requires-paid-retry" };
       }
       const phase = eligibility.phase;
+
+      await requireRecoveryCapacity(tx, job);
 
       const [updated] = await tx
         .update(glueJobs)
@@ -1186,32 +1210,50 @@ export const glueJobRepository: GlueJobRepository = {
         .from(songsetItems)
         .where(eq(songsetItems.glueActiveTakeId, take.id))
         .limit(1);
-      const [legacyRef] = await tx
-        .select({ id: glueJobs.id })
-        .from(glueJobs)
-        .where(eq(glueJobs.activeTakeId, take.id))
-        .limit(1);
-      const songsetRows = await tx
-        .select({ settings: songsets.boundarySettings })
+      if (itemRef) return { kind: "in-use", reason: "selection" };
+
+      const boundaryRows = await tx
+        .select({ id: songsets.id, settings: songsets.boundarySettings })
         .from(songsets)
-        .where(eq(songsets.userId, userId));
-      const boundaryRef = songsetRows.some((row) => {
-        const settings = row.settings as Record<
-          string,
-          { takeId?: string | null; selections?: Record<string, string> } | undefined
-        >;
-        return Object.values(settings).some(
-          (config) =>
-            config?.takeId === take.id ||
-            Object.values(config?.selections ?? {}).includes(take.id)
-        );
-      });
-      if (itemRef || legacyRef || boundaryRef) {
-        return { kind: "in-use", reason: "selection" };
+        .where(and(eq(songsets.userId, userId), sql`
+          exists (
+            select 1 from jsonb_each(${songsets.boundarySettings}) as boundary(target, config)
+            where config ->> 'takeId' = ${take.id}
+               or exists (
+                 select 1 from jsonb_each_text(config -> 'selections') as selection(descriptor, take_id)
+                 where take_id = ${take.id}
+               )
+          )
+        `))
+        .orderBy(asc(songsets.id))
+        .for("update");
+
+      for (const { id, settings } of boundaryRows) {
+        const items = (await loadGlueItemRows([id], userId, tx)).get(id) ?? [];
+        if (songsetBoundaries.some((target) => {
+          const config = settings[target];
+          return config && currentBoundaryTakeId(target, items, config) === take.id;
+        })) return { kind: "in-use", reason: "selection" };
       }
 
       const keys = glueJobObjectKeys(job, take);
       await deleteObjects(keys);
+      for (const { id, settings } of boundaryRows) {
+        for (const target of songsetBoundaries) {
+          const config = settings[target];
+          if (!config) continue;
+          settings[target] = {
+            ...config,
+            takeId: config.takeId === take.id ? null : config.takeId,
+            selections: config.selections && Object.fromEntries(
+              Object.entries(config.selections).filter(([, value]) => value !== take.id)
+            ),
+          };
+        }
+        await tx.update(songsets).set({ boundarySettings: settings }).where(eq(songsets.id, id));
+      }
+      await tx.update(glueJobs).set({ activeTakeId: null })
+        .where(and(eq(glueJobs.userId, userId), eq(glueJobs.activeTakeId, take.id)));
       await tx
         .update(glueTakes)
         .set({ purgedAt: now, r2Key: null, rawResponseR2Key: null, updatedAt: now })

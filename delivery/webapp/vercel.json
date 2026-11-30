@@ -33,9 +33,6 @@
     "src/app/api/glues/[takeId]/audio/route.ts": {
       "maxDuration": 60
     },
-    "src/app/api/glue-jobs/[id]/events/route.ts": {
-      "maxDuration": 60
-    },
     "src/app/api/songsets/[id]/glue-quote/route.ts": {
       "maxDuration": 60
     }

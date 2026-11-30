@@ -185,6 +185,7 @@ export interface ResolveGlueJunctionsArgs {
   quota: GlueQuota | GlueModeQuota;
   cachedExcerptKeys: ReadonlySet<string>;
   rejectedExcerptKeys: ReadonlySet<string>;
+  scopeAvailableTakes?: boolean;
 }
 
 const ACTIVE_JOB_STATES = new Set<ResolvedGlueState>([
@@ -407,11 +408,16 @@ export function resolveGlueJunctions(args: ResolveGlueJunctionsArgs): ResolvedGl
             (target === "junction" || take.userId === item.userId)) ?? null;
     // The selected-take menu restores any ready take of this descriptor for
     // free, so the resolved payload carries the full list (oldest first).
+    const localResultIds = args.scopeAvailableTakes
+      ? new Set(targetJobs.filter((job) => target !== "junction" || job.fromItemId === item.itemId)
+          .filter((job) => !job.dismissedAt).map((job) => job.resultingTakeId))
+      : null;
     const availableTakes = derivation.ok
       ? takes
           .filter(
             (take) =>
               take.userId === item.userId &&
+              (localResultIds === null || localResultIds.has(take.id)) &&
               take.descriptorKey === derivation.descriptorKey &&
               take.status === "ready" &&
               take.r2Key !== null &&
@@ -705,7 +711,12 @@ async function loadResolvedGlueJunctionsForSongsets(
   ]);
 
   const takes = takeRows.map(takeRowFromDb);
-  const jobs = jobRows.map(jobRowFromDb);
+  const jobsBySongset = new Map<string, GlueJobRow[]>();
+  for (const row of jobRows) {
+    const jobs = jobsBySongset.get(row.songsetId) ?? [];
+    jobs.push(jobRowFromDb(row));
+    jobsBySongset.set(row.songsetId, jobs);
+  }
   const contentHashes = allItems
     .map((item) => item.recording?.contentHash)
     .filter((hash): hash is string => typeof hash === "string");
@@ -715,7 +726,8 @@ async function loadResolvedGlueJunctionsForSongsets(
     const args = {
         items,
         takes,
-        jobs: jobs.filter((job) => items.some((item) => item.itemId === job.fromItemId)),
+        jobs: jobsBySongset.get(songsetId) ?? [],
+        scopeAvailableTakes: true,
         quota,
         cachedExcerptKeys: cached,
         rejectedExcerptKeys: rejected,
@@ -923,6 +935,19 @@ export interface ResolveGlueTargetSlotsArgs {
  * retained ready takes; failed/cancelled/dispatch-failed jobs are outside the
  * cap and surface as at most one newest history entry.
  */
+export function currentBoundaryTakeId(
+  target: SongsetBoundary,
+  items: readonly GlueResolverItem[],
+  config: NonNullable<SongsetBoundarySettings[SongsetBoundary]>
+): string | null {
+  if (!config.enabled) return null;
+  const inputs = getGlueTargetItems(items, target);
+  const derivation = inputs
+    ? deriveGlueTarget(target, { ...inputs.from, glueBeats: config.beats }, inputs.to)
+    : null;
+  return (derivation?.ok ? config.selections?.[derivation.descriptorKey] : null) ?? config.takeId;
+}
+
 export function resolveGlueTargetSlots(
   args: ResolveGlueTargetSlotsArgs
 ): ResolvedGlueTargetSlots[] {
@@ -951,14 +976,11 @@ export function resolveGlueTargetSlots(
   for (const target of songsetBoundaries) {
     const inputs = getGlueTargetItems(args.items, target);
     const config = args.settings?.[target] ?? defaultBoundarySettings;
-    const derivation = inputs ? deriveGlueTarget(target, inputs.from, inputs.to) : null;
-    const selectedByDescriptor =
-      derivation?.ok ? config.selections?.[derivation.descriptorKey] ?? null : null;
     targets.push({
       target,
       fromItemId: inputs?.from.itemId ?? "",
       toItemId: null,
-      inUseTakeId: config.enabled ? selectedByDescriptor ?? config.takeId : null,
+      inUseTakeId: currentBoundaryTakeId(target, args.items, config),
       from: inputs?.from,
       to: inputs?.to ?? null,
     });

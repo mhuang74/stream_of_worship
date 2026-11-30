@@ -290,8 +290,9 @@ function readyJunction(fromItemId: string, toItemId: string): ResolvedGlueJuncti
 
 /** Opens the (real) arrangement sheet for the single seeded item. */
 async function openArrangementSheet() {
+  await import("@/components/songset/ArrangementEditorSheet");
   fireEvent.click(screen.getByTestId("shell-edit-arrangement"));
-  await screen.findByTestId("arrangement-sheet");
+  await screen.findByTestId("arrangement-sheet", undefined, { timeout: 5000 });
 }
 
 describe("SongsetEditorClient duplicate item", () => {
@@ -607,7 +608,7 @@ describe("SongsetEditorClient arrangement save", () => {
     expect(screen.getByTestId("shell-gap")).toHaveTextContent("7");
   });
 
-  it("keeps the Junction snapshot current when the saved cut is unchanged", async () => {
+  it("closes an unchanged arrangement without updating the Junction", async () => {
     const data = initialData();
     const saved = JSON.stringify({
       version: 1,
@@ -618,32 +619,15 @@ describe("SongsetEditorClient arrangement save", () => {
       glue: readyJunction("item-1", "item-2"),
     };
     const second = { ...data.items[0], id: "item-2", position: 1 };
-    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
-      Promise.resolve(init?.method === "PUT"
-        ? jsonResponse({
-            arrangementSteps: saved,
-            updatedAt: "2026-01-02T00:00:00.000Z",
-            glue: {
-              ...readyJunction("item-1", "item-2"),
-              expectedFromUpdatedAt: "2026-01-02T00:00:00.000Z",
-            },
-          })
-        : jsonResponse({}, false))
-    ));
+    const write = vi.fn(async (_request: RequestInfo | URL, _init?: RequestInit) => jsonResponse({}, false));
+    vi.stubGlobal("fetch", write);
     render(<SongsetEditorClient songsetId="songset-1" initialData={{
       ...data, itemCount: 2, durationSeconds: 46, items: [first, second],
     }} />);
     await openArrangementSheet();
-    fireEvent.click(screen.getByTestId("arrangement-save"));
-
-    // Saving an unchanged cut still bumps songset_items.updated_at, so the
-    // resolved Junction must adopt the returned timestamp or the next
-    // "Create AI transition" is refused as stale.
-    await waitFor(() =>
-      expect(screen.getByTestId("shell-glue-expected")).toHaveTextContent(
-        "item-1:2026-01-02T00:00:00.000Z:"
-      )
-    );
+    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("arrangement-close"));
+    expect(write.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
     expect(screen.getByTestId("shell-glue")).toHaveTextContent("item-1:ready:take-1");
   });
 
