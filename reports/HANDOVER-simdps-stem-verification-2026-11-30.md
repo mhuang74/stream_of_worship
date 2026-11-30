@@ -17,6 +17,23 @@ checks `SUCCESS` at `98e74aac`.
 - The tree may have advanced. `git log`, `git status` and `gh pr view 370` are the source of truth; this
   document is the map.
 
+## Prerequisites — get these right or the first command fails for the wrong reason
+
+```bash
+set -a && . /opt/sow/.env && set +a
+```
+
+- **`sow-admin` reads `~/.config/stream-of-worship-admin/config.toml`** — *not* `~/.config/sow/config.toml`
+  (that is the TUI/lab app). Its `[service] analysis_url` is the tailnet `http://100.121.214.94:8000`.
+  Confirm with `sow-admin config show` before blaming the network.
+- All R2 and database access comes from `SOW_R2_*` and `SOW_DATABASE_URL` in `/opt/sow/.env`.
+- **`AnalysisClient()` raises at construction**, not at first request, if `SOW_ANALYSIS_API_KEY` is unset
+  (`ops/admin-cli/.../services/analysis.py:210-213`). A failure there means the env did not load; it is
+  not a service problem.
+- `AnalysisClient.health_check()` calls `/api/v1/health` with **no** `Authorization` header, so it is a
+  reachability probe only. If it refuses, the service is down or not listening on the bound IP — check
+  `ss -ltnp | grep 8000` on the host before restarting anything.
+
 ## What the change is
 
 Pinned production SimDPS arm to the 2026-11-30 blind-rating winner (`solo_lowpass`, `candidate_weight`
@@ -99,13 +116,27 @@ again, wait and retry rather than editing the Dockerfile.
 
 The endpoint is the shared one, `workers.max=2`, and it is the only RunPod consumer this repo knows
 about. Repointing it means real Glue jobs land on the new arm. Confirm with the owner that this endpoint
-is the intended target before changing it, then set the new digest:
+is the intended target before changing it.
+
+**Route caveat.** `poc_staging.py:58` and `check-simdps-capacity.yml:30` only ever `GET`
+`https://api.runpod.io/v2/serverless/{id}`, and RunPod's documented update API is
+`rest.runpod.io/v1/endpoints/{id}` — which **does not resolve from this host** (DNS returns nothing), so
+that route is unverified here. What *is* verified: `PATCH` on `api.runpod.io/v2/serverless/{id}` returns
+200 for a no-op body with the configured key, while `POST` returns 405. So the `PATCH` below is the
+route that responded — treat it as the working one, and verify the image actually changed afterwards
+(`GET` the endpoint and compare `image`) rather than trusting the status code alone:
 
 ```bash
 curl -X PATCH "https://api.runpod.io/v2/serverless/$RUNPOD_ENDPOINT_ID" \
   -H "Authorization: Bearer $RUNPOD_API_KEY" -H "Content-Type: application/json" \
   -d '{"image":"ghcr.io/mhuang74/stream_of_worship-simdps-worker@sha256:<NEW>"}'
+
+curl -s -H "Authorization: Bearer $RUNPOD_API_KEY" \
+  "https://api.runpod.io/v2/serverless/$RUNPOD_ENDPOINT_ID" | python3 -c 'import json,sys;print(json.load(sys.stdin)["image"])'
 ```
+
+If the PATCH silently ignores `image`, use the RunPod console for this endpoint instead. Either way,
+finish by confirming the digest.
 
 Do **not** lower `timeout` from 300000; it already matches the runbook. Also deploy the same digest to
 Modal (`SIMDPS_IMAGE=<digest> modal deploy --env glue-production delivery/simdps-worker/modal_app.py`),
@@ -130,6 +161,20 @@ curl -s http://100.121.214.94:8000/openapi.json | grep -o '/api/v1/jobs/stem-sep
 
 Note the mapped port follows `SOW_BIND_IP` from `/opt/sow/.env`, which is why the app answers on
 `100.121.214.94:8000` and not on `localhost:8000`. Use the `config.analysis_url` value, not `localhost`.
+
+**Fallback if the container keeps dying.** `lab/poc-scripts/stems_for_songset.py --songset <id> --force`
+calls the same `sow-stems` Modal app and writes the same `{prefix}/stems/instrumental.flac`
+(`INSTRUMENTAL_KEY` at line 32), so it can create the 102 songset stems without the analysis service at
+all. It is still paid Modal GPU work, and it writes only `instrumental` — it never marks the
+analysis-service stem job complete.
+
+**Do not trust a short-lived container as proof.** `analysis-dev` bind-mounts
+`./src:/workspace/src:ro`, so it runs the working tree, not a released image. A backfill against it
+proves the CLI, not the deployed service. At handover the container was `Exited (137)`: `docker events`
+shows `start` at 11:06:45 and `kill` at 11:11:38 (293 s later), and during its life `GET /` and
+`/openapi.json` returned 200 while `/api/v1/health` returned 000. Its liveness is therefore **unconfirmed**;
+treat "the app answered once" as not the same as "it is up". First check on any restart:
+`curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://100.121.214.94:8000/api/v1/health`.
 
 ### Step 4 — Backfill the 102 songset gaps (paid GPU work)
 
@@ -171,6 +216,12 @@ One Standard Glue job for a stemmed pair. From the provider log line `glue.sampl
 - `"sampling_seconds"` inside 300 s → **claim B**. At ~240 s stop and escalate: raising the cap means
   changing `EXECUTION_SECONDS`, the endpoint `executionTimeout`, the TTL and `STALE_SECONDS` together.
 
+For A and B, check **which provider served the job**. The production constants live in the shipped
+handler, which only the RunPod image and the Modal *deployment* run — the POC Modal app under
+`lab/poc-scripts/modal_apps/` is a different program that takes the arm as an argument. If the job was
+served by RunPod, `glue.sampler.completed` must carry both fields; confirm the endpoint digest first
+(Step 2), otherwise an `arm` field cannot appear at all.
+
 Then confirm the attempt's `search_source` is `instrumental_stem` (never `incoming_mix`). For **claim C**,
 use a staging-only pair and remove its stem — **do not delete a real catalog stem**, since rebuilding
 one costs a paid separation. A cheaper equivalent: point a throwaway row or prefix at a nonexistent
@@ -187,8 +238,18 @@ released with no paid spend, and the webapp copy
   as the deploy requirement is the pre-change doc text.
 - **`analysis_url` is a tailnet IP, not localhost.** `localhost:8000` refuses even when the service is
   healthy, because the published port binds `SOW_BIND_IP`.
-- **The RunPod arm check is deliberate.** A POC RunPod take failing with
-  `Worker reported arm None weight None` means step 2 has not happened yet.
+- **The RunPod arm check is deliberate, but "arm None" is not the first failure you will hit.**
+  `/opt/sow/.env` sets `SIMDPS_POC_R2_BUCKET=sow-simdps`, while the live endpoint reports
+  `SIMDPS_R2_BUCKET=stream-of-worship`. `runpod_glue_fixture.py` therefore exits **20**
+  ("Endpoint SIMDPS_R2_BUCKET=… does not match staging bucket …") before it ever reaches the arm check,
+  unless you pass `--allow-production-bucket`. Only after that does the stale image surface as
+  `Worker reported arm None weight None`. Diagnose in that order.
+- **Prove the production arm through `--provider runpod`, not `--provider modal`.**
+  `gen_glue_simdps.py --provider modal` calls the POC app
+  `lab/poc-scripts/modal_apps/simdps_inpaint_app.py`, which takes `arm`/`candidate_weight` as arguments
+  and **never imports `delivery/simdps-worker/handler.py`**. A POC Modal take therefore proves nothing
+  about the production constants. Only the RunPod path drives the shipped handler, via
+  `runpod_glue_fixture.py`.
 
 ## Rollback
 
