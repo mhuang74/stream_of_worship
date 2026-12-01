@@ -68,6 +68,9 @@ _Avoid_: transition point, seam, boundary
 A generated instrumental segment that joins two arranged Songs or opens or closes a Songset. The user-facing terms are **Generated Transition** in English and **生成轉場** in Traditional Chinese.
 _Avoid_: generated bridge, segue, fill
 
+**Generated Transition Edge**:
+An audio splice between a Generated Transition and the adjacent arranged Recording. A take at a Junction has two edges. A take at a Songset Intro or Outro has one edge next to its Recording.
+
 **Glue Descriptor**:
 The canonical content-addressed identity of one Junction's generation inputs: the v2 payload of model, prompt version, excerpt seconds, beats, incoming tempo, and both sides' Recording content hash and Arrangement Steps. Two Junctions with byte-identical canonical descriptor JSON share one descriptor key; titles, Lyrics, ids, locale, and labels never enter it.
 _Avoid_: glue key, cache key, hash

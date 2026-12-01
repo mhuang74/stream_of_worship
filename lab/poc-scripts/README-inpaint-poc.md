@@ -40,6 +40,32 @@ uv run --project lab/poc-scripts --extra audio_inpaint \
 
 It reads each run's `index.json` and its `clips/`/`bridges/` files, so it only works on a machine holding the runs.
 
+## Generated Transition edge review
+
+The review for **Monday Worship - Arranged** compares eight splice treatments on fixed
+eight-beat ElevenLabs and SimDPS takes at the intro, both junctions, and outro.
+The source cache and submission receipts live under the ignored review output root.
+Rebuild the listening page from that cache without calling providers.
+
+```bash
+uv run --project lab/poc-scripts --python 3.11 --extra audio_inpaint --extra elevenlabs_glue \
+  --with psycopg2-binary python lab/poc-scripts/transition_edge_review.py
+
+review_root=lab/poc-scripts/output/transition-edge-review/oQLbFBCtkoeWRMewz5cja
+uv run --project delivery/render-worker python lab/poc-scripts/depop_render.py \
+  --serve-only --out-dir "$review_root/site" --host "$(tailscale ip -4)" --port 8099
+```
+
+`prepare_transition_edge_review.py`, in the same Python 3.11 environment, snapshots
+the saved arrangement and downloads the three pinned raw ElevenLabs responses.
+The explicit `--generate elevenlabs` and `--generate simdps` modes make the additional
+provider requests. Existing receipts prevent repeat submissions in the same output root.
+Serve `site/` to expose the listening clips and manifest over the tailnet.
+
+The manifest uses half-open sample frame ranges at 44.1 kHz. A hard splice has equal
+edge start and end frames. A cross-fade reports the interval where both sources play.
+The browser keys scores to the render fingerprint and includes every clip in Download JSON.
+
 ## gen_seam_inpaint_acestep.py — seam bridges and the production gap
 
 Builds a montage from the *entire arranged audio* of both sides of every seam plus a hole of digital silence where the seam is, has a deployed Modal app repaint only the hole, gain-stages the result from the outgoing to the incoming level, and splices it between samples of the original recordings. `--mode bridge` repaints an 8 s or 16 s replacement bridge; `--mode gap` repaints only the production 2-beat gap (1.393 s at B's 86.13281 BPM) and applies the onset-based `trim`/`grid` timing correction. `--engine` selects `base` (`acestep-v15-base`, 64 steps, ADG, shift 1.0 — the quality default), `turbo` (`acestep-v15-turbo`, 8 steps, run2/run3's model) or `sa3` (`sa3-medium`, 8 steps, no key/bpm/reference fields).

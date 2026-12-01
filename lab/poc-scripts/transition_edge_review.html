@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generated Transition edge review</title>
+<style>
+  :root {
+    font-family: system-ui, sans-serif;
+    color: #eef2ee;
+    background: #111814;
+    color-scheme: dark;
+    --panel: #1b2520;
+    --border: #3d4e44;
+    --muted: #bdccc2;
+    --accent: #c6f0a7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 76rem; margin: auto; padding: 2.5rem clamp(.75rem, 4vw, 3rem); }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+  h1, h2, h3, h4, p { margin: 0; }
+  h1 { font-size: clamp(1.8rem, 5vw, 3rem); letter-spacing: -.04em; }
+  h2 { font-size: clamp(1.2rem, 3vw, 1.6rem); }
+  h3, h4 { font-size: 1rem; }
+  .muted { color: var(--muted); margin-top: .4rem; line-height: 1.5; }
+  nav { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin: 1.5rem 0 2.5rem; }
+  a { color: var(--accent); text-underline-offset: .22em; }
+  section { margin-block: 2rem 3rem; }
+  .location-label { color: var(--accent); margin-bottom: .35rem; }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+  .method { margin-top: .9rem; }
+  .method h3 { margin-bottom: .5rem; }
+  article { background: var(--panel); border: 1px solid var(--border); border-radius: .6rem; padding: clamp(.45rem, 2vw, .95rem); }
+  article.active { border-color: var(--accent); }
+  audio { width: 100%; min-width: 0; display: block; margin-block: .6rem; }
+  button, select, textarea { font: inherit; }
+  button { cursor: pointer; border: 1px solid var(--border); border-radius: .4rem; background: #26372d; color: inherit; padding: .45rem .65rem; }
+  button:hover { border-color: var(--accent); }
+  #download { background: var(--accent); color: #142312; font-weight: 650; }
+  .buttons { display: flex; flex-wrap: wrap; gap: .35rem; }
+  .buttons button { font-size: .81rem; }
+  label { display: grid; gap: .25rem; font-size: .84rem; color: var(--muted); margin-top: .65rem; }
+  textarea, select { width: 100%; padding: .35rem; border: 1px solid var(--border); border-radius: .35rem; background: #121b16; color: #eef2ee; }
+  textarea { resize: vertical; min-height: 3.6rem; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #status:empty { display: none; }
+  #status { padding: .65rem; background: var(--panel); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Generated Transition edge review</h1>
+      <p class="muted"><span id="songset"></span> · 8 beats</p>
+    </div>
+    <button type="button" id="download">Download JSON</button>
+  </header>
+  <nav id="locations" aria-label="Listening locations"></nav>
+  <p id="status" role="status"></p>
+  <div id="review"></div>
+</main>
+<script type="application/json" id="manifest">__REVIEW_MANIFEST__</script>
+<script>
+"use strict";
+
+const manifest = JSON.parse(document.querySelector("#manifest").textContent);
+const storageKey = "sow-transition-edge-review:" + manifest.renderFingerprint;
+const status = document.querySelector("#status");
+const review = document.querySelector("#review");
+const locations = document.querySelector("#locations");
+let ratings = loadRatings();
+let playing = null;
+let excerpt = null;
+document.querySelector("#songset").textContent = manifest.songsetName;
+
+function loadRatings() {
+  try {
+    return JSON.parse(localStorage.getItem(storageKey)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRating(id, fields) {
+  const saved = loadRatings();
+  ratings = {...ratings, ...saved, [id]: {...ratings[id], ...saved[id], ...fields}};
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(ratings));
+  } catch {
+    status.textContent = "Browser storage is unavailable. Download JSON to keep these ratings.";
+  }
+}
+
+function element(tag, parent, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+
+function selectPlayer(audio) {
+  if (playing === audio) return;
+  if (playing) {
+    playing.pause();
+    playing.closest("article").classList.remove("active");
+  }
+  playing = audio;
+}
+
+function replayEdge(audio, edge, clip) {
+  selectPlayer(audio);
+  const from = Math.max(0, edge.startFrame / manifest.sampleRate - 1.5);
+  const to = Math.min(clip.seconds, edge.endFrame / manifest.sampleRate + 1.5);
+  excerpt = {audio, from, to};
+  if (audio.readyState > 0) audio.currentTime = from;
+  audio.play().catch(error => {
+    if (error.name !== "AbortError" && playing === audio) {
+      status.textContent = "Could not play " + audio.closest("article").ariaLabel + ".";
+    }
+  });
+}
+
+function renderVariant(parent, take, variant, control, controlPlayer) {
+  const card = element("article", parent);
+  card.dataset.clipId = variant.id;
+  const name = take.providerLabel + " · " + variant.label;
+  card.setAttribute("aria-label", name);
+  element("h4", card, take.providerLabel);
+  const audio = element("audio", card);
+  audio.src = variant.clip.file;
+  audio.controls = true;
+  audio.preload = "none";
+  audio.setAttribute("aria-label", name);
+  audio.addEventListener("play", () => {
+    if (excerpt && excerpt.audio !== audio) excerpt = null;
+    selectPlayer(audio);
+    card.classList.add("active");
+  });
+  audio.addEventListener("pause", () => card.classList.remove("active"));
+  audio.addEventListener("loadedmetadata", () => {
+    if (excerpt?.audio === audio) audio.currentTime = excerpt.from;
+  });
+  audio.addEventListener("timeupdate", () => {
+    if (excerpt?.audio === audio && audio.currentTime >= excerpt.to) {
+      audio.pause();
+      excerpt = null;
+    }
+  });
+
+  const tools = element("div", card, "", "buttons");
+  for (const edge of variant.edges) {
+    const label = edge.id === "entrance" ? "entrance" : "exit";
+    const replay = element("button", tools, "Replay " + label);
+    replay.addEventListener("click", () => replayEdge(audio, edge, variant.clip));
+    if (controlPlayer) {
+      const reference = element("button", tools, "Control " + label);
+      const controlEdge = control.edges.find(({id}) => id === edge.id);
+      reference.addEventListener("click", () => replayEdge(controlPlayer, controlEdge, control.clip));
+    }
+  }
+
+  const score = element("select", element("label", card, "Overall score"));
+  element("option", score, "Unscored").value = "";
+  for (let i = 1; i <= 5; i++) element("option", score, String(i)).value = String(i);
+  score.value = ratings[variant.id]?.score ?? "";
+  score.addEventListener("change", () => saveRating(variant.id, {
+    score: score.value === "" ? null : Number(score.value)
+  }));
+  const notes = element("textarea", element("label", card, "Notes"));
+  notes.rows = 2;
+  notes.value = ratings[variant.id]?.notes ?? "";
+  notes.addEventListener("input", () => saveRating(variant.id, {notes: notes.value}));
+  return audio;
+}
+
+for (const location of manifest.locations) {
+  const section = element("section", review);
+  section.id = location.id;
+  const heading = location.id.startsWith("junction-")
+    ? "Junction " + location.id.split("-")[1]
+    : location.id[0].toUpperCase() + location.id.slice(1);
+  element("a", locations, heading).href = "#" + location.id;
+  element("p", section, heading, "location-label");
+  element("h2", section, location.label);
+  const controlPlayers = [];
+  for (let i = 0; i < location.takes[0].variants.length; i++) {
+    const method = element("div", section, "", "method");
+    element("h3", method, location.takes[0].variants[i].label);
+    const row = element("div", method, "", "pair");
+    location.takes.forEach((take, index) => {
+      const audio = renderVariant(row, take, take.variants[i], take.variants[0], controlPlayers[index]);
+      if (take.variants[i].method === "control") controlPlayers[index] = audio;
+    });
+  }
+}
+
+document.querySelector("#download").addEventListener("click", () => {
+  const result = structuredClone(manifest);
+  result.exportedAt = new Date().toISOString();
+  for (const location of result.locations) {
+    for (const take of location.takes) {
+      for (const variant of take.variants) {
+        variant.score = ratings[variant.id]?.score ?? null;
+        variant.notes = ratings[variant.id]?.notes ?? "";
+      }
+    }
+  }
+  const data = new Blob([JSON.stringify(result, null, 2) + "\n"], {type: "application/json"});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(data);
+  link.download = "transition-edge-review-" + manifest.renderFingerprint.slice(0, 12) + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+</script>
+</body>
+</html>
