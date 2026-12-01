@@ -1,16 +1,16 @@
 # Graph Report - stream_of_worship  (2026-12-01)
 
 ## Corpus Check
-- 1225 files · ~1,290,864 words
+- 1225 files · ~1,290,899 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 15087 nodes · 32025 edges · 613 communities (501 shown, 112 thin omitted)
+- 15087 nodes · 32025 edges · 616 communities (504 shown, 112 thin omitted)
 - Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 1316 edges (avg confidence: 0.9)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9bac8396`
+- Built from commit: `be75a26a`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -46,10 +46,10 @@
 - RenderViewModel
 - gen_gap_fill_sa3.py
 - Additional Fields (`add_opt1`, `add_opt2`)
-- auth.ts
+- cache/route.ts
 - glue_excerpts.py
 - quote.ts
-- settings/route.ts
+- auth.ts
 - dashboard.ts
 - PostgreSQL on Neon — Database Layer Architecture
 - AudioPlayerContext.tsx
@@ -72,7 +72,7 @@
 - SongCandidate
 - SongsetListenContext.tsx
 - createSowPlayerView
-- constants.ts
+- HomePageClient.tsx
 - arrangement-persistence.test.ts
 - glue-tc-journey.test.ts
 - LyricsPreviewScreen
@@ -91,7 +91,7 @@
 - editor/screen.py
 - dispatcher.ts
 - ArrangementEditorSheet.tsx
-- PlaybackService
+- .play
 - AboutPage.tsx
 - frame_renderer.py
 - GenerationScreen
@@ -110,7 +110,7 @@
 - AssetFetcher
 - createSongsetAudioSession
 - POC Scripts Summary
-- TransitionGenerationService
+- SoundFile
 - ✅ Completed Components
 - Neon
 - LRCEditorScreen
@@ -140,7 +140,7 @@
 - eval_lrc.py
 - .__init__
 - Stream of Worship — Render Worker
-- LyricJumpList.tsx
+- SongsetEditor.tsx
 - harmony.py
 - SowApp
 - ComponentDetailPanel
@@ -155,7 +155,7 @@
 - presentation-api.d.ts
 - analyze_sections.py
 - sow_render_worker/db.py
-- token.test.ts
+- postgres-glue-jobs.smoke.test.ts
 - generate_transitions.py
 - validation.py
 - ValueError
@@ -186,7 +186,7 @@
 - align_lyrics
 - SongCatalogLoader
 - populate_songs_batch.py
-- test_transition_generation
+- constants.ts
 - PlaybackService
 - AppState
 - lyrics_sections.py
@@ -216,7 +216,7 @@
 - lyrics-review/route.ts
 - SowPlaybackService
 - AuthRepository
-- songset_constructor/db.py
+- main
 - acestep_repaint_app.py
 - Song
 - sow_render_worker/audio_engine.py
@@ -240,7 +240,7 @@
 - SongsetClient
 - _common.py
 - aws-up-glue.sh
-- main
+- ._notify
 - LRC Job Flow
 - Future Commands (Phase 2+)
 - FakeMediaPlayerFacade
@@ -272,7 +272,7 @@
 - ApiFatalError
 - glue_delivery.py
 - Development Roadmap
-- db/favorites.ts
+- ModalStemSeparatorClient
 - downbeats_app.py
 - PlaybackService
 - render-snapshot.test.ts
@@ -368,7 +368,7 @@
 - log-client-error/route.ts
 - vercel-glue-routes.test.ts
 - Media3PlayerController
-- chart_disputed_strip
+- octave_normalize
 - @base-ui/react
 - AuthValidation
 - audio.test.ts
@@ -419,7 +419,7 @@
 - compare_asr_backends.py
 - convert
 - Json
-- .add_transition
+- transcribe_audio
 - @types/react-dom
 - chat_model_kwargs
 - marketing/postcss.config.mjs
@@ -501,7 +501,7 @@
 - share-token-cast-expiry.test.ts
 - Semantic Song Search — Architecture & Review
 - controller-page.test.tsx
-- main
+- glue-notifications/route.ts
 - RunConfig
 - Soft-Delete Behavior Across Catalog and Songsets
 - songset_constructor/cache.py
@@ -515,7 +515,7 @@
 - FakeSettingsRepository
 - Marketing Site (`sow-marketing`)
 - r2_backup.py
-- SoundFile
+- app/main.py
 - MLXQwen3TTS
 - share/route.test.ts
 - write_report_json
@@ -558,16 +558,20 @@
 - Troubleshooting
 - Agent Instructions: Populate Songs with Audio and Lyrics
 - Quick Start
-- DashScope Qwen3 ASR Setup (Optional)
-- @aws-sdk/client-s3
+- _save_base64
+- discovery.ts
+- overrides.test.ts
 - Issue tracker: GitHub
 - Phase A evidence: no-paid-call Glue journey (issue #323)
 - 3. Worship Arc & Themes (§1)
 - 5. Key & Harmonic Compatibility (§3)
+- Lyrics Review Workflows
 - POC Analysis Setup
 - SimDPS production arm: solo_lowpass on the instrumental stem
 - How to evaluate results
 - Agent Guide: Songset Constructor — Generating and Evaluating Diverse Songsets
+- API Endpoints
+- openai
 - 10. Dead-end Songs & Relaxation Ladder (§5.5)
 - zh-Hant 翻譯風格指南（Stream of Worship webapp UI）
 - index.ts
@@ -607,7 +611,6 @@
 - triage-labels.md
 - offline-playback.test.ts
 - .update
-- app/utils/__init__.py
 
 ## God Nodes (most connected - your core abstractions)
 1. `DatabaseClient` - 202 edges
@@ -636,7 +639,7 @@
 ## Import Cycles
 - 3-file cycle: `delivery/webapp/src/lib/db/songsets.ts -> delivery/webapp/src/lib/glue/boundaries.ts -> delivery/webapp/src/lib/glue/resolve.ts -> delivery/webapp/src/lib/db/songsets.ts`
 
-## Communities (613 total, 112 thin omitted)
+## Communities (616 total, 112 thin omitted)
 
 ### Community 0 - "sow_lab_app/main.py"
 Cohesion: 0.04
@@ -644,23 +647,23 @@ Nodes (70): AppConfig, ensure_app_config_exists(), get_app_config_dir(), get_app
 
 ### Community 1 - "db/songsets.ts"
 Cohesion: 0.03
-Nodes (117): GET(), RouteParams, POST(), arrangementStepSchema, PUT(), putArrangementSchema, songArrangementSchema, POST() (+109 more)
+Nodes (109): GET(), RouteParams, POST(), arrangementStepSchema, PUT(), putArrangementSchema, songArrangementSchema, POST() (+101 more)
 
 ### Community 2 - "cn"
 Cohesion: 0.05
 Nodes (92): LoginPage(), handleSubmit(), validate(), RegisterPage(), handleSubmit(), validate(), NOTE: server component — this page verifies the token, performs the Brevo, ValidatedPage() (+84 more)
 
 ### Community 3 - "RenderPageClient.tsx"
-Cohesion: 0.07
-Nodes (32): RenderPage(), serializeJob(), RenderForm, RenderJobData, RenderPageClient(), RenderPageClientProps, RenderState, SongsetData (+24 more)
+Cohesion: 0.08
+Nodes (30): RenderPage(), serializeJob(), RenderForm, RenderJobData, RenderPageClient(), RenderPageClientProps, RenderState, SongsetData (+22 more)
 
 ### Community 4 - "._last_modified_to_str"
 Cohesion: 0.11
 Nodes (12): R2PrefixSummary, Summary of objects under an R2 prefix., Validate and normalize a full recording hash prefix., Return the exact R2 prefix for a recording hash., List objects under an exact recording prefix using 100-object pages., Delete all objects under an exact recording prefix in 100-object batches., List objects under ``{prefix}/stems/`` for a recording. Args: prefix:…, Delete all objects under ``{prefix}/stems/`` in 100-object batches. Args:… (+4 more)
 
 ### Community 5 - "bpm_agreement_report.py"
-Cohesion: 0.10
-Nodes (46): Figure, bpm_bucket_kmeans(), bpm_bucket_nominal(), build_crosstab_text(), build_html_report(), chart_consensus_radius_hist(), chart_cps_bpm_diagonal_bars(), chart_cps_vs_bpm_scatter() (+38 more)
+Cohesion: 0.11
+Nodes (37): bpm_bucket_kmeans(), bpm_bucket_nominal(), build_crosstab_text(), build_html_report(), chart_cps_bpm_diagonal_bars(), chart_cps_vs_bpm_scatter(), chart_v5_cps_bar(), chart_v5_error_scatter() (+29 more)
 
 ### Community 6 - "ndarray"
 Cohesion: 0.14
@@ -684,15 +687,15 @@ Nodes (59): cache_file_name(), canonical_line_snap(), _combined_score(), compute
 
 ### Community 11 - "sow_analysis/main.py"
 Cohesion: 0.02
-Nodes (121): FastAPI, HTMLResponse, Service configuration using pydantic-settings., Stream of Worship Analysis Service., _format_setting_value(), lifespan(), main(), get (+113 more)
+Nodes (108): FastAPI, HTMLResponse, Service configuration using pydantic-settings., Stream of Worship Analysis Service., _format_setting_value(), lifespan(), main(), get (+100 more)
 
 ### Community 12 - "useLocaleContext"
 Cohesion: 0.04
-Nodes (69): ResetPasswordForm(), handleSubmit(), validate(), formatDuration(), PublicSongsetItem, ShareData, SharePage(), ADR-0009 (+61 more)
+Nodes (57): ResetPasswordForm(), handleSubmit(), validate(), formatDuration(), PublicSongsetItem, ShareData, SharePage(), ADR-0009 (+49 more)
 
 ### Community 13 - "ControllerPlayer.tsx"
-Cohesion: 0.04
-Nodes (49): BrowseSheet, formatTime(), LyricsReviewSheet(), LyricsReviewSheetProps, TABS, TabType, canDocumentFullscreenSnapshot(), canVideoFullscreenSnapshot() (+41 more)
+Cohesion: 0.03
+Nodes (57): BrowseSheet, BottomNav(), Header(), formatTime(), LyricsReviewSheet(), LyricsReviewSheetProps, TABS, TabType (+49 more)
 
 ### Community 14 - "situation.ts"
 Cohesion: 0.09
@@ -703,8 +706,8 @@ Cohesion: 0.04
 Nodes (53): construct_songset(), _dedupe_songset_name(), _format_duration(), _pick_song_interactive(), Console, Recording, Song, Helper functions for ``sow-admin songset create``. Split off from… (+45 more)
 
 ### Community 16 - "ShareDialog.tsx"
-Cohesion: 0.10
-Nodes (19): ShareDialog, ShareDialog, ShareDialog, LyricsEditor(), LyricsEditorProps, formatBytes(), formatLimit(), ShareDialog() (+11 more)
+Cohesion: 0.07
+Nodes (27): ShareDialog, ShareDialog, ShareDialog, LyricsEditor(), LyricsEditorProps, formatBytes(), formatLimit(), ShareDialog() (+19 more)
 
 ### Community 17 - "compare_bpm_libraries.py"
 Cohesion: 0.08
@@ -735,8 +738,8 @@ Cohesion: 0.03
 Nodes (81): _display_stats(), _get_db_client(), init_db(), _mask_url(), command, Path, Database commands for sow-admin. Provides CLI commands for database…, Print the connection info table; return True if the database is reachable. (+73 more)
 
 ### Community 24 - "renderWithLocale"
-Cohesion: 0.02
-Nodes (104): ForgotPasswordPage(), handleSubmit(), validate(), geistMono, geistSans, metadata, ResetPasswordPage(), DEFAULT_SETTINGS (+96 more)
+Cohesion: 0.03
+Nodes (69): ForgotPasswordPage(), handleSubmit(), validate(), ResetPasswordPage(), DEFAULT_SETTINGS, fetchSettings(), SettingsPage(), loadSettings() (+61 more)
 
 ### Community 25 - "FakeSongsetsRepository"
 Cohesion: 0.05
@@ -747,8 +750,8 @@ Cohesion: 0.05
 Nodes (65): generation_duration_ms(), Boundary length in beats, with the legacy API minimum for Junctions., Bounded, leak-free failure detail for durable Glue jobs. One sanitizer for…, Collapse a failure detail to a short, leak-free sentence., sanitize_detail(), build_boundary_compose_request(), build_compose_request(), create_provider_from_env() (+57 more)
 
 ### Community 27 - "ReadOnlyClient"
-Cohesion: 0.04
-Nodes (44): main(), Try to download LRC content from R2. Returns None if unavailable., _try_r2_lrc(), _keyword_search(), main(), _pgvector_search(), Semantic search using pgvector or theme-vocab fallback., Generate embedding for query and search via pgvector cosine distance. (+36 more)
+Cohesion: 0.03
+Nodes (63): main(), Try to download LRC content from R2. Returns None if unavailable., _try_r2_lrc(), _keyword_search(), main(), _pgvector_search(), Semantic search using pgvector or theme-vocab fallback., Generate embedding for query and search via pgvector cosine distance. (+55 more)
 
 ### Community 28 - "RenderViewModel"
 Cohesion: 0.18
@@ -762,9 +765,9 @@ Nodes (50): modal_client(), base_record(), beat_two_peak_ms(), _card(), correct_
 Cohesion: 0.02
 Nodes (81): Additional Fields (`add_opt1`, `add_opt2`), Apollo Enhancers — `sep_type=51`, Aspiration (by Sucial) — `sep_type=50`, AudioSR (Super Resolution) — `sep_type=59`, BandIt Plus — `sep_type=36`, BandIt v2 — `sep_type=45`, Bark (Speech Gen) — `sep_type=115`, BS Roformer (vocals, instrumental) — `sep_type=40` (+73 more)
 
-### Community 31 - "auth.ts"
-Cohesion: 0.05
-Nodes (36): { GET, POST }, GET(), DELETE(), GET(), GET(), GET(), RouteParams, ListenPage() (+28 more)
+### Community 31 - "cache/route.ts"
+Cohesion: 0.28
+Nodes (6): DELETE(), GET(), completedJob, mockFindFirst, mockSelectHashes, sessionUser
 
 ### Community 32 - "glue_excerpts.py"
 Cohesion: 0.08
@@ -774,13 +777,13 @@ Nodes (57): build_boundary_descriptor(), build_descriptor(), canonical_json(), c
 Cohesion: 0.04
 Nodes (69): beatsSchema, dynamic, GET(), querySchema, canonicalJson(), canonicalNumberText(), CanonicalObject, canonicalSixDp() (+61 more)
 
-### Community 34 - "settings/route.ts"
-Cohesion: 0.09
-Nodes (23): DEFAULTS, GET(), PUT(), VALID_FONT_PRESETS, VALID_FONTS, VALID_RESOLUTIONS, userSettings, isVideoTemplate() (+15 more)
+### Community 34 - "auth.ts"
+Cohesion: 0.05
+Nodes (48): { GET, POST }, DEFAULTS, GET(), PUT(), VALID_FONT_PRESETS, VALID_FONTS, VALID_RESOLUTIONS, GET() (+40 more)
 
 ### Community 35 - "dashboard.ts"
-Cohesion: 0.14
-Nodes (16): loadPage(), RootLayout(), HomePage(), SongsetEditorPage(), SongsetsPage(), getCommunityFavoriteSample(), getDashboardStats(), getRecentFavoriteSongs() (+8 more)
+Cohesion: 0.12
+Nodes (22): addFavoriteSchema, GET(), POST(), DELETE(), loadPage(), FavoritesPage(), ListenPage(), HomePage() (+14 more)
 
 ### Community 36 - "PostgreSQL on Neon — Database Layer Architecture"
 Cohesion: 0.05
@@ -788,7 +791,7 @@ Nodes (41): 10.1 Pooled DSN, 10.2 Cold-Start Behavior, 10.3 Connection Limits, 1
 
 ### Community 37 - "AudioPlayerContext.tsx"
 Cohesion: 0.04
-Nodes (67): AudioPlayerBar(), LyricsErrorFallback(), GlobalAudioPlayerProps, PlaybarRouteGuard(), PlayerDock(), LocateSongsetsPopover(), LyricsErrorBoundary, Props (+59 more)
+Nodes (61): geistMono, geistSans, metadata, AudioPlayerBar(), LyricsErrorFallback(), GlobalAudioPlayer(), GlobalAudioPlayerProps, PlaybarRouteGuard() (+53 more)
 
 ### Community 38 - "gen_seam_inpaint_acestep.py"
 Cohesion: 0.11
@@ -799,12 +802,12 @@ Cohesion: 0.05
 Nodes (32): PlaylistScreen, AppState, PlaybackService, SongCatalogLoader, TransitionGenerationService, Vertical, Screen for building multi-song playlists. Layout: - Header: Playlist name and…, Refresh song library table with current search and page. (+24 more)
 
 ### Community 40 - "SongsetEditorClient.tsx"
-Cohesion: 0.03
-Nodes (114): applyItemWriteDetail(), applySavedArrangement(), ArrangementDetailFields, hasRecordingAnalysis(), ItemWriteDetail, readArrangementDetail(), readBeats(), readSections() (+106 more)
+Cohesion: 0.02
+Nodes (119): ApiResponse, ApiSongset, applyItemWriteDetail(), applySavedArrangement(), ArrangementDetailFields, hasRecordingAnalysis(), ItemWriteDetail, readArrangementDetail() (+111 more)
 
 ### Community 41 - "job-manager.ts"
-Cohesion: 0.08
-Nodes (39): DELETE(), GET(), createRenderJobSchema, isActiveRenderJobConflict(), POST(), songsets, ARRANGEMENT_UNAVAILABLE_OR_STALE_MESSAGE, normalizeFontFamily() (+31 more)
+Cohesion: 0.09
+Nodes (38): DELETE(), GET(), createRenderJobSchema, isActiveRenderJobConflict(), POST(), ARRANGEMENT_UNAVAILABLE_OR_STALE_MESSAGE, normalizeFontFamily(), SONGSET_MAX_DURATION_SECONDS (+30 more)
 
 ### Community 42 - "maintenance.py"
 Cohesion: 0.14
@@ -866,9 +869,9 @@ Nodes (30): SongsetData, ListenRequest, ListenSongsetPayload, SongsetListenConte
 Cohesion: 0.18
 Nodes (17): attachPlayerViewDiagnostics(), View, configureSowPlayerView(), createSowPlayerView(), Context, Player, PlaybackDiagnostics, SowPlayerViewMode (+9 more)
 
-### Community 57 - "constants.ts"
-Cohesion: 0.04
-Nodes (96): FavoritesClient(), FavoritesClientProps, HomePageClient(), HomePageClientProps, DiscoveryResponse, DiscoverySong, ListenClient(), ListenClientProps (+88 more)
+### Community 57 - "HomePageClient.tsx"
+Cohesion: 0.06
+Nodes (67): FavoritesClient(), FavoritesClientProps, HomePageClient(), HomePageClientProps, DiscoveryResponse, DiscoverySong, ListenClient(), ListenClientProps (+59 more)
 
 ### Community 58 - "arrangement-persistence.test.ts"
 Cohesion: 0.09
@@ -942,9 +945,9 @@ Nodes (30): dispatchGlueMessage(), getGlueWorkerMode(), GlueDispatchMessage, Glu
 Cohesion: 0.04
 Nodes (88): LyricsResponse, ApiSongsetItem, ArrangementEditorSheet, CURSOR_LEAD_SECONDS, LyricsLinesPanel(), LyricsLinesPanelProps, LyricsLineView, PlayerLyricsPanel() (+80 more)
 
-### Community 76 - "PlaybackService"
-Cohesion: 0.06
-Nodes (23): PlaybackService, Path, Get current playback state., Check if currently playing., Get currently loaded file., Get duration of current file in seconds., Get current position in seconds., Get current playback position information. Returns: PlaybackPosition with… (+15 more)
+### Community 76 - ".play"
+Cohesion: 0.13
+Nodes (10): Path, Get currently loaded file., Update state and notify listeners., Load an audio file for playback. Args: file_path: Path to audio file Returns:…, Coroutine generator that yields audio chunks as requested by miniaudio. This…, Start or resume playback. Args: file_path: File to play (if not already loaded)…, Pause playback. Returns: True if paused successfully, Resume paused playback. Returns: True if resumed successfully (+2 more)
 
 ### Community 77 - "AboutPage.tsx"
 Cohesion: 0.11
@@ -983,8 +986,8 @@ Cohesion: 0.05
 Nodes (54): Analysis service external integrations., _is_quota_exhausted(), MvsepClient, MvsepClientError, MvsepNonRetriableError, MvsepParsingError, MvsepQueueFullError, MvsepTimeoutError (+46 more)
 
 ### Community 86 - "nodes.py"
-Cohesion: 0.13
-Nodes (37): event(), Trace event helpers for graph nodes., build_graph(), Build the songset constructor graph., choose_checkpointer(), Checkpointer selection — always InMemorySaver for v3., build_chat_model(), LLM construction and structured-output helpers. (+29 more)
+Cohesion: 0.17
+Nodes (32): build_graph(), Build the songset constructor graph., choose_checkpointer(), Checkpointer selection — always InMemorySaver for v3., build_chat_model(), LLM construction and structured-output helpers., structured(), beam_seed_candidates() (+24 more)
 
 ### Community 87 - "devDependencies"
 Cohesion: 0.05
@@ -1018,9 +1021,9 @@ Nodes (36): clamp(), createSongsetAudioSession(), clockPosition(), destroy(), do
 Cohesion: 0.05
 Nodes (37): `analyze_feedback.py`, `analyze_sections.py`, Audio Analysis Scripts, Common Pattern: LRC Generation, Common Pattern: Transition Generation, Data Flow Diagrams, `find_test_song.py`, `gen_clean_vocal_stem.py` (+29 more)
 
-### Community 95 - "TransitionGenerationService"
-Cohesion: 0.11
-Nodes (23): create_logarithmic_fade_in(), create_logarithmic_fade_out(), get_stem_folder_name(), ndarray, Path, Song, Get path to stems folder for a song. Args: song_filename: The song filename…, Load all stem files from a folder. Args: stems_path: Path to folder containing… (+15 more)
+### Community 95 - "SoundFile"
+Cohesion: 0.05
+Nodes (47): Song and Section data models., Format seconds as MM:SS., Format section for display: 'Chorus (1:23-2:10, 47s)'., Represents a song with metadata and sections., Initialize default values., Return unique identifier for the song., Represents a section within a song., Return formatted display name with BPM and key. (+39 more)
 
 ### Community 96 - "✅ Completed Components"
 Cohesion: 0.05
@@ -1048,7 +1051,7 @@ Nodes (31): AppConfig, Initialize the application. Args: config: Application con
 
 ### Community 102 - "dependencies"
 Cohesion: 0.06
-Nodes (35): @aws-sdk/client-sqs, @aws-sdk/s3-request-presigner, dependencies, @aws-sdk/client-sqs, @aws-sdk/s3-request-presigner, class-variance-authority, @dnd-kit/utilities, nanoid (+27 more)
+Nodes (35): @aws-sdk/client-s3, @aws-sdk/client-sqs, @aws-sdk/s3-request-presigner, dependencies, @aws-sdk/client-s3, @aws-sdk/client-sqs, @aws-sdk/s3-request-presigner, class-variance-authority (+27 more)
 
 ### Community 103 - "gen_lrc_qwen3_asr_onnx.py"
 Cohesion: 0.09
@@ -1115,8 +1118,8 @@ Cohesion: 0.11
 Nodes (11): Any, Add a song to the catalog. Args: song: Song to add, Song metadata from the catalog., Get a song by ID. Args: song_id: Song ID to look up Returns: Song if found,…, Find songs matching a theme. Args: theme: Theme to search for Returns: List of…, Find songs by tempo category. Args: category: Tempo category (fast, medium,…, Filter songs by BPM range. Args: min_bpm: Minimum BPM max_bpm: Maximum BPM…, Get formatted display name. (+3 more)
 
 ### Community 119 - "songs.ts"
-Cohesion: 0.06
-Nodes (71): GET(), GET(), AlbumFilterSchema, POST(), RequestSchema, FavoritesPage(), sql, FavoriteContext (+63 more)
+Cohesion: 0.07
+Nodes (68): GET(), GET(), AlbumFilterSchema, POST(), RequestSchema, sql, FavoriteContext, loadFavoriteContext() (+60 more)
 
 ### Community 120 - "depop_render.py"
 Cohesion: 0.10
@@ -1138,9 +1141,9 @@ Nodes (14): CurrentLyricDisplay, PlaybackBar, PreviewBanner, ComposeResult, Play
 Cohesion: 0.05
 Nodes (38): 1. User Request, 2. Next.js API Route (`delivery/webapp/src/app/api/render-jobs/route.ts`), 3. SQS Queue (`sow-render-jobs`), 4. Lambda Handler (`lambda_handler.py`), 5. Render Pipeline (`pipeline.py`), 6. Progress Tracking (Pull-Based), 7. Orphan Recovery, Architecture (+30 more)
 
-### Community 125 - "LyricJumpList.tsx"
-Cohesion: 0.14
-Nodes (13): chipsForSituation(), LyricsFeedbackRow(), LyricsFeedbackRowProps, LyricsSituationKind, CURSOR_COLORS, LyricJumpList(), FeedbackRating, FeedbackReason (+5 more)
+### Community 125 - "SongsetEditor.tsx"
+Cohesion: 0.06
+Nodes (43): FavoriteButton(), FavoriteButtonProps, ADR-0002, RenderStatusBadgeProps, STATE_CONFIG, escapeCssSelectorValue(), SongList(), SongListItem (+35 more)
 
 ### Community 126 - "harmony.py"
 Cohesion: 0.18
@@ -1179,8 +1182,8 @@ Cohesion: 0.07
 Nodes (27): 1. Write the stems the arms need, 2. Generate the arms, 3. Measure the vocal share, 4. Compare on one page, Baselines, Caches and re-runs, Dry run (free), Flags (+19 more)
 
 ### Community 135 - "sow-admin CLI"
-Cohesion: 0.07
-Nodes (28): Align in the Editor, Check Database Status, Config File Not Found, Database Commands, Database Connection Issues, Database Schema, Development, Development Mode (+20 more)
+Cohesion: 0.10
+Nodes (20): Check Database Status, Config File Not Found, Database Commands, Database Connection Issues, Database Schema, Development, Development Mode, Initialize Database (+12 more)
 
 ### Community 136 - "lambda_handler.py"
 Cohesion: 0.17
@@ -1198,9 +1201,9 @@ Nodes (26): analyze_all_sections(), calculate_key_score(), calculate_section_com
 Cohesion: 0.07
 Nodes (62): claim_glue_job(), claim_glue_job_for_poll(), consume_glue_reservation(), finish_glue_job(), finish_glue_job_ready(), get_glue_excerpt(), get_glue_job(), get_glue_job_for_update() (+54 more)
 
-### Community 140 - "token.test.ts"
-Cohesion: 0.11
-Nodes (15): DELETE(), activeShare, completedJob, mockCreateR2Client, mockEnforceRateLimit, mockFindFirstJob, mockFindFirstShare, mockGenerateSignedUrl (+7 more)
+### Community 140 - "postgres-glue-jobs.smoke.test.ts"
+Cohesion: 0.06
+Nodes (27): main(), mutationDb, NeonServerlessDrizzleDatabase, pool, songsets, users, preciseTimestamp(), loadGlueItemRows() (+19 more)
 
 ### Community 141 - "generate_transitions.py"
 Cohesion: 0.15
@@ -1255,8 +1258,8 @@ Cohesion: 0.11
 Nodes (8): LyricLineTable, Open the lyrics feedback dialog (hotkey f)., Force-regenerate the LRC via the analysis service (hotkey G)., Force-align the LRC via the analysis service (hotkey A)., Reload the latest R2 LRC without regenerating (hotkey L)., Fetch the current R2 LRC on a daemon thread (blocking S3 I/O)., Lyrics table with preview-aware row navigation., Paste
 
 ### Community 154 - "SessionLogger"
-Cohesion: 0.08
-Nodes (20): main(), Path, Initialize the application. Args: config_path: Path to config.json, Load the song catalog from JSON., init_error_logger(), init_session_logger(), Path, Initialize the global error logger. Args: log_path: Path to the log file… (+12 more)
+Cohesion: 0.09
+Nodes (16): main(), Path, Initialize the application. Args: config_path: Path to config.json, Load the song catalog from JSON., init_session_logger(), Session logging service for tracking transition generation operations. Logs…, Initialize the session logger. Args: log_path: Path to the log file. Defaults…, Whether session logging is enabled. (+8 more)
 
 ### Community 155 - "R2Client"
 Cohesion: 0.17
@@ -1283,8 +1286,8 @@ Cohesion: 0.07
 Nodes (24): CacheManager, Path, Check if fast analysis result exists in cache. Distinct from the full-tier…, Save fast analysis result to cache atomically. Uses a NamedTemporaryFile in the…, Copy stems to cache directory. Args: content_hash: Full SHA-256 content hash…, Check if LRC result exists in cache. Args: content_hash: Full SHA-256 content…, Save LRC result to cache. Args: content_hash: Full SHA-256 content hash result:…, Manages local disk cache for analysis results and stems. (+16 more)
 
 ### Community 161 - "Stream of Worship - Analysis Service"
-Cohesion: 0.08
-Nodes (24): API Endpoints, Architecture, Audio LRC Alignment CLI, Beat-Grid Jobs (`POST /api/v1/jobs/beat-grid`), Check Job Status, Component Analysis (v5), Development, Environment Variables (+16 more)
+Cohesion: 0.09
+Nodes (23): Architecture, Audio LRC Alignment CLI, Beat-Grid Jobs (`POST /api/v1/jobs/beat-grid`), Component Analysis (v5), DashScope Qwen3 ASR Setup (Optional), Development, Environment Variables, Features (+15 more)
 
 ### Community 162 - "Deploying the Render Worker to AWS Lambda"
 Cohesion: 0.09
@@ -1322,9 +1325,9 @@ Nodes (10): Path, Song, Loads and manages the song catalog from JSON files., Com
 Cohesion: 0.19
 Nodes (17): categorize_result(), extract_job_id(), generate_markdown_report(), get_audio_ids(), get_catalog_ids(), get_unpopulated_songs(), main(), process_song() (+9 more)
 
-### Community 171 - "test_transition_generation"
-Cohesion: 0.18
-Nodes (10): Format seconds as MM:SS., Format section for display: 'Chorus (1:23-2:10, 47s)'., Represents a section within a song., Create Song instance from dictionary., Section, create_test_song_file(), Path, Create a test audio file. (+2 more)
+### Community 171 - "constants.ts"
+Cohesion: 0.09
+Nodes (32): BpmRangeMultiSelect(), BpmRangeMultiSelectProps, MusicalKeyMultiSelect(), MusicalKeyMultiSelectProps, ThemeMultiSelect(), ThemeMultiSelectProps, Avatar(), AvatarFallback() (+24 more)
 
 ### Community 172 - "PlaybackService"
 Cohesion: 0.13
@@ -1363,8 +1366,8 @@ Cohesion: 0.10
 Nodes (35): android, Composable, Modifier, SowEmptyState(), SowErrorState(), SowLoadingState(), StatePanel(), label() (+27 more)
 
 ### Community 181 - "ErrorLogger"
-Cohesion: 0.16
-Nodes (11): ErrorLogger, Exception, Log an audio playback error. Args: audio_path: Path to the audio file error:…, Log a file I/O error. Args: file_path: Path to the file error: The exception…, Centralized error logging service. Appends error events with timestamps and…, Log a catalog loading error. Args: json_path: Path to the catalog JSON file…, Format a log entry with all components. Args: timestamp: Formatted timestamp…, Whether error logging is enabled. (+3 more)
+Cohesion: 0.09
+Nodes (21): Config, Path, Configuration loader., Load configuration from JSON file. Args: config_path: Path to config.json…, Application configuration., Utility modules for the Transition Builder app., ErrorLogger, init_error_logger() (+13 more)
 
 ### Community 182 - "sa3_inpaint_app.py"
 Cohesion: 0.14
@@ -1442,9 +1445,9 @@ Nodes (4): Intent, SowPlaybackService, MediaSession, MediaSessionService
 Cohesion: 0.06
 Nodes (35): ApiError, ApiErrorKind, Malformed, Network, Server, Unauthorized, Unknown, Validation (+27 more)
 
-### Community 201 - "songset_constructor/db.py"
-Cohesion: 0.15
-Nodes (20): build_r2_client(), download_audio(), estimate_tempo(), main(), Path, R2Client, aggregate_components(), _boundary_row() (+12 more)
+### Community 201 - "main"
+Cohesion: 0.57
+Nodes (6): build_r2_client(), download_audio(), estimate_tempo(), main(), Path, R2Client
 
 ### Community 202 - "acestep_repaint_app.py"
 Cohesion: 0.16
@@ -1476,7 +1479,7 @@ Nodes (16): Bottlenecks, Details, Details, Details, Details, Details, Diversity 
 
 ### Community 209 - "experiment_lrc_signals.py"
 Cohesion: 0.12
-Nodes (39): compute_dtw_signal(), compute_signals_for_song(), download_r2(), dtw_path_stats(), embed_framewise(), _get_expected_tone_slopes(), LineSignals, _load_embedder() (+31 more)
+Nodes (38): compute_dtw_signal(), compute_signals_for_song(), download_r2(), dtw_path_stats(), embed_framewise(), _get_expected_tone_slopes(), LineSignals, _load_embedder() (+30 more)
 
 ### Community 210 - "paths.py"
 Cohesion: 0.04
@@ -1495,8 +1498,8 @@ Cohesion: 0.12
 Nodes (16): Bottlenecks, Details, Details, Details, Details, Details, Diversity Summary, Rank 1 - Score 0.7314 (+8 more)
 
 ### Community 214 - "resolve_song_audio_path"
-Cohesion: 0.08
-Nodes (33): extract_vocals_two_stage(), main(), Path, Two-stage vocal extraction pipeline. Stage 1: Extract vocals from the mix using…, main(), phrases_to_lrc(), command, Path (+25 more)
+Cohesion: 0.07
+Nodes (37): extract_vocals_two_stage(), main(), Path, Two-stage vocal extraction pipeline. Stage 1: Extract vocals from the mix using…, main(), phrases_to_lrc(), command, Path (+29 more)
 
 ### Community 215 - "poc_analysis_allinone.py"
 Cohesion: 0.14
@@ -1538,9 +1541,9 @@ Nodes (71): extract_video_id(), parse_lrc_response(), Parse LLM response and ext
 Cohesion: 0.41
 Nodes (12): aws_cmd(), check_prerequisites(), create_event_source_mapping(), create_or_update_lambda(), create_or_update_sweep_rule(), create_sqs_queues(), ensure_lambda_queue_permissions(), error() (+4 more)
 
-### Community 225 - "main"
-Cohesion: 0.25
-Nodes (10): main(), phrases_to_lrc(), phrases_to_plain(), command, Path, Convert phrases to LRC format. Args: phrases: List of (start, end, text) tuples…, Convert phrases to plain text (no timestamps). Args: phrases: List of (start,…, Run WhisperX transcription on a song and output LRC or plain text format. By… (+2 more)
+### Community 225 - "._notify"
+Cohesion: 0.08
+Nodes (14): Songset, SongsetItem, User, Notify listeners of a property change., Navigate back to the previous screen. Returns: True if navigation occurred, Set the authenticated user (or None to clear). Args: user: User who just logged…, Select a songset. Args: songset: Songset to select (None to clear), Select a songset item. Args: item: Item to select (None to clear) (+6 more)
 
 ### Community 226 - "LRC Job Flow"
 Cohesion: 0.08
@@ -1666,9 +1669,9 @@ Nodes (41): _advance_provider(), _attempt_failed(), _attempts(), _base_attempt()
 Cohesion: 0.17
 Nodes (12): Development Roadmap, 📋 Future Enhancements, ✅ Phase 10: Android App (Complete), ✅ Phase 1: Foundation (Complete), ✅ Phase 2: Catalog Management (Complete), ✅ Phase 3: Audio Download (Complete), ✅ Phase 4: Analysis Service (Complete), ✅ Phase 5: CLI ↔ Service Integration (Complete) (+4 more)
 
-### Community 257 - "db/favorites.ts"
-Cohesion: 0.24
-Nodes (8): addFavoriteSchema, GET(), POST(), DELETE(), userFavorites, addFavorite(), removeFavorite(), ADR-0002
+### Community 257 - "ModalStemSeparatorClient"
+Cohesion: 0.16
+Nodes (13): ModalStemSeparatorClient, ModalStemSeparatorConfigError, ModalStemSeparatorError, Any, Exception, Path, Run two-stage stem separation on Modal. Returns: Tuple of (vocals_dry_path,…, Run Stage 2 only (de-reverb) on Modal; callers ignore the second element. (+5 more)
 
 ### Community 258 - "downbeats_app.py"
 Cohesion: 0.15
@@ -1720,7 +1723,7 @@ Nodes (44): atomic_write(), catalog_client(), cell_key(), digest(), ElevenLab, E
 
 ### Community 270 - "sow_lab_app/app.py"
 Cohesion: 0.03
-Nodes (79): Main TUI application for Stream of Worship User App. Textual-based application…, get_logger(), Logging configuration for sow-app. Provides session logging to file without…, Get a logger for a specific module. Args: name: Module name (usually __name__)…, Browse screen. Allows browsing and searching the song catalog to add songs to a…, Export progress screen. Shows progress of audio/video export with cancel option., Login (pick-a-user) screen. Shows the list of users from the ``"user"`` table…, Lyrics preview screen. Screen for previewing lyrics synchronized with audio… (+71 more)
+Nodes (78): Main TUI application for Stream of Worship User App. Textual-based application…, get_logger(), Logging configuration for sow-app. Provides session logging to file without…, Get a logger for a specific module. Args: name: Module name (usually __name__)…, Browse screen. Allows browsing and searching the song catalog to add songs to a…, Export progress screen. Shows progress of audio/video export with cancel option., Login (pick-a-user) screen. Shows the list of users from the ``"user"`` table…, Lyrics preview screen. Screen for previewing lyrics synchronized with audio… (+70 more)
 
 ### Community 271 - "Manual LRC Fixing Guide"
 Cohesion: 0.10
@@ -1811,16 +1814,16 @@ Cohesion: 0.21
 Nodes (11): beatsChange(), describeGlueDescriptorDrift(), GlueStaleChange, ParsedDescriptor, parseDescriptor(), ParsedSide, parseSide(), stepsDiffer() (+3 more)
 
 ### Community 293 - "error_vs_stored"
-Cohesion: 0.40
-Nodes (5): error_vs_stored(), kmeans_3(), ndarray, K-means 3-cluster on a 1-D array. Returns ``(labels, sorted_centers, cutoffs)``…, Compute raw + octave-corrected error metrics vs stored BPM. Returns dict with…
+Cohesion: 0.33
+Nodes (6): error_vs_stored(), kmeans_3(), ndarray, K-means 3-cluster on a 1-D array. Returns ``(labels, sorted_centers, cutoffs)``…, Compute raw + octave-corrected error metrics vs stored BPM. Returns dict with…, _stats()
 
 ### Community 294 - "SowNavGraph.kt"
 Cohesion: 0.05
 Nodes (47): Bundle, ComponentActivity, Modifier, SowApp(), SowNavigationBarItem(), SowShell(), Modifier, rememberSongsetsDependencies() (+39 more)
 
 ### Community 295 - "i18n/messages.ts"
-Cohesion: 0.08
-Nodes (26): LABEL_KEY, arrangementBundle, audioBundle, browseBundle, bundle(), BundleKeys, controlBundle, core (+18 more)
+Cohesion: 0.07
+Nodes (27): LABEL_KEY, LanguageSwitcher(), arrangementBundle, audioBundle, browseBundle, bundle(), BundleKeys, controlBundle (+19 more)
 
 ### Community 296 - ".on_mount"
 Cohesion: 0.18
@@ -1892,7 +1895,7 @@ Nodes (16): Analysis data prerequisites, Arrangeable, `visibility_status = 'publ
 
 ### Community 314 - "resolve.ts"
 Cohesion: 0.04
-Nodes (86): main(), dynamic, GET(), users, boundaryTakeBeats(), boundaryTakeChecksum(), updateSongsetBoundary(), SongsetBoundarySettings (+78 more)
+Nodes (81): dynamic, GET(), boundaryTakeBeats(), boundaryTakeChecksum(), updateSongsetBoundary(), SongsetBoundarySettings, applyDraftValidity(), DraftValidityOptions (+73 more)
 
 ### Community 315 - "5. Walkthrough B — the offline tap, request by request"
 Cohesion: 0.15
@@ -1936,7 +1939,7 @@ Nodes (9): extract_fill(), ndarray, Crop the raw model window in its own coordin
 
 ### Community 327 - "audio.route.test.ts"
 Cohesion: 0.22
-Nodes (7): callGet(), createRequest(), mockCreateR2ClientFromEnv, mockGenerateSignedUrl, mockLimit, signedInSession, whereClauses
+Nodes (8): GET(), callGet(), createRequest(), mockCreateR2ClientFromEnv, mockGenerateSignedUrl, mockLimit, signedInSession, whereClauses
 
 ### Community 328 - "effective-key.ts"
 Cohesion: 0.19
@@ -1972,7 +1975,7 @@ Nodes (10): build_correction_prompt(), format_timestamp(), format_transcript_tex
 
 ### Community 336 - "schema.ts"
 Cohesion: 0.04
-Nodes (55): DELETE(), GET(), POST(), DELETE(), GET(), POST(), accounts, accountsRelations (+47 more)
+Nodes (47): DELETE(), GET(), POST(), accounts, accountsRelations, glueExcerpts, glueStandardAdmission, glueStandardReleases (+39 more)
 
 ### Community 339 - "deploy_debug.sh"
 Cohesion: 0.60
@@ -2022,17 +2025,17 @@ Nodes (11): clientErrorSchema, DELETE(), GET(), metaSchema, PUT(), runtime, clie
 Cohesion: 0.04
 Nodes (33): DirectPlayerFacade, AnalyticsListener, Player, Player, isDecoderPlaybackError(), isSoftwareVideoDecoder(), Player, StateFlow (+25 more)
 
-### Community 354 - "chart_disputed_strip"
-Cohesion: 0.33
-Nodes (6): chart_disputed_strip(), octave_normalize(), per_song_consensus(), Shift *bpm* by 2^k into the ``[lo, hi)`` range. Returns ``(normalized_value,…, For each song, octave-normalize each method's BPM to [60,160). Computes…, Strip plot for top-10 most-disputed songs. Horizontal lines per song; per-…
+### Community 354 - "octave_normalize"
+Cohesion: 0.50
+Nodes (4): octave_normalize(), per_song_consensus(), Shift *bpm* by 2^k into the ``[lo, hi)`` range. Returns ``(normalized_value,…, For each song, octave-normalize each method's BPM to [60,160). Computes…
 
 ### Community 356 - "AuthValidation"
 Cohesion: 0.46
 Nodes (3): AuthValidation, LoginValidationErrors, RegisterValidationErrors
 
 ### Community 357 - "audio.test.ts"
-Cohesion: 0.25
-Nodes (6): callGet(), createRequest(), mockCreateR2ClientFromEnv, mockGetAudioSignedUrl, mockRecordingFindFirst, signedInSession
+Cohesion: 0.24
+Nodes (7): GET(), callGet(), createRequest(), mockCreateR2ClientFromEnv, mockGetAudioSignedUrl, mockRecordingFindFirst, signedInSession
 
 ### Community 358 - "Diversity Summary"
 Cohesion: 0.50
@@ -2158,9 +2161,9 @@ Nodes (23): call_qwen3_asr(), _call_qwen3_asr_filetrans(), canonical_line_snap()
 Cohesion: 0.20
 Nodes (3): Journal, Json, Embedding helpers — load_theme_anchors kept for theme-anchors sync.
 
-### Community 407 - ".add_transition"
-Cohesion: 0.29
-Nodes (4): TransitionRecord, Enter modify mode with a transition's parameters., Add a transition to history, enforcing the 50-item cap., Get the currently selected transition from history.
+### Community 407 - "transcribe_audio"
+Cohesion: 0.20
+Nodes (14): main(), merge_vad_segments(), phrases_to_lrc(), command, Path, Run SenseVoice transcription on audio file. Args: audio_path: Path to audio…, Merge nearby VAD segments into longer spans., Convert phrases to LRC format. Args: phrases: List of (start, end, text) tuples… (+6 more)
 
 ### Community 409 - "chat_model_kwargs"
 Cohesion: 0.33
@@ -2206,9 +2209,9 @@ Nodes (13): Data Quality Concerns, End-to-End Flow, Environment Variables, Key D
 Cohesion: 0.04
 Nodes (34): Connectivity, ConnectivityProbe, getConnectivity(), listeners, notify(), probeConnectivity(), setConnectivityProbe(), subscribeConnectivity() (+26 more)
 
-### Community 504 - "main"
-Cohesion: 0.31
-Nodes (8): main(), phrases_to_lrc(), command, Path, Convert phrases to LRC format. Args: phrases: List of (start, end, text) tuples…, Run Whisper transcription on a song and output LRC format. By default, the…, Run Whisper transcription on audio file. Args: audio_path: Path to audio file…, transcribe_audio()
+### Community 504 - "glue-notifications/route.ts"
+Cohesion: 0.19
+Nodes (7): dynamic, POST(), dynamic, GET(), GlueNotificationRow, glueNotifications, ROW
 
 ### Community 505 - "RunConfig"
 Cohesion: 0.10
@@ -2227,8 +2230,8 @@ Cohesion: 0.14
 Nodes (13): Create Separation, Errors, Example, Example, Get Result, MVSEP API Reference, Output Format (`output_format`) Values, Parameters (+5 more)
 
 ### Community 510 - "cleanup.ts"
-Cohesion: 0.04
-Nodes (47): createSongsetItemSchema, DELETE(), PATCH(), POST(), updateSongsetItemSchema, DELETE(), GET(), PATCH() (+39 more)
+Cohesion: 0.07
+Nodes (34): createSongsetItemSchema, DELETE(), PATCH(), POST(), updateSongsetItemSchema, DELETE(), GET(), PATCH() (+26 more)
 
 ### Community 511 - "brevo/client.ts"
 Cohesion: 0.29
@@ -2258,17 +2261,17 @@ Nodes (8): Deployment, Development, Environment, Lead capture ("Sign up for Free
 Cohesion: 0.09
 Nodes (36): BackupError, BackupResult, build_inventory(), _build_manifest(), _build_manifest_object(), _check_disk_space(), _chunk_path(), _cleanup_owned_partial() (+28 more)
 
-### Community 519 - "SoundFile"
-Cohesion: 0.05
-Nodes (40): Main entry point for the Song Transition Preview App., Song and Section data models., Represents a song with metadata and sections., Initialize default values., Return unique identifier for the song., Return formatted display name with BPM and key., Format duration as MM:SS., Song (+32 more)
+### Community 519 - "app/main.py"
+Cohesion: 0.07
+Nodes (30): Main entry point for the Song Transition Preview App., Transition data models., Format for display in history list., Format generated time as HH:MM:SS., Return status indicator., Represents a generated transition with metadata and parameters., TransitionRecord, Generation screen for song transition preview app. (+22 more)
 
 ### Community 520 - "MLXQwen3TTS"
 Cohesion: 0.25
 Nodes (3): enter, MLXQwen3TTS, Singleton wrapper for MLX Qwen3-TTS model.
 
 ### Community 521 - "share/route.test.ts"
-Cohesion: 0.15
-Nodes (13): activeShareConditions(), GET(), POST(), songsetShares, resolvePublicOrigin(), completedJob, mockFindFirstJob, mockFindFirstShare (+5 more)
+Cohesion: 0.16
+Nodes (12): activeShareConditions(), GET(), POST(), resolvePublicOrigin(), completedJob, mockFindFirstJob, mockFindFirstShare, mockFindFirstSongset (+4 more)
 
 ### Community 522 - "write_report_json"
 Cohesion: 0.29
@@ -2398,9 +2401,17 @@ Nodes (7): Agent Instructions: Populate Songs with Audio and Lyrics, Notes, Prer
 Cohesion: 0.50
 Nodes (4): 1. Build and Start the Service, 2. Deploy the Modal Apps, 3. Verify Health, Quick Start
 
-### Community 562 - "DashScope Qwen3 ASR Setup (Optional)"
-Cohesion: 0.50
-Nodes (4): DashScope Qwen3 ASR Setup (Optional), Get an API Key, How It Works, Tuning
+### Community 562 - "_save_base64"
+Cohesion: 0.24
+Nodes (11): Figure, chart_consensus_radius_hist(), chart_disputed_strip(), chart_method_deviation_box(), chart_v5_delta_histogram(), _make_fig(), Overlay histograms of err_v5_raw − err_v4_raw and err_v5_oct − err_v4_oct.…, Histogram of per-song radius (max − min of octave-normalized BPMs). Vertical… (+3 more)
+
+### Community 563 - "discovery.ts"
+Cohesion: 0.31
+Nodes (5): GET(), DiscoveryAggRow, DiscoveryPage, DiscoverySong, listDiscoverySongs()
+
+### Community 564 - "overrides.test.ts"
+Cohesion: 0.27
+Nodes (7): DELETE(), GET(), POST(), mockDelete, mockFindFirst, mockInsert, sessionUser
 
 ### Community 565 - "Issue tracker: GitHub"
 Cohesion: 0.29
@@ -2418,6 +2429,10 @@ Nodes (7): 12-value `ThemeTag` vocabulary, 3. Worship Arc & Themes (§1), Hymnal
 Cohesion: 0.29
 Nodes (7): 5. Key & Harmonic Compatibility (§3), Circle-of-Fifths Distance (CFD) algorithm, H5 hard gate, H8 key-confidence floor, Key compatibility score, Key-shift suggestion (±2 semitone cap), Transition technique selection
 
+### Community 569 - "Lyrics Review Workflows"
+Cohesion: 0.25
+Nodes (8): Align in the Editor, Feedback in the Editor (edit and review modes), Fresh Sweep (never-reviewed songs), Lyrics Review Workflows, Read-only Review of a Song List, Regenerate in the Editor, Review Queue (open poor feedback first), Review Sets (mobile batches)
+
 ### Community 570 - "POC Analysis Setup"
 Cohesion: 0.33
 Nodes (6): Alternative: All-In-One Deep Learning Analysis, POC Analysis Setup, Prerequisites, Step 1: Prepare Audio Files, Step 2: Build Docker Image, Step 3: Run POC Analysis
@@ -2434,6 +2449,10 @@ Nodes (6): Diversity targets (SKILL.md Step 8), Enrichment health checks (from `
 Cohesion: 0.33
 Nodes (5): Agent Guide: Songset Constructor — Generating and Evaluating Diverse Songsets, CLI Options, Pipeline Architecture, Prerequisites, Quick Start
 
+### Community 574 - "API Endpoints"
+Cohesion: 0.40
+Nodes (5): API Endpoints, Check Job Status, Submit Analysis Job, Submit LRC Generation Job, Submit Stem Separation Job
+
 ### Community 578 - "10. Dead-end Songs & Relaxation Ladder (§5.5)"
 Cohesion: 0.33
 Nodes (6): 10. Dead-end Songs & Relaxation Ladder (§5.5), Beam search with k=8, Dead-end classification, Dead-end placement rule, Exhaustive fallback, Relaxation escalation ladder
@@ -2443,8 +2462,8 @@ Cohesion: 0.33
 Nodes (5): zh-Hant 翻譯風格指南（Stream of Worship webapp UI）, 分類句型（before → after）, 核心原則, 檢查清單（每個 bundle 改完自查）, 長文（落地頁／關於頁）
 
 ### Community 580 - "index.ts"
-Cohesion: 0.06
-Nodes (40): dynamic, POST(), dynamic, GET(), GlueNotificationRow, GET(), GET(), ALLOWED_FILES (+32 more)
+Cohesion: 0.04
+Nodes (53): GET(), ALLOWED_FILES, CONTENT_TYPES, FILE_TYPES, GET(), GET(), DELETE(), NO_CACHE_HEADERS (+45 more)
 
 ### Community 581 - "12. Agentic Layer (LLM)"
 Cohesion: 0.40
@@ -2517,10 +2536,6 @@ Nodes (4): ArtifactType, CHAPTERS_MANIFEST, mockGetOfflineRecord, RECORD
 ### Community 635 - ".update"
 Cohesion: 0.40
 Nodes (3): Any, Update configuration values. Args: **kwargs: Key-value pairs to update, Handle export completion. Args: job: Completed export job success: Whether…
-
-### Community 645 - "app/utils/__init__.py"
-Cohesion: 0.25
-Nodes (6): Config, Path, Configuration loader., Load configuration from JSON file. Args: config_path: Path to config.json…, Application configuration., Utility modules for the Transition Builder app.
 
 ## Knowledge Gaps
 - **2587 isolated node(s):** `Debug`, `Staging`, `Release`, `Unknown`, `Unrendered` (+2582 more)
