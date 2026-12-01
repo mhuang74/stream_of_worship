@@ -51,7 +51,9 @@ COMMIT;
 \password sow_glue_release
 ```
 
-`CREATE ROLE` is not idempotent — skip that one line if the role already exists.
+`CREATE ROLE` is not idempotent — skip that one line if the role already exists. Reuse the
+password already recorded for the role: `\password sow_glue_release` (or `ALTER ROLE … PASSWORD`)
+*rotates* it, which invalidates any `database_url` already built from the previous one.
 
 The grants cover every statement the coordinator issues: table-level `SELECT` covers
 `SELECT *` from `glue_standard_admission`, `RETURNING id`, and the `fingerprint`/`status`
@@ -91,10 +93,14 @@ Two failure modes to know:
 ## 3. Align the production Lambda environment
 
 `desired_config()` requires `MODAL_ENVIRONMENT` to equal `SOW_GLUE_MODAL_ENVIRONMENT` and the
-configured `modal_environment`, and `glue_modal.assert_environment()` enforces the same pair when
-the worker spawns the sampler. A Lambda created by the legacy deploy path carries only
-`SOW_GLUE_MODAL_ENVIRONMENT`; seed then dies inside `desired_config()` with
+configured `modal_environment`. A Lambda created by the legacy deploy path carries only
+`SOW_GLUE_MODAL_ENVIRONMENT`, and seed then dies inside `desired_config()` with
 `KeyError: 'MODAL_ENVIRONMENT'` before journaling anything.
+
+This is a setup stop, not a live outage: `glue_modal.resolve_environment()` falls back to
+`SOW_GLUE_MODAL_ENVIRONMENT` when `MODAL_ENVIRONMENT` is absent, so the worker keeps spawning into
+`glue-production`; only the coordinator's equality check needs the variable present.
+`lambda_overrides` cannot supply it — `PROVIDER_ENV` does not include the name.
 
 Add the missing variable **preserving every existing one** — `update-function-configuration`
 replaces the whole map:
@@ -282,6 +288,27 @@ of that name resolves to empty and fails with `KeyError`.
 ```bash
 gh variable set GLUE_RELEASE_SEED --env glue-release-production < seed-production.json
 ```
+
+### What `seed` asserts before it writes
+
+`seed` inspects the live target and refuses to journal a candidate unless all of this holds
+(`LambdaTarget.desired_config()`, `LambdaTarget.bindings()`, `validate_seed_bindings()`):
+
+- Lambda: `Timeout` 900, `MemorySize` 3008, `EphemeralStorage.Size` 2048, no
+  `CapacityProviderConfig`, `SOW_GLUE_SQS_QUEUE_URL` equal to `queue_url`,
+  `MODAL_ENVIRONMENT` = `SOW_GLUE_MODAL_ENVIRONMENT` = `modal_environment`,
+  `RUNPOD_ENDPOINT_ID` equal to `runpod_endpoint`, and a database identity (host without
+  `-pooler`, port, path) equal to `database_url`'s.
+- Queue: `VisibilityTimeout` ≥ 5400, and exactly one event source mapping for the queue with
+  `BatchSize` 1, `ScalingConfig.MaximumConcurrency` 2 and
+  `FunctionResponseTypes == ["ReportBatchItemFailures"]`.
+- Sweep: rule `ENABLED` on `rate(1 minute)` with exactly one target whose `Id` is `glue-sweep`
+  and whose input is `{"kind":"glue.sweep"}`.
+- Bindings: the mapping and the sweep target point at the unqualified function or at `…:live`; an
+  unqualified binding must match `$LATEST`'s image and configuration exactly.
+
+Check these with the coordinator credentials before dispatching — any mismatch fails before a
+provider is touched.
 
 ## 8. Run the seed
 
