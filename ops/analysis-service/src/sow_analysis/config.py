@@ -328,8 +328,8 @@ class Settings(BaseSettings):
     SOW_FORCED_ALIGN_MAX_TOTAL_SECONDS: float = 900.0
     SOW_FORCED_ALIGN_CUT_SEARCH_SECONDS: float = 30.0
 
-    # Stem-separation fallback runs on Modal (modal_apps/stem_separator_app.py), not in
-    # this container. MVSEP stays the primary backend.
+    # Stem separation runs on Modal (modal_apps/stem_separator_app.py), not in this
+    # container. MVSEP is the secondary backend, used only when Modal fails.
     SOW_MODAL_STEM_APP_NAME: str = "sow-stems"
     SOW_MODAL_STEM_CLASS_NAME: str = "StemSeparator"
     SOW_MODAL_STEM_MAX_ATTEMPTS: int = 2

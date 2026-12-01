@@ -243,10 +243,11 @@ curl -X POST http://localhost:8000/api/v1/jobs/stem-separation \
 **Job Stages:**
 - `checking_cache` - Checking for existing stems in R2
 - `downloading` - Downloading source audio
-- `mvsep_stage1_*` / `stage1_vocal_separation` - Vocal separation (MVSEP, or Modal directly when MVSEP is unavailable)
-- `mvsep_stage2_*` / `stage2_dereverb` - De-reverb (MVSEP, or Modal)
-- `fallback_modal` - MVSEP Stage 1 exhausted its retries; the whole pipeline runs on Modal
-- `fallback_modal_stage2` - MVSEP Stage 1 succeeded but Stage 2 exhausted its retries; de-reverb runs on Modal
+- `modal_separation` - Stage 1 + Stage 2 on the `sow-stems` Modal app (primary backend)
+- `fallback_mvsep` - Modal failed; the same two stages now run on the MVSEP cloud API
+- `waiting_for_mvsep_quota_reset` - MVSEP free-tier quota exhausted; waiting for the daily reset (MVSEP path only)
+- `mvsep_stage1_*` / `stage1_vocal_separation` - Vocal separation (MVSEP)
+- `mvsep_stage2_*` / `stage2_dereverb` - De-reverb (MVSEP)
 - `renaming_outputs` - Renaming outputs to canonical names
 - `caching` - Caching results locally
 - `uploading` - Uploading to R2
@@ -276,18 +277,20 @@ curl http://localhost:8000/api/v1/jobs/job_abc123 \
 Stem separation (the `stem_separation` job type and the LRC job's vocal-stem
 prerequisite) runs on [Modal](https://modal.com), not in this container:
 
-1. **MVSEP cloud API** is the primary backend when `SOW_MVSEP_API_KEY` is set
-   (two-stage: vocal separation, then UVR-De-Echo).
-2. **sow-stems** (Modal, `modal_apps/stem_separator_app.py`) is the failover — it
-   runs `audio-separator` with the same two models on a GPU. There is **no in-container
-   fallback by design**: the container is CPU-only and the audio-separator stack (plus
-   its ONNX runtime and model files) was dropped from `pyproject.toml`.
+1. **sow-stems** (Modal, `modal_apps/stem_separator_app.py`) is the primary backend —
+   it runs `audio-separator` with the same two models on a GPU. There is **no
+   in-container fallback by design**: the container is CPU-only and the
+   audio-separator stack (plus its ONNX runtime and model files) was dropped from
+   `pyproject.toml`.
+2. **MVSEP cloud API** is the secondary backend, used only when `SOW_MVSEP_API_KEY` is
+   set and the Modal call fails (two-stage: vocal separation, then UVR-De-Echo).
 
-Failover is per stage: if Stage 1 exhausts its retries, the whole two-stage pipeline
-reruns on Modal (`fallback_modal`). If only Stage 2 (de-reverb) exhausts its retries,
-MVSEP's Stage 1 vocals are re-de-reverbed on Modal (`fallback_modal_stage2`). A
-non-retryable MVSEP classification error fails the job instead — a parsing bug is not
-an infrastructure outage.
+The handoff is all-or-nothing: if the Modal call raises, the whole pipeline reruns on
+MVSEP (`fallback_mvsep`). Inside MVSEP the stages are independent: if Stage 2
+(de-reverb) exhausts its retries, the job keeps MVSEP's Stage 1 vocals and records no
+dry stem. A non-retryable MVSEP classification error fails the job instead — a parsing
+bug is not an infrastructure outage. When Modal fails and MVSEP is unconfigured or
+disabled, the job fails with `Stem separation failed on Modal and MVSEP`.
 
 One-time setup:
 
@@ -325,10 +328,10 @@ SOW_DEREVERB_MODEL="UVR-De-Echo-Normal.pth"
 - `SOW_MODAL_STEM_MAX_AUDIO_BYTES` caps the uploaded audio. Stage 2 uploads the
   lossless vocals FLAC (larger than the original MP3), hence the higher cap than
   Whisper's/aligner's.
-- Concurrency is bounded by the app (`max_containers=2`).
-- Waiting for MVSEP free-tier quota is unconditional (no `SOW_FREE_ONLY_MODE` any
-  more): the job waits for the daily reset and then runs on MVSEP, failover to Modal
-  only happens once there is nothing left to wait for.
+- Concurrency is bounded by the app (`max_containers=4`).
+- No quota is involved on the Modal path: MVSEP's free-tier daily reset only matters
+  after a Modal failure (`fallback_mvsep`), where the job waits for the reset and then
+  runs on MVSEP.
 
 Troubleshooting: container-side failures only appear in Modal's logs:
 
@@ -685,7 +688,7 @@ ops/analysis-service/
 ├── modal_apps/                # GPU work hosted on Modal (deployed separately)
 │   ├── whisper_app.py         # sow-whisper: faster-whisper transcription
 │   ├── forced_aligner_app.py  # sow-forced-aligner: Qwen3-ForcedAligner
-│   ├── stem_separator_app.py  # sow-stems: audio-separator (MVSEP failover)
+│   ├── stem_separator_app.py  # sow-stems: audio-separator (primary stem backend)
 │   ├── analyzer_app.py        # sow-analyzer: allin1 + Demucs full analysis
 │   └── downbeats_app.py       # sow-downbeats: madmom-infer beat/downbeat grids
 └── src/sow_analysis/
@@ -708,7 +711,7 @@ ops/analysis-service/
         ├── analyzer.py        # Modal orchestration + cache for full analysis
         ├── lrc.py
         ├── queue.py
-        └── stem_separation.py # MVSEP pipeline, Modal failover, canonical names
+        └── stem_separation.py # Modal pipeline, MVSEP fallback, canonical names
 ```
 
 ### Running Tests

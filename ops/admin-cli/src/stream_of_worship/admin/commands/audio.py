@@ -38,6 +38,7 @@ from stream_of_worship.admin.constants import (
     ANALYZE_JOB_WAIT_TIMEOUT_SECONDS,
     COMPONENT_JOB_WAIT_TIMEOUT_SECONDS,
     JOB_WAIT_TIMEOUT_SECONDS,
+    STEM_JOB_WAIT_TIMEOUT_SECONDS,
 )
 from stream_of_worship.admin.db.client import DatabaseClient
 from stream_of_worship.admin.db.models import Recording, Song, SongComponent
@@ -10671,7 +10672,7 @@ def stems_backfill(
     for recording, job_id in submitted:
         try:
             result = client.wait_for_completion(
-                job_id, poll_interval=5.0, timeout=JOB_WAIT_TIMEOUT_SECONDS
+                job_id, poll_interval=5.0, timeout=STEM_JOB_WAIT_TIMEOUT_SECONDS
             )
         except AnalysisServiceError as e:
             console.print(f"  [red]{recording.hash_prefix}: {e}[/red]")
