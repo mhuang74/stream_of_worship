@@ -14,7 +14,7 @@ Background: [glue-deployment.md](glue-deployment.md), [glue-operator-runbook.md]
 ## 0. Prerequisites
 
 - Owner-level `psql` DSN for the production Neon branch (direct, unpooled endpoint).
-- `aws` CLI profile holding the coordinator permissions in [§4](#4-aws-coordinator-credentials).
+- `aws` CLI profile holding the coordinator permissions in [§5](#5-aws-coordinator-credentials).
 - `gh` authenticated to `mhuang74/stream_of_worship`.
 - `modal` CLI authenticated to environment `glue-production`.
 
@@ -88,7 +88,52 @@ Two failure modes to know:
   `SELECT ON glue_standard_admission`, every Standard insert raises `permission denied`. Check
   `SELECT current_user;` from the app's DSN and grant table `SELECT` if it is not the owner.
 
-## 3. Store `GLUE_PRODUCTION_CONFIG`
+## 3. Align the production Lambda environment
+
+`desired_config()` requires `MODAL_ENVIRONMENT` to equal `SOW_GLUE_MODAL_ENVIRONMENT` and the
+configured `modal_environment`, and `glue_modal.assert_environment()` enforces the same pair when
+the worker spawns the sampler. A Lambda created by the legacy deploy path carries only
+`SOW_GLUE_MODAL_ENVIRONMENT`; seed then dies inside `desired_config()` with
+`KeyError: 'MODAL_ENVIRONMENT'` before journaling anything.
+
+Add the missing variable **preserving every existing one** — `update-function-configuration`
+replaces the whole map:
+
+```bash
+umask 077
+aws lambda get-function-configuration --function-name sow-glue-worker-standard \
+  --query 'Environment.Variables' --output json > glue-lambda-vars.json
+python3 - <<'PY'
+import json, pathlib
+variables = json.loads(pathlib.Path("glue-lambda-vars.json").read_text())
+variables["MODAL_ENVIRONMENT"] = variables["SOW_GLUE_MODAL_ENVIRONMENT"]
+pathlib.Path("glue-lambda-input.json").write_text(json.dumps({
+    "FunctionName": "sow-glue-worker-standard",
+    "Environment": {"Variables": variables},
+}))
+PY
+aws lambda update-function-configuration --cli-input-json file://glue-lambda-input.json
+aws lambda wait function-updated --function-name sow-glue-worker-standard
+shred -u glue-lambda-vars.json glue-lambda-input.json
+```
+
+The coordinator's `lambda:UpdateFunctionConfiguration` grant covers this, so it can also be done
+with the credentials from [§5](#5-aws-coordinator-credentials).
+
+Verify:
+
+```bash
+aws lambda get-function-configuration --function-name sow-glue-worker-standard \
+  --query '{Timeout:Timeout,Memory:MemorySize,Ephemeral:EphemeralStorage.Size,
+            Modal:Environment.Variables.MODAL_ENVIRONMENT,
+            GlueModal:Environment.Variables.SOW_GLUE_MODAL_ENVIRONMENT}' --output json
+```
+
+`Timeout` must be `900`, `MemorySize` `3008`, `EphemeralStorage.Size` `2048`, and the two Modal
+values equal. This only rewrites `$LATEST` configuration; seed publishes the immutable version
+afterwards.
+
+## 4. Store `GLUE_PRODUCTION_CONFIG`
 
 Create `glue-production.json` **outside the repo**:
 
@@ -124,7 +169,7 @@ Do **not** set `GLUE_STAGING_CONFIG` while staging is absent. The repository alr
 `GLUE_UNSTAGED_RELEASES=true`, which is what allows promotion without staging verification;
 promoted release rows record `"staging": {"verified": false, "reason": "not-configured"}`.
 
-## 4. AWS coordinator credentials
+## 5. AWS coordinator credentials
 
 Create a dedicated IAM user (access key pair) — do **not** reuse
 `SOW_AWS_ACCESS_KEY_ID`/`SOW_AWS_SECRET_ACCESS_KEY`. The coordinator takes `aws_credentials` from
@@ -162,7 +207,7 @@ the rule, alias permission and queue policy already exist. Do not add them.
 `lambda:InvokeFunction` is only exercised by staging `verify_staging`; keep it for a future
 staging target. `sns:Publish` covers failure alerts.
 
-## 5. Modal and RunPod credentials
+## 6. Modal and RunPod credentials
 
 - **Modal:** create a service-user token pair scoped to environment `glue-production` with rights
   to read app history, deploy `sow-glue-simdps`, roll back, and spawn/inspect `GlueSampler`. Store
@@ -175,7 +220,7 @@ staging target. `sns:Publish` covers failure alerts.
   `https://api.runpod.ai/v2/ry7hkdvvq7cvj7/health`, job submit). The endpoint id `ry7hkdvvq7cvj7`
   is fixed.
 
-## 6. Build `GLUE_RELEASE_SEED`
+## 7. Build `GLUE_RELEASE_SEED`
 
 Every revision must be a full 40-char commit that is an ancestor of `main`. Recompute them:
 
@@ -238,7 +283,7 @@ of that name resolves to empty and fails with `KeyError`.
 gh variable set GLUE_RELEASE_SEED --env glue-release-production < seed-production.json
 ```
 
-## 7. Run the seed
+## 8. Run the seed
 
 ```bash
 gh workflow run release-standard-glue.yml --ref main -f target=PRODUCTION -f action=seed
@@ -273,7 +318,7 @@ If a seed must be abandoned, reopen the gate as database owner: mark the `pendin
 `failed`, clear `pending_release_id`, set `closed = false` (same block as
 [glue-deployment.md](glue-deployment.md)).
 
-## 8. Enable automatic reconciliation
+## 9. Enable automatic reconciliation
 
 ```bash
 gh variable set GLUE_STANDARD_RELEASE_ENABLED --body true
@@ -287,7 +332,7 @@ After enabling, the first reconcile **will** redeploy Modal: the live deployment
 `startup_timeout=0` and the coordinator requires 600, so it computes a new tag and runs both
 provider smokes. Lambda and RunPod are unchanged (same source and image) and are skipped.
 
-## 9. Post-setup checks
+## 10. Post-setup checks
 
 ```bash
 gh secret list --env glue-release-production     # GLUE_PRODUCTION_CONFIG only
