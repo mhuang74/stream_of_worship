@@ -82,6 +82,7 @@ export const glueBundle = bundle({
     "glue.error.quote": "Could not load the Generated Transition details.",
     "glue.error.unknown": "Generated Transitions are not available right now.",
     "glue.error.notConfigured": "Generated Transitions are not available on this server.",
+    "glue.error.standardPaused": "Standard generation is temporarily paused. Please try again shortly.",
     "glue.error.invalidRequest": "That request was not understood. Try again.",
     "glue.error.notFound": "That Generated Transition could not be found.",
     "glue.error.staleSnapshot":
@@ -291,6 +292,7 @@ export const glueBundle = bundle({
     "glue.error.quote": "無法載入生成轉場資訊。",
     "glue.error.unknown": "目前無法使用生成轉場。",
     "glue.error.notConfigured": "此伺服器目前無法使用生成轉場。",
+    "glue.error.standardPaused": "標準生成暫停中，請稍後再試。",
     "glue.error.invalidRequest": "無法理解這個請求，請再試一次。",
     "glue.error.notFound": "找不到這段生成轉場。",
     "glue.error.staleSnapshot": "敬拜歌單的順序已變更，請儲存後再試生成轉場。",

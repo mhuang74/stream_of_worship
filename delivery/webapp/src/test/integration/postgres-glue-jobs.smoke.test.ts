@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import postgres from "postgres";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePostgresSmokeDb, db, schema } from "@/db";
 import { deleteSongset, deleteSongsetItem, listSongsetSummaries } from "@/lib/db/songsets";
@@ -220,6 +221,77 @@ describe("Glue jobs on Postgres", () => {
         .toEqual({ preflight: null, snapshot: [] });
     } finally {
       await db.delete(schema.recordings).where(eq(schema.recordings.contentHash, hash));
+    }
+  });
+
+  it("serializes a Standard reactivation against closing admission", async () => {
+    const jobId = await insertFailedJob(1);
+    const closer = postgres(process.env.SOW_DATABASE_URL!, { max: 1 });
+    const writer = postgres(process.env.SOW_DATABASE_URL!, { max: 1 });
+    let closing: Promise<unknown> | undefined;
+    try {
+      const [{ pid }] = await closer`SELECT pg_backend_pid() AS pid`;
+      await writer.begin(async (tx) => {
+        await tx`UPDATE glue_jobs SET active = true, phase = 'queued' WHERE id = ${jobId}`;
+        closing = closer`UPDATE glue_standard_admission SET closed = true WHERE id = 1`.execute();
+        // The closer must wait on the row share lock taken by the insert/update trigger.
+        for (let tries = 0; tries < 100; tries++) {
+          const [{ blocked }] = await tx`
+            SELECT pg_backend_pid() = ANY(pg_blocking_pids(${pid})) AS blocked
+          `;
+          if (blocked) return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        throw new Error("Admission closure did not wait for the writer");
+      });
+      await closing;
+      const [row] = await closer`SELECT active FROM glue_jobs WHERE id = ${jobId}`;
+      expect(row.active).toBe(true);
+      const blocked = await glueJobRepository.createJobAtomically(jobInput()).catch(describeGlueError);
+      expect(blocked).toMatchObject({ status: 503, body: { code: "GLUE_STANDARD_PAUSED" } });
+    } finally {
+      await closing?.catch(() => undefined);
+      await closer`UPDATE glue_standard_admission SET closed = false WHERE id = 1`;
+      await Promise.all([writer.end(), closer.end()]);
+    }
+  });
+
+  it("blocks paid Standard retries and redispatch without reserving quota, while allowing Fast and staging", async () => {
+    const redispatchId = await insertFailedJob(1);
+    const stagingId = await insertFailedJob(2);
+    const retryId = await insertFailedJob(3);
+    const fastId = await insertFailedJob(4);
+    await db.update(schema.glueJobs).set({
+      mode: "fast", providerContacted: false, phase: "dispatch-failed", paidReservationState: "released",
+    }).where(eq(schema.glueJobs.id, fastId));
+    await db.update(schema.gluePaidAttempts).set({ mode: "fast", state: "released" })
+      .where(eq(schema.gluePaidAttempts.glueJobId, fastId));
+    await db.update(schema.glueJobs).set({
+      providerContacted: false, phase: "dispatch-failed", paidReservationState: "released",
+    }).where(eq(schema.glueJobs.id, redispatchId));
+    await db.update(schema.gluePaidAttempts).set({ state: "released" })
+      .where(eq(schema.gluePaidAttempts.glueJobId, redispatchId));
+    await db.update(schema.glueJobs).set({
+      rawResponseR2Key: "test/response.pcm", rawResponseSha256: "1".repeat(64), rawResponseBytes: 42,
+    }).where(eq(schema.glueJobs.id, stagingId));
+    await db.update(schema.glueStandardAdmission).set({ closed: true });
+    try {
+      const paused = { status: 503, body: { code: "GLUE_STANDARD_PAUSED" } };
+      await expect(glueJobRepository.createJobAtomically({ ...jobInput(), dismissJobId: retryId })
+        .catch(describeGlueError)).resolves.toMatchObject(paused);
+      await expect(glueJobRepository.prepareRedispatch(redispatchId, userId, randomUUID(), now)
+        .catch(describeGlueError)).resolves.toMatchObject(paused);
+      await expect(glueJobRepository.prepareResume(retryId, userId, randomUUID(), now)
+        .catch(describeGlueError)).resolves.toMatchObject(paused);
+      expect(await db.select().from(schema.gluePaidAttempts)
+        .where(eq(schema.gluePaidAttempts.glueJobId, redispatchId))).toMatchObject([{ state: "released" }]);
+      expect(await glueJobRepository.findJob(retryId, userId)).toMatchObject({ dismissedAt: null });
+      await expect(glueJobRepository.prepareRetryProcessing(stagingId, userId, randomUUID(), now))
+        .resolves.toMatchObject({ kind: "prepared", job: { phase: "staging", active: true } });
+      await expect(glueJobRepository.prepareRedispatch(fastId, userId, randomUUID(), now))
+        .resolves.toMatchObject({ kind: "prepared", job: { mode: "fast", active: true } });
+    } finally {
+      await db.update(schema.glueStandardAdmission).set({ closed: false });
     }
   });
 

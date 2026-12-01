@@ -11,6 +11,7 @@ import {
   glueJobs,
   glueNotifications,
   gluePaidAttempts,
+  glueStandardAdmission,
   glueTakes,
   recordings,
   songsetItems,
@@ -523,6 +524,20 @@ function occupiedVersionWhere(
 
 type GlueMutation = Parameters<Parameters<typeof mutationDb.transaction>[0]>[0];
 
+function standardPausedError() {
+  return new GlueJobRequestError(
+    "GLUE_STANDARD_PAUSED",
+    "Standard generation is temporarily paused. Please try again shortly."
+  );
+}
+
+async function requireStandardAdmission(tx: GlueMutation, mode: string) {
+  if (mode !== "standard") return;
+  const [gate] = await tx.select({ closed: glueStandardAdmission.closed })
+    .from(glueStandardAdmission).where(eq(glueStandardAdmission.id, 1)).for("share");
+  if (!gate || gate.closed) throw standardPausedError();
+}
+
 async function checkGlueCapacity(
   tx: GlueMutation,
   job: { songsetId: string; userId: number; target?: string; fromItemId: string | null; mode: string }
@@ -647,6 +662,8 @@ export const glueJobRepository: GlueJobRepository = {
               return { kind: "retry-not-eligible" } as const;
             }
           }
+
+          await requireStandardAdmission(tx, input.mode);
 
           const cutoff = new Date(
             input.now.getTime() - 24 * 60 * 60 * 1000
@@ -984,6 +1001,7 @@ export const glueJobRepository: GlueJobRepository = {
         return { kind: "not-redispatchable", phase: job.phase };
       }
 
+      await requireStandardAdmission(tx, job.mode);
       await requireRecoveryCapacity(tx, job);
 
       const [updated] = await tx
@@ -1081,6 +1099,7 @@ export const glueJobRepository: GlueJobRepository = {
       }
       const phase = eligibility.phase;
 
+      if (phase === "queued") await requireStandardAdmission(tx, job.mode);
       await requireRecoveryCapacity(tx, job);
 
       const [updated] = await tx
@@ -2010,6 +2029,14 @@ export interface GlueErrorBody {
 }
 
 export function describeGlueError(error: unknown): { status: number; body: GlueErrorBody } {
+  const cause = error instanceof Error && error.cause ? error.cause : error;
+  if (
+    typeof cause === "object" && cause !== null &&
+    (("constraint" in cause && cause.constraint === "glue_standard_admission_closed") ||
+      ("constraint_name" in cause && cause.constraint_name === "glue_standard_admission_closed"))
+  ) {
+    error = standardPausedError();
+  }
   if (error instanceof GlueJobRequestError) {
     return {
       status: error.status,
