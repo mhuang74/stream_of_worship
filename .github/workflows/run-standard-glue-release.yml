@@ -60,7 +60,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Install release runtime
         run: |
-          uv sync --project delivery/render-worker --python 3.13 --locked --no-dev
+          uv sync --project delivery/render-worker --python 3.13 --no-dev
           command -v ffmpeg || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
       - name: Reconcile Standard Glue
         id: coordinate
@@ -80,6 +80,6 @@ jobs:
           RELEASE_GPU_IMAGE: ${{ inputs.gpu_image }}
         run: |
           set -euo pipefail
-          uv run --project delivery/render-worker --locked --no-dev \
+          uv run --project delivery/render-worker --no-dev \
             python delivery/render-worker/deploy/standard_glue_release.py \
             "$RELEASE_ACTION" --target "$RELEASE_TARGET"

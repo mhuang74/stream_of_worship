@@ -570,13 +570,13 @@ modal app history --json --env glue-production sow-glue-simdps | jq -r '.[0].ver
 
 MODAL_TOKEN_ID="$MODAL_DEPLOY_TOKEN_ID" \
 MODAL_TOKEN_SECRET="$MODAL_DEPLOY_TOKEN_SECRET" \
-uv run --project delivery/render-worker --python 3.13 --locked --no-dev python - <<'PY'
+uv run --project delivery/render-worker --python 3.13 --no-dev python - <<'PY'
 import modal
 
-function = modal.Function.from_name(
-    "sow-glue-simdps", "GlueSampler.*", environment_name="glue-production"
-)
-print(function.info().image_info.image_id)
+sampler = modal.Cls.from_name(
+    "sow-glue-simdps", "GlueSampler", environment_name="glue-production"
+)().sample
+print(sampler.info().image_info.image_id)
 PY
 
 curl -fsS -H "Authorization: Bearer $RUNPOD_DEPLOY_KEY" \
@@ -597,7 +597,8 @@ gh run list --workflow=release-standard-glue.yml --limit 1
 For staging, use `-f target=STAGING`. Expected result: the run succeeds,
 `glue_standard_admission.verified` is non-null, and
 `sow-glue-worker-standard:live` exists. The action re-attests only while
-`verified` is null; once it is non-null, `seed` is a no-op.
+`verified` is null; once it is non-null, `seed` fails fast with
+`Standard Glue is already seeded` and writes nothing.
 
 How a failed seed recovers depends on when it failed:
 
