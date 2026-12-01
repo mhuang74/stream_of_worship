@@ -10,12 +10,13 @@ Branch: `stem_backfill_1201`. Commits: `f74622f0e4` (backend inversion + docs + 
 
 | Item | State |
 |---|---|
-| Code | Committed and pushed on `stem_backfill_1201` (`4fad657eec`), 3 commits ahead of `af4c368b6e` |
+| Code | Committed and pushed on `stem_backfill_1201` |
 | Modal app `sow-stems` | Deployed 2026-12-01 ~00:52Z with `max_containers=4` (`App deployed in 2.951s`, https://modal.com/apps/mhuang74/main/deployed/sow-stems) |
-| Analysis service container | `analysis-service-analysis-dev-1` is **STOPPED**: `Exited (137)`, `OOMKilled=false`, started 00:53:29Z, finished 00:58:03Z |
-| Endpoint | `http://100.121.214.94:8000/api/v1/health` currently unreachable (service down) |
-| Job store (`/cache/jobs.db`, volume `analysis-service_analysis-cache`) | `stem_separation`: 117 completed, 13 processing (stranded at stage `modal_separation`), 13 cancelled |
-| Last client run | `sow-admin audio stems backfill f44bf4bd11f3` → job `job_702d6083d079` submitted OK, then `Connection refused` for 4+ min, reported `0 succeeded, 1 failed`. The job itself was fine server-side; only the client died with the service |
+| Analysis service container | **RUNNING** — restarted with `docker start analysis-service-analysis-dev-1` at ~01:00Z after an unexplained `Exited (137)` (`OOMKilled=false`, host had ~13 GB free); `modal_token_configured True`, `Application startup complete` 01:02:48Z |
+| Endpoint | `http://100.121.214.94:8000/api/v1/health` → 200, `stem_separation = {backend: "modal", app: "sow-stems", status: "configured"}` |
+| Job store (`/cache/jobs.db`, volume `analysis-service_analysis-cache`) | `stem_separation`: 117 completed, 13 cancelled, **13 requeued** (12 distinct recordings — `f44bf4bd11f3` was submitted twice) |
+| Catalog gaps remaining | **277** (`sow-admin audio stems audit --format ids \| wc -l`; audit exits 1 while gaps exist) |
+| Last client run | `sow-admin audio stems backfill f44bf4bd11f3` → job `job_702d6083d079` submitted OK, then `Connection refused`: the *client* died with the container, the job did not fail. It is one of the 13 now requeued |
 
 Proven live before the kill (post-restart, new code):
 
@@ -55,7 +56,9 @@ docker start analysis-service-analysis-dev-1        # preserves the container's 
 Do **not** use `docker compose up -d analysis-dev` without `--env-file /opt/sow/.env` — that
 recreates the container from shell interpolation and drops `MODAL_TOKEN_*`, `SOW_MVSEP_API_KEY`,
 `SOW_ANALYSIS_API_KEY`. `docker start` and `docker compose restart analysis-dev` both keep the
-existing container env.
+existing container env; `docker start` also works on a container that was recreated earlier (but
+then it revives whatever env that recreation baked in). After any start, confirm the startup config
+table shows `MODAL_TOKEN_ID (set)`, `modal_token_configured True`, `MVSEP SOW_MVSEP_API_KEY (set)`.
 
 The service mounts `./src` read-only at `/workspace/src` (`DEV_MODE=true`), so a restart is enough
 to pick up the new worker. Definitive version check on the running container:
@@ -66,11 +69,21 @@ docker exec analysis-service-analysis-dev-1 \
 curl -s http://100.121.214.94:8000/api/v1/health | python3 -m json.tool | grep -A3 stem_separation
 ```
 
-Startup takes ~4 minutes before `Application startup complete` (health probes to R2/LLM/DashScope).
-On startup the queue prints `Recovered N interrupted jobs` and requeues the 13 stranded
-`processing` jobs as `queued`/stage `requeued`. Those 13 calls may already have finished on Modal
-before the kill, in which case the retry short-circuits at `checking_cache` (R2 already has the
-stems) and completes in seconds — no GPU cost.
+Startup takes 1–3 minutes before `Application startup complete` (health probes to R2/LLM/DashScope).
+On startup the queue prints `Recovered N interrupted jobs` and requeues every PROCESSING job as
+`queued`/stage `requeued` (`workers/queue.py:296-311`). **Do not re-submit those recordings through
+`stems backfill`** — they are already in the queue and a duplicate submission separates the same
+audio twice (the R2 `checking_cache` short-circuit only helps once the first pass has written the
+stems). Those Modal calls may already have finished before the kill, in which case the requeued job
+completes in seconds at no GPU cost.
+
+Job-store inspection without starting the service:
+
+```bash
+docker cp analysis-service-analysis-dev-1:/cache/jobs.db /tmp/jobs.db
+python3 -c "import sqlite3;c=sqlite3.connect('/tmp/jobs.db');[print(r) for r in c.execute(\"select status,stage,count(*) from jobs where type='stem_separation' group by status,stage\")]"
+python3 -c "import sqlite3;c=sqlite3.connect('/tmp/jobs.db');[print(r) for r in c.execute(\"select id,substr(content_hash,1,12),status,stage from jobs where type='stem_separation' and status in ('queued','processing')\")]"
+```
 
 ## 4. Drive the backfill
 
@@ -85,13 +98,16 @@ head -20 /tmp/stem-gaps.txt | uv run --project ops/admin-cli --extra admin sow-a
 
 Notes:
 
-- The client wait budget per job is now `STEM_JOB_WAIT_TIMEOUT_SECONDS = 2700` s
+- The client wait budget per job is now `STEM_JOB_WAIT_TIMEOUT_SECONDS = 4200` s
   (`ops/admin-cli/src/stream_of_worship/admin/constants.py`), up from the generic 1200 s that
-  abandoned a healthy job at 1203 s.
+  abandoned a healthy job at 1203 s. The 4200 s covers the client's own retry ladder
+  (`SOW_MODAL_STEM_MAX_ATTEMPTS=2` × the Modal class `timeout=1800` = 3600 s) plus ~10 min of MVSEP
+  headroom. A budget below 3600 s still abandons a live job whenever Modal hits its kill switch.
+- Backlog math observed in this session: 13 queued jobs against `max_containers=4` produced queue
+  waits of ~1800 s per job. Drain in **small batches (≤20)** so a batch cannot outlive the per-job
+  budget, or use `--no-wait` and verify via the API.
 - `--no-wait` submits and exits; use it for a large batch, then verify via the API (§5) instead of
   holding a terminal for hours.
-- Known gaps at handover (audit output): `f44bf4bd11f3`, `c6bf2b7ac42c`, `13ff976cf127`,
-  `2d26395bac29`, `155ff348c7af` (the last one has since completed).
 - A client-side `Connection refused`/timeout does **not** mean the job failed. Re-check the job via
   the API before resubmitting; a resubmit of an already-separated recording is cheap anyway
   (`checking_cache` short-circuit).
@@ -142,14 +158,15 @@ Fleet math: `audit --format ids | wc -l` before vs after a batch is the authorit
    a memory limit; cause unknown (external stop/kill). Symptom seen by the client: the CLI's
    `wait_for_completion` poll raises `Max retries exceeded ... Connection refused` and the batch
    reports failures. Recovery: `docker start` → the 13 stranded jobs requeue automatically.
-2. **Unbounded stem fan-out.** `JobType.STEM_SEPARATION` dispatch in `workers/queue.py` (~line 505)
-   has no semaphore: every queued/recovered stem job calls Modal at once (13 concurrent client
-   calls observed), each downloading the audio and reading it into memory before the Modal call.
-   Modal itself caps execution at `max_containers=4`, so the excess waits inside Modal. 13 × a few
-   MB is not a memory bomb (consistent with `OOMKilled=false`), but if the container dies again
-   right after a bulk submit, size a stem semaphore to the Modal cap
-   (`SOW_STEM_MAX_CONCURRENT=4`) around `_process_stem_separation_job` — do **not** raise
-   `max_containers` to hide it, that multiplies paid L4 containers.
+2. **Unbounded stem fan-out (design question, not the crash cause).** `JobType.STEM_SEPARATION`
+   dispatch in `workers/queue.py:505-510` has no semaphore: every queued/recovered stem job calls
+   Modal at once (13 concurrent client calls observed), each downloading the audio and reading it
+   into memory before the Modal call. Modal itself caps execution at `max_containers=4`, so the
+   excess waits inside Modal and shows up as long queue waits (~1800 s at 13 deep). The exit 137
+   was **not** memory pressure (`OOMKilled=false`, ~13 GB free, death 13 s after startup), so do not
+   add a semaphore as a crash fix. If you want the bound anyway, size it to the Modal cap
+   (`SOW_STEM_MAX_CONCURRENT=4`) around `_process_stem_separation_job`; do **not** raise
+   `max_containers` to compensate — that multiplies paid L4 containers.
 3. **MVSEP is now the fallback only.** `SOW_MVSEP_ENABLED=true` + `SOW_MVSEP_API_KEY` set in the
    running container keep the secondary path alive; a `fallback_mvsep` stage means Modal failed
    (inspect `modal app logs sow-stems` for that request id). If MVSEP is disabled/absent and Modal

@@ -170,7 +170,9 @@ async def test_modal_and_mvsep_fail_raises(mock_job, mock_mvsep_client, mock_ste
 
 
 @pytest.mark.asyncio
-async def test_modal_fails_stage2_exhausts_keeps_stage1_vocals(mock_job, mock_mvsep_client, mock_stem_separator):
+async def test_modal_fails_stage2_exhausts_keeps_stage1_vocals(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
     """Modal fails, MVSEP Stage 1 succeeds, Stage 2 exhausts -> Stage 1 vocals, no dry stem."""
     _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.remove_reverb.side_effect = [
@@ -221,7 +223,9 @@ async def test_mvsep_stage2_skipped_when_disabled(mock_job, mock_mvsep_client, m
 
 
 @pytest.mark.asyncio
-async def test_mvsep_non_retriable_stops_without_retries(mock_job, mock_mvsep_client, mock_stem_separator):
+async def test_mvsep_non_retriable_stops_without_retries(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
     """Non-retriable MVSEP error stops immediately without retries."""
     _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.separate_vocals.side_effect = MvsepNonRetriableError("Invalid key")
@@ -260,7 +264,9 @@ async def test_mvsep_non_retriable_disables_future_jobs(mock_mvsep_client):
 
 
 @pytest.mark.asyncio
-async def test_modal_fails_mvsep_unavailable_raises(mock_job, mock_mvsep_client, mock_stem_separator):
+async def test_modal_fails_mvsep_unavailable_raises(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
     """Modal fails and MVSEP is permanently disabled -> the job fails."""
     _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.is_available = False
@@ -299,7 +305,9 @@ async def test_modal_fails_mvsep_unconfigured_raises(mock_job, mock_stem_separat
 
 
 @pytest.mark.asyncio
-async def test_mvsep_total_timeout_stops_and_raises(mock_job, mock_mvsep_client, mock_stem_separator):
+async def test_mvsep_total_timeout_stops_and_raises(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
     """Test that the MVSEP total timeout stops retrying and fails the job.
 
     With the guarantee-first-attempt behavior, the first attempt still runs
@@ -558,7 +566,9 @@ async def test_other_error_backoff_timing(mock_job, mock_mvsep_client, mock_stem
 
 
 @pytest.mark.asyncio
-async def test_queue_full_6_attempts_before_giving_up(mock_job, mock_mvsep_client, mock_stem_separator):
+async def test_queue_full_6_attempts_before_giving_up(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
     """Test that queue-full errors get 6 attempts (vs 3 for other errors)."""
     _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.is_quota_exhausted = False

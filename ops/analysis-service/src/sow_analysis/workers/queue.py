@@ -504,7 +504,9 @@ class JobQueue:
                 await self._process_lrc_job(job)
         elif job.type == JobType.STEM_SEPARATION:
             # Stem separation runs on the sow-stems Modal app first and falls back
-            # to MVSEP (cloud); it never runs models in this container.
+            # to MVSEP (cloud); it never runs models in this container. No client
+            # semaphore: every queued job calls Modal at once (each holding its temp
+            # audio copy) and Modal's max_containers=4 bounds the GPU side.
             await self._process_stem_separation_job(job)
         elif job.type == JobType.EMBEDDING:
             # Embedding uses external OpenAI API - separate semaphore
