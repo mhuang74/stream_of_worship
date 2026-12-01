@@ -241,6 +241,7 @@ async def _separate_via_mvsep(
     mvsep_client: "MvsepClient",
     stage_updater: Optional[StageUpdater] = None,
     mvsep_quota_waiter: Optional["QuotaWaiter"] = None,
+    quota_wait_semaphore: Optional[asyncio.Semaphore] = None,
 ) -> Tuple[Optional[Path], Optional[Path], Optional[Path]]:
     """Run the MVSEP two-stage path (the secondary backend).
 
@@ -257,6 +258,11 @@ async def _separate_via_mvsep(
             When None, falls back to in-memory _set_job_stage().
         mvsep_quota_waiter: Optional QuotaWaiter used to block while MVSEP free-tier
             quota is exhausted. When None, a quota-exhausted job gives up on MVSEP.
+        quota_wait_semaphore: Optional stem-separation gate semaphore that the caller
+            holds. It is released while this job is parked on the MVSEP quota wait and
+            reacquired before returning: that wait can last until the UTC-midnight
+            reset and performs no R2 transfers, so holding a slot there would starve
+            jobs that still have Modal capacity.
 
     Returns:
         Tuple of (vocals_dry_path, vocals_path, instrumental_path), or
@@ -274,26 +280,45 @@ async def _separate_via_mvsep(
         await _update_stage(job, stage_updater, stage, progress)
 
     async def _wait_for_mvsep_quota() -> bool:
-        """Wait for MVSEP quota to reset. Returns True if available, False if cancelled."""
+        """Wait for MVSEP quota to reset. Returns True if available, False if cancelled.
+
+        The caller's stem-separation slot is released for the duration of the wait:
+        quota resets at UTC midnight, so a parked job can hold the slot for hours
+        while performing no R2 transfers, starving stem jobs that Modal could still
+        serve. ``_separate_via_mvsep`` reacquires the slot before returning.
+        """
         if mvsep_quota_waiter is None:
             return False
         await mvsep_quota_waiter.mark_exhausted()
-        await _safe_stage_updater("waiting_for_mvsep_quota_reset", None)
-        while True:
-            wait_start = time.monotonic()
-            available = await mvsep_quota_waiter.wait(
-                job, lambda: job.status == JobStatus.CANCELLED, max_wait_seconds=60
-            )
-            wait_duration = time.monotonic() - wait_start
-            total_wait_seconds[0] += wait_duration
-            if stage2_start is not None:
-                stage2_wait_seconds[0] += wait_duration
-            if available:
-                return True
-            if job.status == JobStatus.CANCELLED:
-                return False
-            # Heartbeat: refresh updated_at
+        gate = quota_wait_semaphore
+        if gate is not None:
+            gate.release()
+        try:
             await _safe_stage_updater("waiting_for_mvsep_quota_reset", None)
+            while True:
+                wait_start = time.monotonic()
+                available = await mvsep_quota_waiter.wait(
+                    job, lambda: job.status == JobStatus.CANCELLED, max_wait_seconds=60
+                )
+                wait_duration = time.monotonic() - wait_start
+                total_wait_seconds[0] += wait_duration
+                if stage2_start is not None:
+                    stage2_wait_seconds[0] += wait_duration
+                if available:
+                    return True
+                if job.status == JobStatus.CANCELLED:
+                    return False
+                # Heartbeat: refresh updated_at
+                await _safe_stage_updater("waiting_for_mvsep_quota_reset", None)
+        finally:
+            if gate is not None:
+                # Reacquire before returning: leaving it released would inflate the
+                # gate's counter and silently admit extra concurrent jobs. Cancellation
+                # here is cooperative (``job.status == CANCELLED`` makes wait() return
+                # False), so this acquire is not interrupted; a hard task cancel landing
+                # inside this await with every slot taken would leak one, which the
+                # service never does (it cancels jobs by status, not by task.cancel).
+                await gate.acquire()
 
     def _quota_exhausted() -> bool:
         return mvsep_client.is_quota_exhausted
@@ -418,6 +443,7 @@ async def _separate_stems_with_fallback(
     stem_separator: "ModalStemSeparatorClient",
     stage_updater: Optional[StageUpdater] = None,
     mvsep_quota_waiter: Optional["QuotaWaiter"] = None,
+    quota_wait_semaphore: Optional[asyncio.Semaphore] = None,
 ) -> Tuple[Optional[Path], Optional[Path], Optional[Path]]:
     """Run stem separation on Modal first; MVSEP is the per-stage secondary.
 
@@ -435,6 +461,9 @@ async def _separate_stems_with_fallback(
             When None, falls back to in-memory _set_job_stage().
         mvsep_quota_waiter: Optional QuotaWaiter used to block while MVSEP free-tier
             quota is exhausted. When None, a quota-exhausted job gives up on MVSEP.
+        quota_wait_semaphore: Optional stem-separation gate semaphore held by the
+            caller; released while this job is parked on the MVSEP quota wait so the
+            slot is not held idle for hours.
 
     Returns:
         Tuple of (vocals_dry_path, vocals_path, instrumental_path).
@@ -464,6 +493,7 @@ async def _separate_stems_with_fallback(
         mvsep_client,
         stage_updater,
         mvsep_quota_waiter,
+        quota_wait_semaphore,
     )
     if result == (None, None, None):
         raise StemSeparationWorkerError("Stem separation failed on Modal and MVSEP")
@@ -478,6 +508,7 @@ async def process_stem_separation(
     mvsep_client: Optional["MvsepClient"] = None,
     stage_updater: Optional[StageUpdater] = None,
     mvsep_quota_waiter: Optional["QuotaWaiter"] = None,
+    quota_wait_semaphore: Optional[asyncio.Semaphore] = None,
 ) -> None:
     """Process a stem separation job.
 
@@ -492,6 +523,8 @@ async def process_stem_separation(
         mvsep_client: Optional MVSEP client used as the fallback backend
         stage_updater: Optional async callback to persist stage transitions to DB.
         mvsep_quota_waiter: Optional QuotaWaiter used while MVSEP quota is exhausted.
+        quota_wait_semaphore: Optional stem-separation gate the caller holds; it is
+            released while this job is parked on the MVSEP quota wait.
 
     Raises:
         StemSeparationWorkerError: If processing fails
@@ -627,6 +660,7 @@ async def process_stem_separation(
                 stem_separator,
                 stage_updater=stage_updater,
                 mvsep_quota_waiter=mvsep_quota_waiter,
+                quota_wait_semaphore=quota_wait_semaphore,
             )
         except Exception as e:
             raise StemSeparationWorkerError(f"Stem separation failed: {e}") from e

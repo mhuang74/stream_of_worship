@@ -2669,6 +2669,7 @@ class JobQueue:
                 mvsep_client=self._mvsep_client,
                 stage_updater=lambda s, p=None: self._update_stage(job, s, p),
                 mvsep_quota_waiter=self._mvsep_quota_waiter,
+                quota_wait_semaphore=self._stem_separation_semaphore,
             )
 
             # Persist completion to database

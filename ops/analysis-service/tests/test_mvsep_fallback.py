@@ -977,3 +977,67 @@ async def test_mvsep_stage1_classification_failure_propagates(
             stem_separator=mock_stem_separator,
         )
     mock_stem_separator.separate_stems.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_quota_wait_releases_stem_gate_slot(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """A job parked on MVSEP quota must not hoard a stem-separation slot.
+
+    MVSEP quota resets at UTC midnight, so the wait can last hours while the job
+    performs no R2 transfers. Holding a slot there would starve stem jobs that Modal
+    could still serve, so the gate is released for the wait and reacquired after.
+    """
+    import asyncio
+
+    _modal_unavailable(mock_stem_separator)
+    mock_mvsep_client._quota_exhausted = True
+    mock_mvsep_client.is_quota_exhausted = True
+
+    # Stage 1 trips quota exhaustion once, so the wait loop runs before the retry.
+    call_count = 0
+
+    async def separate_vocals(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise MvsepNonRetriableError("Daily quota exhausted")
+        return (Path("/tmp/mvsep_vocals.flac"), Path("/tmp/mvsep_instrumental.flac"))
+
+    mock_mvsep_client.separate_vocals.side_effect = separate_vocals
+
+    from sow_analysis.workers.quota_waiter import QuotaWaiter
+
+    probe_calls = [False, True]
+
+    def probe_fn():
+        return probe_calls.pop(0)
+
+    qw = QuotaWaiter("mvsep_test", probe_fn, poll_interval=3600)
+
+    # Gate sized 1 and already held by this job, as _process_job_with_semaphore does.
+    gate = asyncio.Semaphore(1)
+    await gate.acquire()
+    observed_free_slots: list[int] = []
+
+    async def wait_sees_released_gate(job, cancel_fn, max_wait_seconds=60):
+        # The whole point: while parked here the slot is available to other jobs.
+        observed_free_slots.append(gate._value)
+        return await QuotaWaiter.wait(qw, job, cancel_fn, max_wait_seconds)
+
+    with patch.object(qw, "wait", side_effect=wait_sees_released_gate):
+        result = await _separate_stems_with_fallback(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            stem_separator=mock_stem_separator,
+            mvsep_quota_waiter=qw,
+            quota_wait_semaphore=gate,
+        )
+
+    assert observed_free_slots and observed_free_slots[0] == 1, "slot not released while waiting"
+    assert gate._value == 0, "slot must be reacquired before the job continues"
+    assert result[1] == Path("/tmp/mvsep_vocals.flac")
+    await qw.stop()
