@@ -14,6 +14,9 @@ PROVIDER_SECONDS = 1800
 RUNPOD_STARTUP_SECONDS = 600
 STALE_SECONDS = PROVIDER_SECONDS + RUNPOD_STARTUP_SECONDS + 300  # 2700
 
+# The coordinator deploys with SIMDPS_STARTUP_TIMEOUT_SECONDS=600 and folds that value into
+# the release tag, so the tag, not the runtime handle, is what identifies the deployment:
+# `GlueSampler.sample.info()` reports startup_timeout=0 whatever this class configures.
 try:
     startup_timeout_seconds = int(os.environ.get("SIMDPS_STARTUP_TIMEOUT_SECONDS", "300"))
 except ValueError:
