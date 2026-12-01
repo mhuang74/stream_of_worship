@@ -486,28 +486,34 @@ class ModalTarget:
         )
         current = self.live()
         require(
-            current["tag"] == component["tag"] and current["startup_timeout"] == 600,
-            "Modal deployment tag or startup timeout did not match",
+            current["tag"] == component["tag"],
+            "Modal deployment tag did not match",
         )
         return current
 
     def restore(self, component):
         baseline = component["live"]
-        self.cli(
-            "app",
-            "rollback",
-            "--strategy",
-            "recreate",
-            "--env",
-            self.environment,
-            MODAL_APP,
-            baseline["version"],
-        )
+        try:
+            self.cli(
+                "app",
+                "rollback",
+                "--strategy",
+                "recreate",
+                "--env",
+                self.environment,
+                MODAL_APP,
+                baseline["version"],
+            )
+        except subprocess.CalledProcessError:
+            raise ReleaseError(
+                f"Modal rollback to {baseline['version']} is unavailable; the workspace "
+                "plan may not support app rollbacks. Restore the previous deployment "
+                "manually before re-running recovery."
+            ) from None
         current = self.live()
         require(
-            current["image_id"] == baseline["image_id"]
-            and current["startup_timeout"] == baseline["startup_timeout"],
-            "Modal rollback did not restore the verified image and startup timeout",
+            current["tag"] == baseline["tag"],
+            "Modal rollback did not restore the verified release tag",
         )
         return current
 
@@ -580,8 +586,12 @@ class Targets:
             all(observed["lambda"][k] == expected[k] for k in ("version", "image", "config")),
             "Lambda live alias or resolved image does not match the verified release",
         )
+        # Modal's own `version`/`image_id` change on every deploy and the sampler
+        # handle reports `startup_timeout: 0` regardless of the deployed class
+        # config, so the release tag is the durable identity: it is the checksum of
+        # the Modal source, the GPU image digest and the required startup timeout.
         require(
-            observed["modal"] == release["modal"]["live"],
+            observed["modal"]["tag"] == release["modal"]["live"]["tag"],
             "Modal deployment does not match the verified release",
         )
         require(

@@ -445,9 +445,12 @@ class Coordinator:
             candidate["lambda"][field] != previous["lambda"][field] for field in ("image", "config")
         )
         runpod_changed = candidate["runpod"]["image"] != previous["runpod"]["image"]
+        # The release tag already encodes the Modal source, GPU image and the 600s
+        # startup timeout, and the sampler handle cannot report the deployed timeout,
+        # so changedness keys on source and image only.
         modal_changed = any(
             candidate["modal"][field] != previous["modal"][field] for field in ("image", "source")
-        ) or (previous["modal"]["live"]["startup_timeout"] != 600)
+        )
         if exercise_rollback:
             require(lambda_changed, "Rollback rehearsal needs a candidate with a different Lambda")
         if not any((lambda_changed, runpod_changed, modal_changed)) and not stage_only:
