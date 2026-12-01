@@ -46,6 +46,5 @@ allinone_cache.tar.Z
 
 # Documentation/Planning
 .planning/
-docs/
 specs/
 reports/
