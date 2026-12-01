@@ -68,6 +68,7 @@ jobs:
           GLUE_PRODUCTION_CONFIG: ${{ secrets.GLUE_PRODUCTION_CONFIG }}
           GLUE_STAGING_CONFIG: ${{ secrets.GLUE_STAGING_CONFIG }}
           GLUE_RELEASE_SEED: ${{ vars.GLUE_RELEASE_SEED }}
+          RELEASE_UNSTAGED: ${{ vars.GLUE_UNSTAGED_RELEASES }}
           RELEASE_AUTOMATIC: ${{ inputs.automatic }}
           RELEASE_ACTION: ${{ inputs.action }}
           RELEASE_TARGET: ${{ inputs.target }}

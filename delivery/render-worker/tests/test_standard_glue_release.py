@@ -336,3 +336,36 @@ def test_seed_freezes_the_code_already_serving_unqualified_traffic(release, stac
     assert frozen["lambda"]["config"] == baseline["lambda"]["config"]
     assert targets.lambda_.seed_bindings.call_args.args[0]["version"] == "8"
     journal.finish.assert_called_once_with(1, "verified", frozen)
+
+
+def test_promotion_without_staging_requires_opt_in(release, stack, monkeypatch):
+    monkeypatch.delenv("RELEASE_UNSTAGED", raising=False)
+    stack.coordinator.staging = None
+    with pytest.raises(release.ReleaseError, match="GLUE_UNSTAGED_RELEASES"):
+        stack.coordinator.promote(stack.artifacts)
+    stack.coordinator.verify_candidate_in_staging.assert_not_called()
+    assert stack.writes == []
+    assert stack.history == []
+    assert stack.state["pending_release_id"] is None
+
+
+def test_unstaged_promotion_skips_staging_verification(release, stack, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setenv("RELEASE_UNSTAGED", "true")
+    stack.coordinator.staging = None
+    artifacts = replace(stack.artifacts, gpu_source="c" * 40, modal_source="d" * 40, gpu_image="")
+    stack.coordinator.promote(artifacts)
+    stack.coordinator.verify_candidate_in_staging.assert_not_called()
+    assert stack.writes == [
+        "lambda.code",
+        "lambda.configuration",
+        "lambda.publish",
+        "lambda.alias",
+    ]
+    assert stack.history == ["verified"]
+    assert stack.state["verified"]["staging"] == {
+        "verified": False,
+        "reason": "not-configured",
+    }
+    assert release.provider_smoke.call_count == 2

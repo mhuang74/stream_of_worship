@@ -445,7 +445,8 @@ with batch size 1, maximum concurrency 2, and `ReportBatchItemFailures`.
    the legacy render-deploy identity so historical workflow reruns cannot change it.
    [Modal environment permissions](https://modal.com/docs/guide/rbac)
    [RunPod endpoint API](https://docs.runpod.io/api-reference-v2/serverless/update-a-serverless-endpoint)
-3. Provision isolated staging with `delivery/render-worker/deploy/aws-up-glue.sh`. Set distinct
+3. When staging is provisioned (recommended): create it with
+   `delivery/render-worker/deploy/aws-up-glue.sh`. Set distinct
    `GLUE_QUEUE_NAME`, `GLUE_FUNCTION_NAME`, `GLUE_SWEEP_RULE_NAME` and execution role, use the
    staging database and R2 bucket, and enable the staged queue mapping after verifying it.
    Use a distinct Modal environment and RunPod endpoint with zero minimum workers. Give both GPU
@@ -475,6 +476,12 @@ rows and R2 objects. Use a direct Postgres DSN for each coordinator connection b
 session-scoped. The Lambda can continue using its existing connection string for the same database.
 Keep the verified and previous published Lambda versions, ECR and GHCR digests, and Modal deployment
 history and source revisions available across releases.
+
+Without staging, set the repository variable `GLUE_UNSTAGED_RELEASES=true`. Each promotion then
+records `"staging": {"verified": false, "reason": "not-configured"}` in the release row and skips
+`verify_candidate_in_staging`: the candidate's first provider smoke runs against production after
+the deploy, and any failure runs the normal restore path. Remove the variable (or set it to
+`false`) once staging exists. `rehearse` and `rehearse-rollback` still require staging.
 
 ```json
 {

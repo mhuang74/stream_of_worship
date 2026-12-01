@@ -462,10 +462,21 @@ class Coordinator:
             ]
         )
         require(self.journal.attempts(fingerprint) < 3, "Standard Glue candidate is quarantined")
+        isolated = not stage_only and self.staging is not None and self.staging is not self.target
+        if not stage_only and not isolated:
+            require(
+                unstaged_releases(),
+                "GLUE_STAGING_CONFIG is required unless GLUE_UNSTAGED_RELEASES=true",
+            )
+            candidate = {
+                **candidate,
+                "staging": {"verified": False, "reason": "not-configured"},
+            }
+            print("::notice::Promoting without isolated staging verification", flush=True)
         release_id = self.journal.begin(candidate, previous, fingerprint, "staging")
         intent = self.intent(release_id)
         try:
-            if not stage_only:
+            if isolated:
                 self.verify_candidate_in_staging(candidate, config)
             fresh(artifacts.checkout)
         except Exception as exc:
@@ -570,6 +581,15 @@ def target_settings(name):
     return config
 
 
+def optional_target(name):
+    """Return a release target only when its JSON config is provisioned."""
+    return Targets(target_settings(name)) if os.environ.get(f"GLUE_{name}_CONFIG") else None
+
+
+def unstaged_releases():
+    return os.environ.get("RELEASE_UNSTAGED") == "true"
+
+
 def report_verified_artifacts(release):
     output = os.environ.get("GITHUB_OUTPUT")
     if release and output:
@@ -628,7 +648,7 @@ def main():
                     coordinator.seed(env_json("GLUE_RELEASE_SEED", {}))
             else:
                 if args.action == "reconcile":
-                    coordinator.staging = Targets(target_settings("STAGING"))
+                    coordinator.staging = optional_target("STAGING")
                 coordinator.promote(
                     Artifacts.from_env(),
                     stage_only=args.target == "STAGING",
