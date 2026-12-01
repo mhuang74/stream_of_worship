@@ -32,6 +32,12 @@ if modal.is_local():
         raise ValueError(
             "Set SIMDPS_IMAGE to an immutable image reference (<image>@sha256:<digest>)"
         )
+    if startup_timeout_seconds != 600:
+        # The Standard Glue release tag asserts a 600 s startup budget. Nothing can
+        # observe the deployed value afterwards, so refuse to deploy with a different one.
+        raise ValueError(
+            "Set SIMDPS_STARTUP_TIMEOUT_SECONDS=600: the release tag asserts that startup budget"
+        )
 
     registry_secret_name = os.environ.get("SIMDPS_MODAL_REGISTRY_SECRET")
     image = modal.Image.from_registry(

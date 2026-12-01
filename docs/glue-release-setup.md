@@ -213,6 +213,10 @@ The three event-source-mapping calls authorize against `*`, not against the func
 mapping ARN, which is why they sit in their own statement. Everything else stays scoped to the one
 function, queue, rule and topic.
 
+IAM changes can take several minutes to reach the Lambda service: a freshly attached grant may
+still deny, and a removed one may still allow. Re-probe with one live read before dispatching
+`seed` rather than editing the policy again.
+
 `events:PutRule`, `iam:PutRolePolicy` and `events:TagResource` from the older
 [glue-deployment.md](glue-deployment.md) precondition list are **not** used by the coordinator —
 the rule, alias permission and queue policy already exist. Do not add them.
@@ -222,8 +226,10 @@ staging target. `sns:Publish` covers failure alerts.
 ## 6. Modal and RunPod credentials
 
 - **Modal:** create a service-user token pair scoped to environment `glue-production` with rights
-  to read app history, deploy `sow-glue-simdps`, roll back, and spawn/inspect `GlueSampler`. Store
-  as `modal_token_id` / `modal_token_secret`. Set `modal_registry_secret` to `""` — the GHCR
+  to read app history, deploy `sow-glue-simdps` and spawn/inspect `GlueSampler`. Store as
+  `modal_token_id` / `modal_token_secret`. `modal app rollback` needs a plan that supports app
+  rollbacks; without it `ModalTarget.restore()` cannot run and recovery stops with a
+  `ReleaseError` naming that limit. Set `modal_registry_secret` to `""` — the GHCR
   package is public, the `glue-production` environment has no GHCR registry secret, and
   `ModalTarget.deploy()` passes the empty override through to
   `Image.from_registry(..., secret=None)`.
@@ -349,8 +355,8 @@ Failure semantics:
 - A failure **inside** `finish_seed` (after the candidate row is journaled) resumes from the
   stored candidate on the next run, so editing the seed then has no effect. Fix the underlying
   condition and re-dispatch, or abandon the seed as described below.
-- Re-running `seed` after success fails fast with `Standard Glue is already seeded`; it writes
-  nothing. Leave the target alone at that point.
+- Re-running `seed` after success is a silent no-op: `main()` calls `coordinator.seed` only while
+  `verified` is null, so nothing is written and no error is raised. Leave the target alone.
 
 If a seed must be abandoned, reopen the gate as database owner: mark the `pending_release_id` row
 `failed`, clear `pending_release_id`, set `closed = false` (same block as

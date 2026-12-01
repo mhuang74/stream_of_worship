@@ -52,9 +52,11 @@ def stack(release):
         NEXT_GPU,
     )
     state = {"closed": False, "verified": baseline, "pending_release_id": None}
+    baseline_modal = {**BASE_MODAL, "tag": release.checksum(["d" * 40, GPU_IMAGE, 600])[:48]}
+    baseline["modal"]["live"] = baseline_modal
     observed = {
         "lambda": deepcopy(baseline["lambda"]),
-        "modal": BASE_MODAL,
+        "modal": baseline_modal,
         "runpod": GPU_IMAGE,
     }
     writes, history, failures = [], [], {}
@@ -97,7 +99,7 @@ def stack(release):
     def verify(manifest):
         for field in ("version", "image", "config"):
             assert observed["lambda"][field] == manifest["lambda"][field]
-        assert observed["modal"] == manifest["modal"]["live"]
+        assert observed["modal"]["tag"] == manifest["modal"]["live"]["tag"]
         assert observed["runpod"] == manifest["runpod"]["image"]
         if controls.recovery_uncertain:
             raise release.ReleaseError("Worker rollout could not be verified")
@@ -177,6 +179,7 @@ def stack(release):
     )
     targets.modal.deploy.side_effect = deploy_modal
     targets.modal.restore.side_effect = restore_modal
+    targets.modal.live.side_effect = lambda: deepcopy(observed["modal"])
     coordinator = release.Coordinator(journal, targets, Mock(), {})
     coordinator.verify_candidate_in_staging = Mock()
     return SimpleNamespace(
@@ -185,6 +188,7 @@ def stack(release):
         targets=targets,
         baseline=baseline,
         state=state,
+        observed=observed,
         writes=writes,
         history=history,
         artifacts=next_artifacts,
@@ -369,3 +373,73 @@ def test_unstaged_promotion_skips_staging_verification(release, stack, monkeypat
         "reason": "not-configured",
     }
     assert release.provider_smoke.call_count == 2
+
+
+def test_modal_tag_drift_redeploys_instead_of_rolling_back(release, stack):
+    """A deploy outside the coordinator (same source and image) moves the tag."""
+    from dataclasses import replace
+
+    artifacts = replace(
+        stack.artifacts,
+        lambda_source="b" * 40,
+        lambda_image="",
+        gpu_source="c" * 40,
+        modal_source="d" * 40,
+        gpu_image="",
+    )
+    stack.observed["modal"].update(tag="f" * 48, version="v9")
+    stack.coordinator.promote(artifacts)
+    assert stack.writes == ["modal.deploy"]
+    assert stack.history == ["verified"]
+    assert not stack.state["closed"]
+
+
+def test_drift_recovery_skips_the_modal_rollback_when_the_tag_matches(release, stack):
+    """A redeploy that keeps the tag is not provider drift for recovery purposes."""
+    stack.observed["modal"].update(version="v9", image_id="im-9")
+    stack.controls.recovery_uncertain = True
+    with pytest.raises(release.ReleaseError):
+        stack.coordinator.recover()
+    assert stack.writes == []
+
+
+def test_target_verify_tolerates_modal_runtime_drift_but_requires_the_tag(release):
+    from importlib import import_module
+
+    targets_module = import_module("standard_glue_targets")
+    targets = targets_module.Targets.__new__(targets_module.Targets)
+    release_row = {
+        "lambda": {"version": "1", "image": LAMBDA_IMAGE, "config": {"Timeout": 900}},
+        "modal": {"live": {**BASE_MODAL, "tag": "t" * 48}},
+        "runpod": {"image": GPU_IMAGE},
+    }
+    observed = {
+        "lambda": deepcopy(release_row["lambda"]),
+        "modal": {
+            **BASE_MODAL,
+            "tag": "t" * 48,
+            "version": "v9",
+            "image_id": "im-9",
+            "startup_timeout": 0,
+        },
+        "runpod": GPU_IMAGE,
+    }
+    targets.lambda_ = Mock(verify_bindings=Mock())
+    targets.observed = Mock(return_value=observed)
+    targets.runpod = Mock(workers_current=Mock(return_value=True))
+    targets.verify(release_row)
+    observed["modal"]["tag"] = "u" * 48
+    with pytest.raises(targets_module.ReleaseError, match="Modal"):
+        targets.verify(release_row)
+
+
+def test_modal_rollback_failure_names_the_remediation(release):
+    import subprocess
+    from importlib import import_module
+
+    targets_module = import_module("standard_glue_targets")
+    target = targets_module.ModalTarget.__new__(targets_module.ModalTarget)
+    target.environment = "glue-production"
+    target.cli = Mock(side_effect=subprocess.CalledProcessError(1, "modal"))
+    with pytest.raises(targets_module.ReleaseError, match="rollback|unavailable"):
+        target.restore({"live": {"version": "v1", "tag": "t" * 48}})

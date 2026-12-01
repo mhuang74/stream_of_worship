@@ -597,8 +597,8 @@ gh run list --workflow=release-standard-glue.yml --limit 1
 For staging, use `-f target=STAGING`. Expected result: the run succeeds,
 `glue_standard_admission.verified` is non-null, and
 `sow-glue-worker-standard:live` exists. The action re-attests only while
-`verified` is null; once it is non-null, `seed` fails fast with
-`Standard Glue is already seeded` and writes nothing.
+`verified` is null; once it is non-null, re-running `seed` is a silent no-op —
+it writes nothing and reports no error.
 
 How a failed seed recovers depends on when it failed:
 

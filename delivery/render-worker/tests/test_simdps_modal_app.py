@@ -61,6 +61,7 @@ def test_deploy_rejects_an_invalid_startup_timeout(monkeypatch, value):
 def test_deploy_uses_the_pinned_image_and_registry_secret(monkeypatch):
     monkeypatch.setattr(modal, "is_local", lambda: True)
     monkeypatch.setenv("SIMDPS_IMAGE", IMAGE_REF)
+    monkeypatch.setenv("SIMDPS_STARTUP_TIMEOUT_SECONDS", "600")
     monkeypatch.setenv("SIMDPS_MODAL_REGISTRY_SECRET", "test-registry")
     from_registry = Mock(return_value=modal.Image.debian_slim())
     monkeypatch.setattr(modal.Image, "from_registry", from_registry)
@@ -74,3 +75,14 @@ def test_deploy_uses_the_pinned_image_and_registry_secret(monkeypatch):
     assert from_registry.call_args.args == (IMAGE_REF,)
     assert isinstance(from_registry.call_args.kwargs["secret"], modal.Secret)
     secret_from_name.assert_any_call("test-registry")
+
+
+def test_deploy_requires_the_release_startup_budget(monkeypatch):
+    """The release tag asserts 600 s; nothing can observe the deployed value later."""
+    monkeypatch.setattr(modal, "is_local", lambda: True)
+    monkeypatch.setenv("SIMDPS_IMAGE", IMAGE_REF)
+    monkeypatch.delenv("SIMDPS_STARTUP_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr(modal.Image, "from_registry", Mock())
+
+    with pytest.raises(ValueError, match="SIMDPS_STARTUP_TIMEOUT_SECONDS=600"):
+        runpy.run_path(str(APP_FILE))
