@@ -6922,5 +6922,371 @@
     "seen": 1796094331.700863,
     "ast_hash": "5f3ccb8cd580cfb21e041b11869e577a",
     "semantic_hash": ""
+  },
+  "delivery/marketing/src/app/docs/page.tsx": {
+    "mtime": 1789803806.168634,
+    "seen": 1796094974.120328,
+    "ast_hash": "45f4aed95bba03adbcdebb2afa6cf2c0",
+    "semantic_hash": ""
+  },
+  "delivery/marketing/src/app/zh-Hant/docs/page.tsx": {
+    "mtime": 1789803806.1706338,
+    "seen": 1796094974.1206927,
+    "ast_hash": "b9e557c3165cd2b653c24a118be0f4d6",
+    "semantic_hash": ""
+  },
+  "docs/adr/0001-favorites-pinned-not-gated.md": {
+    "mtime": 1787035316.970626,
+    "seen": 1796094974.2099297,
+    "ast_hash": "3eea2cca04558227312c85efc57818ab",
+    "semantic_hash": ""
+  },
+  "docs/adr/0002-completion-gate-is-client-soft.md": {
+    "mtime": 1787035316.9716263,
+    "seen": 1796094974.2099323,
+    "ast_hash": "5ecde04ef83f9fd01f1afdc58a82e1a5",
+    "semantic_hash": ""
+  },
+  "docs/adr/0003-fixed-five-phase-worship-arc.md": {
+    "mtime": 1787087538.2624648,
+    "seen": 1796094974.209935,
+    "ast_hash": "9f62e9b15fbf58ba48c7471254f18dec",
+    "semantic_hash": ""
+  },
+  "docs/adr/0003-no-proactive-offline-ux.md": {
+    "mtime": 1789855701.0360897,
+    "seen": 1796094974.209937,
+    "ast_hash": "928c704915e81769710f0d05ac053d76",
+    "semantic_hash": ""
+  },
+  "docs/adr/0004-locale-is-a-per-user-ui-setting.md": {
+    "mtime": 1787136146.0762124,
+    "seen": 1796094974.209939,
+    "ast_hash": "5be82c0bb938afd65729306c88b7ff1b",
+    "semantic_hash": ""
+  },
+  "docs/adr/0005-posture-persisted-not-surfaced.md": {
+    "mtime": 1787359553.6224945,
+    "seen": 1796094974.2099411,
+    "ast_hash": "aa8396be618d8fd785985a874ad72f77",
+    "semantic_hash": ""
+  },
+  "docs/adr/0006-component-theme-primary-for-phase-inference.md": {
+    "mtime": 1789190307.8599412,
+    "seen": 1796094974.2099433,
+    "ast_hash": "0242281a687021b34167f4c0155aa83c",
+    "semantic_hash": ""
+  },
+  "docs/adr/0007-lyrics-feedback-is-advisory.md": {
+    "mtime": 1792845033.757576,
+    "seen": 1796094974.2099452,
+    "ast_hash": "6b5c9a189f70c520d8adc5f7a4bed876",
+    "semantic_hash": ""
+  },
+  "docs/adr/0008-gap-placeholders-inserted-post-llm.md": {
+    "mtime": 1789452185.0658343,
+    "seen": 1796094974.2099466,
+    "ast_hash": "ee8a4d641a4f5b9ceb4b39fa21bfde78",
+    "semantic_hash": ""
+  },
+  "docs/adr/0009-share-offline-copies-token-scoped-frozen.md": {
+    "mtime": 1790026404.894537,
+    "seen": 1796094974.209948,
+    "ast_hash": "e2d77029752faf05de2f7fa0ff7f07a3",
+    "semantic_hash": ""
+  },
+  "docs/adr/0010-brevo-for-lead-capture-resend-for-transactional.md": {
+    "mtime": 1790343143.0546927,
+    "seen": 1796094974.2099502,
+    "ast_hash": "15f49f588c88c102c79bd6c2c6c7e221",
+    "semantic_hash": ""
+  },
+  "docs/adr/0011-notation-parsers-duplicated-per-package.md": {
+    "mtime": 1794007732.5793478,
+    "seen": 1796094974.209952,
+    "ast_hash": "386352ff886d0f4aa9279e7386f8c38a",
+    "semantic_hash": ""
+  },
+  "docs/adr/0012-browser-audio-engine-decodes-clips-not-media-elements.md": {
+    "mtime": 1794668374.741325,
+    "seen": 1796094974.2099535,
+    "ast_hash": "8ee89a652a0695e644a74993c0d9f194",
+    "semantic_hash": ""
+  },
+  "docs/adr/0013-preview-media-byte-cache.md": {
+    "mtime": 1794668374.741325,
+    "seen": 1796094974.209955,
+    "ast_hash": "c3bf79b4d97e39c9c4857d22bbcaab39",
+    "semantic_hash": ""
+  },
+  "docs/adr/0014-durable-glue-jobs.md": {
+    "mtime": 1795988719.4322698,
+    "seen": 1796094974.209957,
+    "ast_hash": "cf143d4087c429777aab5ea02f8d8d27",
+    "semantic_hash": ""
+  },
+  "docs/adr/0014-songset-item-is-the-occurrence.md": {
+    "mtime": 1795395354.2125041,
+    "seen": 1796094974.2099586,
+    "ast_hash": "6e2b95c2b5074f6549d3dd1b5840cb4f",
+    "semantic_hash": ""
+  },
+  "docs/adr/0015-standard-lambda-for-glue.md": {
+    "mtime": 1795988719.4322698,
+    "seen": 1796094974.2099607,
+    "ast_hash": "34c0709992f3ec16099a3e2efb80fd7c",
+    "semantic_hash": ""
+  },
+  "docs/adr/0016-glue-provider-cascade.md": {
+    "mtime": 1795988719.4332697,
+    "seen": 1796094974.2099626,
+    "ast_hash": "d6dbd3bb00d19a5a1ac79023868fc1b4",
+    "semantic_hash": ""
+  },
+  "docs/adr/0017-cascade-simdps-sequential-failover.md": {
+    "mtime": 1795988719.4332697,
+    "seen": 1796094974.209964,
+    "ast_hash": "2a6df999d3f29bfda66d7be301f1d8de",
+    "semantic_hash": ""
+  },
+  "docs/adr/0018-songset-intro-and-outro.md": {
+    "mtime": 1795988719.4332697,
+    "seen": 1796094974.2099657,
+    "ast_hash": "a660aa49fa174e6946740a3f717aae20",
+    "semantic_hash": ""
+  },
+  "docs/adr/0019-lyrics-video-safe-area-and-end-fade.md": {
+    "mtime": 1795925704.7231407,
+    "seen": 1796094974.2099674,
+    "ast_hash": "f4e1ff2951e0b3d49aca34943a5a422a",
+    "semantic_hash": ""
+  },
+  "docs/adr/0020-async-generated-transition-versions.md": {
+    "mtime": 1795988719.4332697,
+    "seen": 1796094974.209969,
+    "ast_hash": "2720925c7eedd6d04e179f40e7651f09",
+    "semantic_hash": ""
+  },
+  "docs/adr/0020-lyric-preview-always-visible.md": {
+    "mtime": 1795965085.4624975,
+    "seen": 1796094974.209971,
+    "ast_hash": "a37ce0f35e12b6d773c2b7b53b3535ab",
+    "semantic_hash": ""
+  },
+  "docs/adr/0021-generated-takes-belong-to-their-target.md": {
+    "mtime": 1796021206.9568114,
+    "seen": 1796094974.2099724,
+    "ast_hash": "cd5843b3af28ca781bab2a1c5f8f3396",
+    "semantic_hash": ""
+  },
+  "docs/adr/0021-simdps-solo-lowpass-stem-guide.md": {
+    "mtime": 1796056265.374387,
+    "seen": 1796094974.2099743,
+    "ast_hash": "930ecb79cd900a9d6eda8d46c52e4d59",
+    "semantic_hash": ""
+  },
+  "docs/agent_guide_songset_constructor.md": {
+    "mtime": 1789190307.8599412,
+    "seen": 1796094974.2099757,
+    "ast_hash": "76f6e1704d47525bfb3c188c129e2975",
+    "semantic_hash": ""
+  },
+  "docs/agent_guide_songset_constructor_eval.md": {
+    "mtime": 1786262820.8892062,
+    "seen": 1796094974.2099776,
+    "ast_hash": "d5a02d86fdb745484d5356b8b34d373e",
+    "semantic_hash": ""
+  },
+  "docs/agent_instructions-fix-lrc.md": {
+    "mtime": 1789260476.1807752,
+    "seen": 1796094974.2099795,
+    "ast_hash": "dd3b1c360045e9635739d53115fe020a",
+    "semantic_hash": ""
+  },
+  "docs/agent_instructions_chrome-devtools-mcp-setup.md": {
+    "mtime": 1783999248.0384145,
+    "seen": 1796094974.2099812,
+    "ast_hash": "3171814fa0084c9c0d657c92c27fcfa8",
+    "semantic_hash": ""
+  },
+  "docs/agent_instructions_populate_songs.md": {
+    "mtime": 1783999248.0384145,
+    "seen": 1796094974.2099826,
+    "ast_hash": "a8f7993a3e1ee856fca74ce20099ad28",
+    "semantic_hash": ""
+  },
+  "docs/agents/domain.md": {
+    "mtime": 1787032917.809119,
+    "seen": 1796094974.2099845,
+    "ast_hash": "36c7d0d6464d9c028db16315ad175284",
+    "semantic_hash": ""
+  },
+  "docs/agents/issue-tracker.md": {
+    "mtime": 1787032917.809119,
+    "seen": 1796094974.209986,
+    "ast_hash": "bcc55d5bcb9418d73ca3cefc2af059d7",
+    "semantic_hash": ""
+  },
+  "docs/agents/triage-labels.md": {
+    "mtime": 1787032917.809119,
+    "seen": 1796094974.2099876,
+    "ast_hash": "22add54cb98451c55b20e6b7992d4a85",
+    "semantic_hash": ""
+  },
+  "docs/analyze-job-flow.md": {
+    "mtime": 1792845033.758576,
+    "seen": 1796094974.2099888,
+    "ast_hash": "9de0ec818db64085dd7d8810be9b1e7d",
+    "semantic_hash": ""
+  },
+  "docs/chromecast-testing-deployment.md": {
+    "mtime": 1783999248.0384145,
+    "seen": 1796094974.2099905,
+    "ast_hash": "072a5fbe66b0d71e04ab1eda46a55dfd",
+    "semantic_hash": ""
+  },
+  "docs/deployment-plan-webapp-v2.md": {
+    "mtime": 1795728079.2165804,
+    "seen": 1796094974.2099922,
+    "ast_hash": "601e7d138e3674ecddb4fba6e73c96ef",
+    "semantic_hash": ""
+  },
+  "docs/deployment-plan-webapp.md": {
+    "mtime": 1795728079.2175803,
+    "seen": 1796094974.2099938,
+    "ast_hash": "a534892e09fe59c547818d9d0b2ffa23",
+    "semantic_hash": ""
+  },
+  "docs/deprecation_analysis.md": {
+    "mtime": 1783999248.0394144,
+    "seen": 1796094974.2099955,
+    "ast_hash": "200578d24ce5b6a5efe1afeac1026064",
+    "semantic_hash": ""
+  },
+  "docs/doc_signup_email_verification.md": {
+    "mtime": 1790343143.055693,
+    "seen": 1796094974.2099977,
+    "ast_hash": "8fb06139b5652858060e3b9f17c54a04",
+    "semantic_hash": ""
+  },
+  "docs/glue-deployment.md": {
+    "mtime": 1796094651.5871456,
+    "seen": 1796094974.2099993,
+    "ast_hash": "535ecb30177587d23d86935772a0b933",
+    "semantic_hash": ""
+  },
+  "docs/glue-operator-runbook.md": {
+    "mtime": 1796094596.3168669,
+    "seen": 1796094974.210001,
+    "ast_hash": "bd84968d3000f731e5c415b37600342a",
+    "semantic_hash": ""
+  },
+  "docs/glue-phase-a-evidence.md": {
+    "mtime": 1795431742.755841,
+    "seen": 1796094974.210003,
+    "ast_hash": "0460b46d41f4a7f221bebec13ceadc8b",
+    "semantic_hash": ""
+  },
+  "docs/lrc-job-flow.md": {
+    "mtime": 1794007732.5793478,
+    "seen": 1796094974.2100046,
+    "ast_hash": "e170482d17fdfa77cd35564bfdbbe0c0",
+    "semantic_hash": ""
+  },
+  "docs/lrc-scrape-audit-2026-10-22.html": {
+    "mtime": 1792845033.759576,
+    "seen": 1796094974.2100062,
+    "ast_hash": "ea78e1865aa1da8125f9ad65f827a9a9",
+    "semantic_hash": ""
+  },
+  "docs/lyrics-review-design.md": {
+    "mtime": 1794065227.280552,
+    "seen": 1796094974.210008,
+    "ast_hash": "12821348b54a1e439b4a465e02ce7720",
+    "semantic_hash": ""
+  },
+  "docs/offline_worship_design_explained.md": {
+    "mtime": 1790026404.895537,
+    "seen": 1796094974.2100093,
+    "ast_hash": "83a9cde6a68fa4239626380721e5b361",
+    "semantic_hash": ""
+  },
+  "docs/research-admin-cli-turso-sync.md": {
+    "mtime": 1783999248.0394144,
+    "seen": 1796094974.2100115,
+    "ast_hash": "04a2daa068cf4d7a02e4ad93ba98a7f4",
+    "semantic_hash": ""
+  },
+  "docs/research-analysis-service-lrc-completion-flow.md": {
+    "mtime": 1792845033.759576,
+    "seen": 1796094974.2100132,
+    "ast_hash": "9a60527c0f264bc92e696efa19c4f30d",
+    "semantic_hash": ""
+  },
+  "docs/research-chromecast-projection.md": {
+    "mtime": 1783999248.0394144,
+    "seen": 1796094974.2100148,
+    "ast_hash": "172b488648f2b37ff95cd5e88426a422",
+    "semantic_hash": ""
+  },
+  "docs/research-soft-deletes.md": {
+    "mtime": 1783999248.0394144,
+    "seen": 1796094974.2100165,
+    "ast_hash": "4ef88f2022ca3496076299af63470000",
+    "semantic_hash": ""
+  },
+  "docs/research-songset-constructor-implementation.md": {
+    "mtime": 1783999248.0404143,
+    "seen": 1796094974.2100184,
+    "ast_hash": "2493bb0a7efe8cd3ec480d33fcc2936e",
+    "semantic_hash": ""
+  },
+  "docs/research-turso-r2-database-architecture.md": {
+    "mtime": 1783999248.0404143,
+    "seen": 1796094974.2100198,
+    "ast_hash": "2806829c372844a50670fc442aa83bb2",
+    "semantic_hash": ""
+  },
+  "docs/research_postgres_neon_database_architecture.md": {
+    "mtime": 1783999248.0404143,
+    "seen": 1796094974.2100217,
+    "ast_hash": "606e49ae09d058d4944dc2e40e821c3e",
+    "semantic_hash": ""
+  },
+  "docs/research_report_chinese_worship_songset.md": {
+    "mtime": 1783999248.0404143,
+    "seen": 1796094974.2100234,
+    "ast_hash": "e8a7772dd1f59e194ce2bc8045404b37",
+    "semantic_hash": ""
+  },
+  "docs/research_semantic_song_search.md": {
+    "mtime": 1783999248.0574145,
+    "seen": 1796094974.210025,
+    "ast_hash": "7e0bf53e399a70e05cb2dd7a9a12d8d4",
+    "semantic_hash": ""
+  },
+  "docs/song-arrangement-editor-dev-guide.md": {
+    "mtime": 1794668374.741325,
+    "seen": 1796094974.2100265,
+    "ast_hash": "610796d124342446a34b101e929960c6",
+    "semantic_hash": ""
+  },
+  "docs/translation-guidelines.md": {
+    "mtime": 1789041982.3500042,
+    "seen": 1796094974.210028,
+    "ast_hash": "9093301d9e56c109a4df78152691f2a0",
+    "semantic_hash": ""
+  },
+  "docs/user_guide_component_metadata_editor.md": {
+    "mtime": 1787032917.809119,
+    "seen": 1796094974.2100296,
+    "ast_hash": "f56ad718565d4dac52013324099cbaa4",
+    "semantic_hash": ""
+  },
+  "ops/analysis-service/docs/MVSEP_API.md": {
+    "mtime": 1783999248.2304156,
+    "seen": 1796094974.212356,
+    "ast_hash": "b76d704d360bf8a84f9c9cc5129df9b0",
+    "semantic_hash": ""
   }
 }
