@@ -273,6 +273,11 @@ curl -fsS -H "Authorization: Bearer $RUNPOD_DEPLOY_KEY" \
   "https://api.runpod.io/v2/serverless/ry7hkdvvq7cvj7" | jq -r .image
 ```
 
+`runpod_deploy_key` (manage endpoint) and `runpod_runtime_key` (run endpoint) may be the same
+endpoint API key — one key authorized the `/v2/serverless/<id>` read and the `/v2/<id>/runsync`
+call in this deployment. Verify both before assuming it: a key scoped to runs only fails the read
+with 401.
+
 Seed JSON:
 
 ```json
@@ -358,12 +363,20 @@ gh variable set GLUE_STANDARD_RELEASE_ENABLED --body true
 gh workflow run release-standard-glue.yml --ref main -f target=PRODUCTION -f action=recovery-only
 ```
 
-While the flag is absent or false the 15-minute schedule still runs `recovery-only` and does
-nothing.
+While the flag is absent or false the 15-minute schedule still runs `recovery-only`, which only
+re-verifies the recorded baseline; a drift it cannot explain closes admission again.
 
-After enabling, the first reconcile **will** redeploy Modal: the live deployment reports
-`startup_timeout=0` and the coordinator requires 600, so it computes a new tag and runs both
-provider smokes. Lambda and RunPod are unchanged (same source and image) and are skipped.
+After enabling, a reconcile redeploys Modal only when the Modal source commit or the GPU image
+digest differs from the verified baseline; otherwise it drains, smokes and re-verifies. The Modal
+release identity is the deployment `--tag` — a checksum of the Modal source, the GPU image and the
+600 s startup timeout. Do not compare `modal app history`'s `version`, the sampler's `image_id`, or
+the `GlueSampler.sample` handle's `startup_timeout`: Modal assigns a new version and image id on
+every deploy, and the method handle reports `startup_timeout=0` whatever the class deploys with.
+
+`ModalTarget.restore()` shells out to `modal app rollback`, which needs a Modal plan that supports
+app rollbacks. On a plan without them a failed promotion stops with
+`Modal rollback to <version> is unavailable` and leaves admission closed — redeploy the previous
+version with `modal deploy`, then confirm `recovery-only` before forwarding traffic again.
 
 ## 10. Post-setup checks
 

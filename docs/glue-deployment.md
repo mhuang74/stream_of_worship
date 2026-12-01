@@ -646,6 +646,13 @@ While `GLUE_STANDARD_RELEASE_ENABLED` is unset or `false`, the 15-minute
 schedule still runs `recovery-only`; it does not build or promote images.
 Manual production `reconcile` also stays in recovery-only mode.
 
+A reconcile redeploys Modal only when its source commit or the GPU image digest changed. The
+verified Modal identity is the deployment tag (checksum of Modal source, GPU image and the 600 s
+startup timeout); `modal app history` versions, sampler image ids and the method handle's
+`startup_timeout` are not compared because they change on every deploy or are not reported.
+`ModalTarget.restore()` needs a Modal plan with app rollbacks; without one, a failed promotion
+stops with `Modal rollback to <version> is unavailable` and keeps admission closed.
+
 ### 5. Verify the wiring
 
 ```bash
