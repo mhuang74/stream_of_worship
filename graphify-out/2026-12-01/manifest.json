@@ -6882,9 +6882,9 @@
     "semantic_hash": ""
   },
   "delivery/render-worker/deploy/standard_glue_targets.py": {
-    "mtime": 1796090764.6480923,
-    "seen": 1796091017.9203374,
-    "ast_hash": "218574c6993ce3740db04c6fdfa3d4f5",
+    "mtime": 1796095901.451415,
+    "seen": 1796096047.5808342,
+    "ast_hash": "d3b5dc549310b18555bc959c585bcce6",
     "semantic_hash": ""
   },
   "delivery/webapp/drizzle/meta/0035_snapshot.json": {
@@ -7287,6 +7287,12 @@
     "mtime": 1783999248.2304156,
     "seen": 1796094974.212356,
     "ast_hash": "b76d704d360bf8a84f9c9cc5129df9b0",
+    "semantic_hash": ""
+  },
+  "docs/glue-release-setup.md": {
+    "mtime": 1796095974.9959226,
+    "seen": 1796096047.6726346,
+    "ast_hash": "adab95379c84fc8fced269096fdd2b9d",
     "semantic_hash": ""
   }
 }
