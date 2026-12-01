@@ -98,7 +98,7 @@ One job can request ~30 sockets (3 stem files × 10 transfer threads); a 20-pref
 hundreds from a pool of 10. urllib3 keeps 10 and discards the rest on release, destroying keep-alive
 and forcing a fresh TCP+TLS handshake per request. Observed consequences:
 
-- `urllib3.connectionpool WARNING - Connection pool is full, discarding connection: …r2.cloudflarestorage.com. Connection pool size: 10` — **124** occurrences, bursting exactly when batches started uploading (16 @16:2, 23 @17:3, 35 @22:0).
+- `urllib3.connectionpool WARNING - Connection pool is full, discarding connection: …r2.cloudflarestorage.com. Connection pool size: 10` — **124** occurrences, bursting exactly when batches started uploading (counts 16, 23 and 35 in minute buckets 16:2x, 17:3x and 22:0x).
 - Job errors: `SSL: UNEXPECTED_EOF_WHILE_READING` and `Connection was closed before we received a valid response` on `?uploadId=…&partNumber=N` (upload side); `Could not connect to the endpoint URL: …/audio.mp3` (download side).
 - Post-Modal time per job up to ~2500 s (largest job total 3917 s vs largest `Modal elapsed` 1380 s), because `Uploading stems to R2...` → `completed successfully` gaps of 8–36 min carry no log lines (botocore retries silently).
 
@@ -181,5 +181,8 @@ reach 0 before each audit, hard cap 2 h, then refuses to submit).
 ## 9. Artifacts
 
 Work directory (not committed): `/tmp/stem-backfill/` (Phase A logs, `notes.md`, verification
-scripts `verify.sh`, `residue.sh`) and `/tmp/stem-backfill2/` (Phase B logs, `drain2.sh`,
-`audit-pass1.json`, `audit-pass2.json`, `audit-final.json`).
+scripts `verify.sh`, `residue.sh`, `audit-verified.json`, `hold-prefixes-baseline.txt` and
+`hold-prefixes-final.txt`) and `/tmp/stem-backfill2/` (Phase B logs, `drain2.sh`,
+`audit-pass1.json`, `audit-pass2.json`, `audit-final.json`). All are regenerable: the audits with
+`sow-admin audio stems audit --by-visibility --format json`, the prefixes with `jq` over their
+`hash_prefixes`.
