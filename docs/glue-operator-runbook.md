@@ -426,29 +426,125 @@ queued job resumes with its real phase rather than a fabricated percent.
 
 ## Standard Lambda operation
 
-Deploy with `delivery/render-worker/deploy/aws-up-glue.sh`. Raise and verify queue visibility at 5,400 seconds or higher before raising the standard Glue Lambda timeout to 900 seconds. The bootstrap script and CI deploy apply these changes in that order. Keep memory at 3,008 MB, temporary storage at 2,048 MB, and the mapping at batch size 1, maximum concurrency 2, and `ReportBatchItemFailures`. Keep the existing redrive policy. The CI role needs permission to set the Glue queue attributes. [AWS SQS visibility guidance](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)
+Production Standard releases use the **Release Standard Glue** GitHub Actions workflow for the
+Lambda and both GPU providers. SQS and the one-minute EventBridge sweep invoke
+`sow-glue-worker-standard:live`. The release preserves a 900-second timeout, 3,008 MB of memory,
+2,048 MB of temporary storage, queue visibility of at least 5,400 seconds, and an SQS mapping
+with batch size 1, maximum concurrency 2, and `ReportBatchItemFailures`.
+[AWS Lambda aliases](https://docs.aws.amazon.com/lambda/latest/dg/using-aliases.html)
 
-The same script provisions the durable-recovery scheduler:
+### Initial rollout
 
-- one EventBridge rule `sow-glue-sweep` (`GLUE_SWEEP_RULE_NAME`) with
-  `rate(1 minute)`, target input `{"kind":"glue.sweep"}`, targeting the existing
-  Glue Lambda (no new function or queue);
-- a resource-based `lambda:InvokeFunction` permission scoped to that rule ARN;
-- an inline role policy `sow-glue-sweep-queue` (`GLUE_SWEEP_POLICY_NAME`) that
-  adds only `sqs:SendMessage` and `sqs:GetQueueUrl` on `sow-glue-jobs`; the
-  attached managed SQS policy is consume-only.
+1. Apply migration `0035_standard_glue_releases` through the existing database migration workflow.
+   Deploy the matching webapp for the retryable `GLUE_STANDARD_PAUSED` response. The singleton gate
+   starts open. The admission trigger also covers older writers during deployment.
+2. Configure the main-only `glue-release-production` and `glue-release-staging` GitHub environments.
+   Scope the coordinator's AWS credentials to their designated Glue Lambda, queue, sweep rule and
+   alert topic. Scope the Modal service user to the target Modal environment and RunPod deploy key
+   to endpoint inspection and image updates. Remove permission to update production Standard from
+   the legacy render-deploy identity so historical workflow reruns cannot change it.
+   [Modal environment permissions](https://modal.com/docs/guide/rbac)
+   [RunPod endpoint API](https://docs.runpod.io/api-reference-v2/serverless/update-a-serverless-endpoint)
+3. Provision isolated staging with `delivery/render-worker/deploy/aws-up-glue.sh`. Set distinct
+   `GLUE_QUEUE_NAME`, `GLUE_FUNCTION_NAME`, `GLUE_SWEEP_RULE_NAME` and execution role, use the
+   staging database and R2 bucket, and enable the staged queue mapping after verifying it.
+   Use a distinct Modal environment and RunPod endpoint with zero minimum workers. Give both GPU
+   providers access to the staging R2 bucket. Apply migration 0035 in staging as well.
+4. Seed each target with the workflow's `seed` action. In its GitHub environment, set
+   `GLUE_RELEASE_SEED` to the JSON below using the deployed release's recorded source revisions,
+   current published Lambda version, and verified shared GPU digest. Use Modal deployment history
+   and image build provenance to record the existing Modal version and image ID. The coordinator
+   checks those values against the live app. If an unqualified AWS target is still in use, the
+   chosen published version must resolve to the same image and configuration as the live
+   unqualified function. If there is no matching published version, set `lambda_version` to
+   `"$LATEST"` to publish the unchanged settings and code already serving traffic.
+   Seeding moves the queue mapping and sweep permission and target to `live`, tests both
+   providers and records the verified release.
+5. On staging, dispatch `rehearse-rollback` with a candidate that changes the Lambda, then
+   `rehearse` to exercise successful promotion. Inspect the journal and alias after each run.
+   The candidate smokes use synthetic audio. The fallback fixture deletes only its own verified
+   Modal result and exercises the worker's production missing-result fallback to RunPod.
+6. Set the **repository** variable `GLUE_STANDARD_RELEASE_ENABLED=true` once both targets are
+   seeded, staging checks pass, and release artifacts are retained. This enables automatic
+   promotion after migrations or image publication and on the 15-minute reconciliation schedule.
 
-The rule is enabled by the script. Until the async worker image is live it is
-a harmless no-op (the current handler sees no `Records`); run the script after
-Commit A's compatible worker so the first real sweeps use the new handler. The
-deploying principal needs `events:PutRule`, `events:PutTargets`,
-`events:DescribeRule`, `events:ListTargetsByRule`, `events:TagResource`,
-`lambda:AddPermission`, `lambda:GetPolicy`, `iam:PutRolePolicy`, and
-`iam:GetRolePolicy` in addition to the existing deploy permissions. CI's
-`deploy.yml` does not create the rule; provisioning is an explicit bootstrap
-step.
+Store the production configuration JSON as `GLUE_PRODUCTION_CONFIG` in `glue-release-production`.
+Store the staging equivalent as `GLUE_STAGING_CONFIG` in both release environments so the production
+coordinator can test candidates there. Give staging credentials access to the disposable fixture
+rows and R2 objects. Use a direct Postgres DSN for each coordinator connection because the lock is
+session-scoped. The Lambda can continue using its existing connection string for the same database.
+Keep the verified and previous published Lambda versions, ECR and GHCR digests, and Modal deployment
+history and source revisions available across releases.
 
-For preflight use isolated `GLUE_QUEUE_NAME`, `GLUE_FUNCTION_NAME`, and `GLUE_SWEEP_RULE_NAME` resources. Bootstrap creates a new mapping disabled. Verify its queue, function, and rule before enabling the mapping.
+```json
+{
+  "lambda": "sow-glue-worker-standard",
+  "sweep": "sow-glue-sweep",
+  "queue_url": "https://sqs.us-west-2.amazonaws.com/ACCOUNT/sow-glue-jobs",
+  "database_url": "postgresql://RELEASE_ROLE@DIRECT_HOST/DATABASE",
+  "modal_environment": "glue-production",
+  "modal_registry_secret": "GHCR_REGISTRY_SECRET_NAME",
+  "modal_token_id": "MODAL_DEPLOY_ID",
+  "modal_token_secret": "MODAL_DEPLOY_SECRET",
+  "runpod_endpoint": "ENDPOINT_ID",
+  "runpod_deploy_key": "RUNPOD_DEPLOY_KEY",
+  "runpod_runtime_key": "RUNPOD_JOB_KEY",
+  "aws_credentials": {
+    "aws_access_key_id": "RELEASE_ACCESS_KEY_ID",
+    "aws_secret_access_key": "RELEASE_ACCESS_KEY"
+  },
+  "alert_topic": "arn:aws:sns:us-west-2:ACCOUNT:TOPIC",
+  "lambda_overrides": {}
+}
+```
+
+The provisioned role needs to read the function, versions and alias, update function code and
+environment, publish versions, update the alias with its revision ID, read SQS attributes and verify
+the mapping and EventBridge target. Seeding also needs permission to create the alias, update the
+mapping and sweep target, and grant the alias-scoped EventBridge invoke permission.
+The staged role needs permission to invoke published versions. The production role needs
+`sns:Publish` for the configured alert topic. Manage optional provider credentials and legacy timing
+variables via `lambda_overrides`. The coordinator preserves queue, database, storage and routing
+configuration, and rejects invalid timing or resource settings.
+
+```json
+{
+  "checkout": "FULL_RELEASE_COMMIT",
+  "lambda_source": "FULL_ECR_SOURCE_COMMIT",
+  "lambda_version": "42",
+  "modal_source": "FULL_MODAL_SOURCE_COMMIT",
+  "modal_version": "v12",
+  "modal_image_id": "im-DEPLOYED_IMAGE_ID",
+  "gpu_source": "FULL_GHCR_SOURCE_COMMIT",
+  "gpu_image": "ghcr.io/OWNER/REPOSITORY-simdps-worker@sha256:DIGEST"
+}
+```
+
+### Promotion and recovery
+
+The coordinator holds the release lock while it verifies the candidate in staging, checks that its
+checkout is still current, and closes Standard admission. Existing jobs and the sweep continue
+running. Fast and processing-only retries stay available. If the drain reaches 90 minutes,
+the coordinator verifies the previous release and reopens. Once drained, it journals each
+production write, updates the providers that changed, runs their smokes, and switches the
+Lambda alias if needed. It verifies the three live components before reopening.
+
+On failure, inspect the workflow summary and `glue_standard_admission` and
+`glue_standard_releases`. A pending release with closed admission means recovery is in progress.
+Use **recovery-only** to retry before the next scheduled run. The coordinator inspects all three
+targets, restores the verified set as needed, and reopens after verification. If any target
+remains uncertain, the gate stays closed and the workflow raises an alert. A candidate that
+fails three times with the same Lambda image and configuration, Modal source, and GPU image is
+quarantined. Fix or revert the input on `main` to make a new candidate. Keep the queue and sweep
+running during recovery.
+
+### Admin Modal deployments
+
+Drain work submitted through the Admin CLI and Analysis Service and hold new submissions until
+**Deploy admin Modal apps** finishes. Dispatch from `main` with one app or `all`. Store
+`MODAL_ADMIN_TOKEN_ID` and `MODAL_ADMIN_TOKEN_SECRET` in the main-only `modal-admin-main` GitHub
+environment, using a dedicated Modal identity limited to Modal `main`. The job reports the
+result for each selected app. To roll back, revert on `main`, drain and dispatch again.
 
 ### SimDPS image publish for async Standard
 
@@ -537,24 +633,13 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
    digest in the rollout ticket.
 3. On an isolated GPU host, verify the image:
    `docker run --gpus all --network none <image@sha256:...> --check-model`.
-4. Deploy that exact digest to the private RunPod endpoint (one L4, min 0,
-   max 2, zero scaled at idle) with `SIMDPS_R2_HOST` and `SIMDPS_R2_BUCKET`
-   matching the Glue worker's bucket, and with the endpoint's execution timeout
-   at 300 seconds and TTL at 3,060,000 ms.
-5. Deploy the same digest to Modal in the production environment; do not assume
-   `main`:
-
-   ```bash
-   SIMDPS_IMAGE="$SIMDPS_IMAGE_DIGEST" SIMDPS_STARTUP_TIMEOUT_SECONDS=600 \
-     uv run --project delivery/render-worker \
-     modal deploy --env glue-production delivery/simdps-worker/modal_app.py
-   ```
-
-   The app scales to zero, caps at two containers, and uses
-   `SOW_GLUE_MODAL_ENVIRONMENT=glue-production`. `modal_app.py` refuses to
-   import with a non-digest image reference.
-6. Deploy the digest to **both** providers before enabling 30-minute Standard
-   windows. Verify a staging job queued beyond 900 seconds is accepted and
+4. Check the production RunPod endpoint uses one L4 per worker, scales to zero at idle, has
+   an execution timeout of 300 seconds and a TTL of 3,060,000 ms, and accepts the Glue R2 host and
+   bucket. Confirm the Modal environment is `glue-production` and its registry secret can pull
+   the same immutable digest.
+5. Let **Release Standard Glue** stage and promote the matching Modal and RunPod digest. It deploys
+   with Modal 1.6.4 and a 600-second startup timeout.
+6. Verify a staging job queued beyond 900 seconds is accepted and
    that one job produces at most one Modal and one RunPod submission. Reconcile
    provider logs and billing before widening concurrency.
 
@@ -604,7 +689,7 @@ enable the v2 UI.
 - Timing is reserved per stage, not as one global sum: each of RunPod, Modal and ElevenLabs keeps its own 40-second minimum preparation window in front of its provider window. So both GPU windows, the ElevenLabs window and three 40-second preparation windows, plus 60 seconds of verification and finalization, must fit inside the 900-second function — `2 x SOW_GLUE_SIMDPS_SECONDS + SOW_GLUE_ELEVENLABS_SECONDS + 180 <= 900`. The defaults need 780 of the 840 seconds available to stages (`900 - 60` outcome reserve), leaving 60 seconds for container init. The algebraic maximum is `SOW_GLUE_SIMDPS_SECONDS` 330, but `Cascade`'s strict init guard (`available > total`, where `available = min(900, remaining) - 60`) rejects 330 at runtime, so the usable ceiling is 329 and the default 300 leaves 60 seconds of init slack. RunPod's execution limit stays 180 seconds because it counts running time only, while the job TTL is `max(330, window + 240)` seconds because TTL also covers queue time — a job queued for the whole window still needs its full execution afterwards. Modal keeps `timeout=180` for execution, while `startup_timeout` is an explicit `SIMDPS_STARTUP_TIMEOUT_SECONDS` (default 300) fixed at `modal deploy`; Modal's scheduling and queue wait counts against neither budget, so the stage window covers it. [RunPod operations](https://docs.runpod.io/serverless/endpoints/operation-reference)
 - A stage that runs out of budget logs `glue.provider.fallback` and advances to the next one rather than failing a job that may already have paid for an earlier stage. ElevenLabs preparation is bounded by `deadline - SOW_GLUE_ELEVENLABS_SECONDS`, so excerpt preparation can never consume its own compose window.
 - Redelivery is salvage-only: the worker promotes an already verified stored result from any backend and never restarts a stage. An unresolvable GPU-only attempt fails paid; a verified-result lookup error defers to SQS redrive.
-- `deploy/aws-up-glue.sh` writes and validates `SOW_GLUE_SIMDPS_SECONDS` (default 300) alongside the legacy `SOW_GLUE_ELEVENLABS_SECONDS`/`SOW_GLUE_MODAL_HEDGE_SECONDS` pair, which it still validates though the worker no longer reads `SOW_GLUE_MODAL_HEDGE_SECONDS`; CI validates the window against the 900-second budget too. Raising it above 330 requires lowering `SOW_GLUE_ELEVENLABS_SECONDS` because the GPU window appears twice in the inequality. Because CI preserves an existing `SOW_GLUE_SIMDPS_SECONDS` on the function, export the value for the bootstrap run when changing it away from the default, and redeploy the Modal app with `SIMDPS_STARTUP_TIMEOUT_SECONDS` at least equal to the window.
+- `deploy/aws-up-glue.sh` writes and validates `SOW_GLUE_SIMDPS_SECONDS` (default 300) alongside the legacy `SOW_GLUE_ELEVENLABS_SECONDS`/`SOW_GLUE_MODAL_HEDGE_SECONDS` pair, which it still validates though the worker no longer reads `SOW_GLUE_MODAL_HEDGE_SECONDS`; CI validates the window against the 900-second budget too. Raising it above 330 requires lowering `SOW_GLUE_ELEVENLABS_SECONDS` because the GPU window appears twice in the inequality. The coordinator preserves the existing value and validates overrides before publishing a version.
 - The editor shows the longer-running message after three minutes from creation, including SQS queue time. The job continues in the background and can be reopened for the take or retry.
 
 ### Compatibility deployment and staging (pre-v2 history)

@@ -1,0 +1,65 @@
+name: Deploy admin Modal apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Admin app to deploy after draining admin jobs
+        type: choice
+        required: true
+        options:
+          - sow-stems
+          - sow-analyzer
+          - sow-downbeats
+          - sow-whisper
+          - sow-forced-aligner
+          - all
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: modal-admin-main
+    concurrency:
+      group: deploy-modal-admin-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install modal==1.6.2
+      - name: Deploy selected apps
+        env:
+          SELECTION: ${{ inputs.app }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_ADMIN_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_ADMIN_TOKEN_SECRET }}
+        run: |
+          set -euo pipefail
+          : "${MODAL_TOKEN_ID:?}" "${MODAL_TOKEN_SECRET:?}"
+          apps=(
+            sow-stems:stem_separator_app.py
+            sow-analyzer:analyzer_app.py
+            sow-downbeats:downbeats_app.py
+            sow-whisper:whisper_app.py
+            sow-forced-aligner:forced_aligner_app.py
+          )
+          failed=0
+          matched=0
+          for entry in "${apps[@]}"; do
+            app="${entry%%:*}"
+            if [[ "$SELECTION" != all && "$SELECTION" != "$app" ]]; then continue; fi
+            matched=1
+            if modal deploy --env main "ops/analysis-service/modal_apps/${entry#*:}"; then
+              echo "- $app deployed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- $app failed (exit $?)" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          done
+          ((matched && !failed))

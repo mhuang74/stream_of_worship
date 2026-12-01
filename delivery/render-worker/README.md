@@ -423,7 +423,7 @@ reduces render throughput.
 | Function timeout | 900 s |
 | Event source mapping | batch size 1, `ReportBatchItemFailures`, concurrency 2 |
 
-Run `deploy/aws-up-glue.sh` to provision the standard function and its disabled queue mapping. The [operator runbook](../../docs/glue-operator-runbook.md) covers routine operation and image-only rollback.
+Use the [Standard Glue rollout runbook](../../docs/glue-operator-runbook.md#standard-lambda-operation) to seed the production `live` alias and configure the coordinator. Use `deploy/aws-up-glue.sh` for isolated staging infrastructure.
 
 `SOW_ELEVENLABS_API_KEY` is set on the **Glue function only**. It is never set
 on the render-worker function, never returned to the browser, and never

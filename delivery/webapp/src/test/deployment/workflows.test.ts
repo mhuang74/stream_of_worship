@@ -162,10 +162,9 @@ describe("Deploy workflow", () => {
     expect(jobs["migrate-db"].if).toBe(
       "needs.detect-changes.outputs.webapp == 'true' || needs.detect-changes.outputs.render-worker == 'true'",
     );
-    expect(jobs["deploy-render-worker"].needs).toEqual(["detect-changes", "migrate-db"]);
-    expect(jobs["deploy-render-worker"].if).toBe(
-      "needs.detect-changes.outputs.render-worker == 'true' && needs.migrate-db.result == 'success'",
-    );
+    expect(jobs["publish-render-image"].needs).toEqual(["detect-changes", "migrate-db"]);
+    expect(jobs["deploy-render-worker"].needs).toBe("publish-render-image");
+    expect(jobs["release-standard-glue"].needs).toBe("migrate-db");
   });
 
   it("uses paths filter for delivery/webapp and render-worker", () => {
@@ -177,13 +176,13 @@ describe("Deploy workflow", () => {
     );
   });
 
-  it("triggers Vercel after migrations and applicable workers are deployed", () => {
+  it("triggers Vercel after migrations and the separate render deployment", () => {
     const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
     const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
     const webapp = jobs["deploy-webapp"];
-    expect(webapp.needs).toEqual(["migrate-db", "deploy-render-worker", "deploy-glue-worker"]);
+    expect(webapp.needs).toEqual(["migrate-db", "deploy-render-worker"]);
     expect(webapp.if).toContain("needs.migrate-db.result == 'success'");
-    expect(webapp.if).toContain("needs.deploy-glue-worker.result == 'success'");
+    expect(webapp.if).toContain("needs.deploy-render-worker.result == 'success'");
     const steps = webapp.steps as Array<{ run?: string; name?: string }>;
     const deployStep = steps.find(
       (s) => s.run?.includes("curl") && s.run?.includes("VERCEL_DEPLOY_HOOK_URL"),
@@ -217,10 +216,10 @@ describe("Deploy workflow", () => {
     expect(raw).toContain("secrets.SOW_DATABASE_URL");
   });
 
-  it("deploy-render-worker uses AWS ECR login", () => {
-    const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
+  it("the shared image publisher uses AWS ECR login", () => {
+    const workflow = loadWorkflow(path.join(REPO_ROOT, ".github/workflows/publish-render-image.yml"));
     const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
-    const steps = jobs["deploy-render-worker"].steps as Array<{ uses?: string }>;
+    const steps = jobs.publish.steps as Array<{ uses?: string }>;
     const ecrStep = steps.find((s) => s.uses?.includes("amazon-ecr-login"));
     expect(ecrStep).toBeDefined();
   });
@@ -250,61 +249,39 @@ describe("Deploy workflow", () => {
   });
 });
 
-describe("Deploy workflow — Glue worker", () => {
-  function glueSteps(): Array<Record<string, unknown>> {
-    const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
-    const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
-    return jobs["deploy-glue-worker"].steps as Array<Record<string, unknown>>;
-  }
+describe("Standard Glue release workflow", () => {
+  const load = (file: string) => loadWorkflow(path.join(REPO_ROOT, ".github/workflows", file));
 
-  it("has deploy-glue-worker job", () => {
-    const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
-    const jobs = workflow.jobs as Record<string, unknown>;
-    expect(jobs["deploy-glue-worker"]).toBeDefined();
+  it("coordinates migration, image publication, and periodic reconciliation", () => {
+    const deploy = load("deploy.yml").jobs as Record<string, Record<string, unknown>>;
+    const gpu = load("build-simdps-worker.yml").jobs as Record<string, Record<string, unknown>>;
+    const release = load("release-standard-glue.yml");
+    expect(deploy["release-standard-glue"].needs).toBe("migrate-db");
+    expect(gpu["release-standard-glue"].needs).toBe("publish");
+    expect(deploy["release-standard-glue"].uses).toBe(gpu["release-standard-glue"].uses);
+    expect(release.on).toMatchObject({ schedule: [{ cron: "*/15 * * * *" }] });
   });
 
-  it("waits for the render worker deploy and reuses its image URI", () => {
-    const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
-    const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
-    const job = jobs["deploy-glue-worker"];
-    expect(job.needs).toEqual(["detect-changes", "migrate-db", "deploy-render-worker"]);
-    expect(job.if).toBe(
-      "needs.detect-changes.outputs.render-worker == 'true' && needs.deploy-render-worker.result == 'success'",
-    );
-    expect(JSON.stringify(job.steps)).toContain("needs.deploy-render-worker.outputs.image");
+  it("serializes reconciliation, seeding and promotion behind main-only deployment environments", () => {
+    const jobs = load("run-standard-glue-release.yml").jobs as Record<string, Record<string, unknown>>;
+    const job = jobs.coordinate;
+    expect(job.if).toBe("github.ref == 'refs/heads/main'");
+    expect(job.environment).toContain("glue-release-production");
+    expect(job.concurrency).toMatchObject({ group: "standard-glue-promotion", "cancel-in-progress": false });
   });
 
-  it("updates sow-glue-worker with the shared render-worker image", () => {
-    const raw = JSON.stringify(glueSteps());
-    expect(raw).toContain("aws lambda update-function-code");
-    expect(raw).toContain("--function-name sow-glue-worker");
-    expect(raw).toContain("--image-uri \\\"$IMAGE_URI\\\"");
-  });
-
-  it("sets SOW_ELEVENLABS_API_KEY only on the Glue function", () => {
-    const workflow = loadWorkflow(DEPLOY_WORKFLOW_PATH);
-    const jobs = workflow.jobs as Record<string, Record<string, unknown>>;
-    const glueRaw = JSON.stringify(jobs["deploy-glue-worker"].steps);
-    const renderRaw = JSON.stringify(jobs["deploy-render-worker"].steps);
-
-    expect(glueRaw).toContain("SOW_ELEVENLABS_API_KEY");
-    expect(renderRaw).not.toContain("SOW_ELEVENLABS_API_KEY");
-  });
-
-  it("verifies the 900-second standard worker timeout and the SQS gate", () => {
-    const raw = JSON.stringify(glueSteps());
-    expect(raw).toContain("--function-name sow-glue-worker-standard");
-    expect(raw).toContain(".Timeout == 900 and .CapacityProviderConfig == null");
-    expect(raw).toContain("(.VisibilityTimeout | tonumber) >= 5400");
-    expect(raw).toContain(".ScalingConfig.MaximumConcurrency == 2");
-    expect(raw).toContain(".FunctionResponseTypes ==");
-    expect(raw).toContain("ReportBatchItemFailures");
-    expect(raw).not.toContain("publish-version");
-  });
-
-  it("does not rebuild or push an image for the Glue function", () => {
-    const raw = JSON.stringify(glueSteps());
-    expect(raw).not.toContain("docker buildx");
-    expect(raw).not.toContain("docker push");
+  it("admin Modal dispatch is main-only and uses dedicated environment credentials", () => {
+    const admin = load("deploy-modal-admin.yml");
+    const jobs = admin.jobs as Record<string, Record<string, unknown>>;
+    expect(Object.keys(admin.on as object)).toEqual(["workflow_dispatch"]);
+    expect(jobs.deploy).toMatchObject({
+      if: "github.ref == 'refs/heads/main'",
+      environment: "modal-admin-main",
+      concurrency: { group: "deploy-modal-admin-main", "cancel-in-progress": false },
+    });
+    const steps = JSON.stringify(jobs.deploy.steps);
+    for (const entry of ["modal==1.6.2", "modal deploy --env main", "MODAL_ADMIN_TOKEN_ID"]) {
+      expect(steps).toContain(entry);
+    }
   });
 });
