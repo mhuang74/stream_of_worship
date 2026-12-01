@@ -191,11 +191,13 @@ identity. Attach only:
                 "lambda:ListVersionsByFunction", "lambda:GetAlias", "lambda:CreateAlias",
                 "lambda:UpdateAlias", "lambda:UpdateFunctionCode",
                 "lambda:UpdateFunctionConfiguration", "lambda:PublishVersion",
-                "lambda:AddPermission", "lambda:GetPolicy",
-                "lambda:ListEventSourceMappings", "lambda:GetEventSourceMapping",
-                "lambda:UpdateEventSourceMapping", "lambda:InvokeFunction"],
+                "lambda:AddPermission", "lambda:GetPolicy", "lambda:InvokeFunction"],
      "Resource": ["arn:aws:lambda:us-west-2:762288208920:function:sow-glue-worker-standard",
                   "arn:aws:lambda:us-west-2:762288208920:function:sow-glue-worker-standard:*"]},
+    {"Effect": "Allow",
+     "Action": ["lambda:ListEventSourceMappings", "lambda:GetEventSourceMapping",
+                "lambda:UpdateEventSourceMapping"],
+     "Resource": "*"},
     {"Effect": "Allow", "Action": ["sqs:GetQueueUrl", "sqs:GetQueueAttributes"],
      "Resource": "arn:aws:sqs:us-west-2:762288208920:sow-glue-jobs"},
     {"Effect": "Allow",
@@ -206,6 +208,10 @@ identity. Attach only:
   ]
 }
 ```
+
+The three event-source-mapping calls authorize against `*`, not against the function ARNs or the
+mapping ARN, which is why they sit in their own statement. Everything else stays scoped to the one
+function, queue, rule and topic.
 
 `events:PutRule`, `iam:PutRolePolicy` and `events:TagResource` from the older
 [glue-deployment.md](glue-deployment.md) precondition list are **not** used by the coordinator —
@@ -255,7 +261,7 @@ modal secret list --env glue-production | grep sow-glue-simdps-r2
 ```
 
 ```bash
-uv run --project delivery/render-worker --python 3.13 --locked --no-dev python - <<'PY'
+uv run --project delivery/render-worker --python 3.13 --no-dev python - <<'PY'
 import modal
 cls = modal.Cls.from_name("sow-glue-simdps", "GlueSampler", environment_name="glue-production")
 print(cls().sample.info().image_info.image_id)
