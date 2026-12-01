@@ -218,6 +218,13 @@ class JobQueue:
         # YouTube-request rate limiter inside each job. Bounds restart-recovery
         # fan-out when many queued LRC jobs are requeued at once.
         self._lrc_semaphore = asyncio.Semaphore(settings.SOW_LRC_MAX_CONCURRENT)
+        # Caps concurrently *executing* stem-separation jobs. Every job shares one
+        # R2Client; its three sequential stem uploads each use up to
+        # SOW_R2_TRANSFER_MAX_CONCURRENCY sockets, so unbounded fan-out exhausted the
+        # pool. 4 matches sow-stems max_containers=4.
+        self._stem_separation_semaphore = asyncio.Semaphore(
+            settings.SOW_STEM_SEPARATION_MAX_CONCURRENT
+        )
         self._running = False
         self._logging_task: Optional[asyncio.Task] = None
         self._log_interval_seconds: float = 60.0
@@ -503,11 +510,14 @@ class JobQueue:
             async with self._lrc_semaphore:
                 await self._process_lrc_job(job)
         elif job.type == JobType.STEM_SEPARATION:
-            # Stem separation runs on the sow-stems Modal app first and falls back
-            # to MVSEP (cloud); it never runs models in this container. No client
-            # semaphore: every queued job calls Modal at once (each holding its temp
-            # audio copy) and Modal's max_containers=4 bounds the GPU side.
-            await self._process_stem_separation_job(job)
+            # Stem separation runs on sow-stems first and falls back to MVSEP; it never
+            # runs models in this container. The gate bounds concurrent jobs (and their
+            # R2 transfer threads) to Modal's max_containers=4, which queues extras anyway.
+            async with self._stem_separation_semaphore:
+                latest = self._jobs.get(job.id, job)
+                if latest.status == JobStatus.CANCELLED:
+                    return
+                await self._process_stem_separation_job(job)
         elif job.type == JobType.EMBEDDING:
             # Embedding uses external OpenAI API - separate semaphore
             async with self._embedding_semaphore:
