@@ -477,6 +477,8 @@ session-scoped. The Lambda can continue using its existing connection string for
 Keep the verified and previous published Lambda versions, ECR and GHCR digests, and Modal deployment
 history and source revisions available across releases.
 
+Exact database-login, secret, variable, and seed commands: [GitHub Standard Glue release setup](glue-deployment.md#github-standard-glue-release-setup).
+
 Without staging, set the repository variable `GLUE_UNSTAGED_RELEASES=true`. Each promotion then
 records `"staging": {"verified": false, "reason": "not-configured"}` in the release row and skips
 `verify_candidate_in_staging`: the candidate's first provider smoke runs against production after
