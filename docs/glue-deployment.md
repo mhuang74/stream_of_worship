@@ -596,9 +596,36 @@ gh run list --workflow=release-standard-glue.yml --limit 1
 
 For staging, use `-f target=STAGING`. Expected result: the run succeeds,
 `glue_standard_admission.verified` is non-null, and
-`sow-glue-worker-standard:live` exists. A failed seed leaves `verified` null;
-fix the JSON and dispatch `seed` again. Seeding is a no-op once `verified` is
-non-null.
+`sow-glue-worker-standard:live` exists. The action re-attests only while
+`verified` is null; once it is non-null, `seed` is a no-op.
+
+How a failed seed recovers depends on when it failed:
+
+- Before the candidate is journaled — `Invalid seed source revision`, the
+  `git merge-base` ancestor check, or a Modal/RunPod/Lambda mismatch — nothing
+  was written. Edit `GLUE_RELEASE_SEED` and dispatch `seed` again.
+- Inside `finish_seed` (`seed_bindings`, `verify`, or a provider smoke) the
+  baseline is already stored in `glue_standard_releases` with admission closed.
+  Every later dispatch first runs `recover`, which resumes `finish_seed` from
+  that stored candidate; `GLUE_RELEASE_SEED` is not re-read, so editing it has
+  no effect. This is intended for a lost publish response or a transient
+  provider failure, not for revising the baseline.
+
+To abandon a bad pending seed, connect as the database owner and reopen the
+gate. Nothing promotes while `verified` is null: `reconcile` stops with `Seed
+and verify the current Standard Glue release first`.
+
+```sql
+BEGIN;
+UPDATE glue_standard_releases
+SET status = 'failed', finished_at = now()
+WHERE id = (SELECT pending_release_id FROM glue_standard_admission
+            WHERE id = 1 AND pending_release_id IS NOT NULL);
+UPDATE glue_standard_admission
+SET pending_release_id = NULL, closed = false
+WHERE id = 1;
+COMMIT;
+```
 
 ### 4. Enable automatic reconciliation
 
