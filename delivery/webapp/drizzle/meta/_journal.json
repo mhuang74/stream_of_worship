@@ -246,6 +246,13 @@
       "when": 1795958027894,
       "tag": "0034_async_glue_slots_contract",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796089377359,
+      "tag": "0035_standard_glue_releases",
+      "breakpoints": true
     }
   ]
 }

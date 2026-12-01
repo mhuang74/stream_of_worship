@@ -1,0 +1,85 @@
+name: Run Standard Glue coordinator
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      automatic:
+        type: boolean
+        default: false
+      checkout:
+        type: string
+      lambda_source:
+        type: string
+      lambda_image:
+        type: string
+      gpu_source:
+        type: string
+      gpu_image:
+        type: string
+      modal_source:
+        type: string
+
+    outputs:
+      lambda_source:
+        value: ${{ jobs.coordinate.outputs.lambda_source }}
+      lambda_image:
+        value: ${{ jobs.coordinate.outputs.lambda_image }}
+      gpu_source:
+        value: ${{ jobs.coordinate.outputs.gpu_source }}
+      gpu_image:
+        value: ${{ jobs.coordinate.outputs.gpu_image }}
+
+permissions:
+  contents: read
+
+jobs:
+  coordinate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    outputs:
+      lambda_source: ${{ steps.coordinate.outputs.lambda_source }}
+      lambda_image: ${{ steps.coordinate.outputs.lambda_image }}
+      gpu_source: ${{ steps.coordinate.outputs.gpu_source }}
+      gpu_image: ${{ steps.coordinate.outputs.gpu_image }}
+    environment: ${{ inputs.target == 'PRODUCTION' && 'glue-release-production' || 'glue-release-staging' }}
+    concurrency:
+      group: standard-glue-promotion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout || 'refs/heads/main' }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - name: Install release runtime
+        run: |
+          uv sync --project delivery/render-worker --python 3.13 --locked --no-dev
+          command -v ffmpeg || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+      - name: Reconcile Standard Glue
+        id: coordinate
+        env:
+          GLUE_PRODUCTION_CONFIG: ${{ secrets.GLUE_PRODUCTION_CONFIG }}
+          GLUE_STAGING_CONFIG: ${{ secrets.GLUE_STAGING_CONFIG }}
+          GLUE_RELEASE_SEED: ${{ vars.GLUE_RELEASE_SEED }}
+          RELEASE_UNSTAGED: ${{ vars.GLUE_UNSTAGED_RELEASES }}
+          RELEASE_AUTOMATIC: ${{ inputs.automatic }}
+          RELEASE_ACTION: ${{ inputs.action }}
+          RELEASE_TARGET: ${{ inputs.target }}
+          RELEASE_CHECKOUT: ${{ inputs.checkout }}
+          RELEASE_LAMBDA_SOURCE: ${{ inputs.lambda_source }}
+          RELEASE_LAMBDA_IMAGE: ${{ inputs.lambda_image }}
+          RELEASE_MODAL_SOURCE: ${{ inputs.modal_source }}
+          RELEASE_GPU_SOURCE: ${{ inputs.gpu_source }}
+          RELEASE_GPU_IMAGE: ${{ inputs.gpu_image }}
+        run: |
+          set -euo pipefail
+          uv run --project delivery/render-worker --locked --no-dev \
+            python delivery/render-worker/deploy/standard_glue_release.py \
+            "$RELEASE_ACTION" --target "$RELEASE_TARGET"

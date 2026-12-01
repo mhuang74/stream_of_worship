@@ -143,7 +143,7 @@ class TestHandlerImportable:
 
 class TestDockerConfiguration:
     def test_deploy_requires_r2_ffmpeg_build_arg(self):
-        workflow = (RENDER_WORKER_DIR.parent.parent / ".github/workflows/deploy.yml").read_text()
+        workflow = (RENDER_WORKER_DIR.parent.parent / ".github/workflows/publish-render-image.yml").read_text()
 
         assert 'FFMPEG_VERSION: "7.0.2"' in workflow
         assert '--build-arg FFMPEG_VERSION="$FFMPEG_VERSION"' in workflow

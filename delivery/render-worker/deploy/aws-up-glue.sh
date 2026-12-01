@@ -61,6 +61,11 @@ check_prerequisites() {
         exit 1
     fi
 
+    if [[ "$FUNCTION_NAME" == sow-glue-worker-standard ]]; then
+        error "Use release-standard-glue to bind, deploy, or recover the production function."
+        exit 1
+    fi
+
     info "Prerequisites OK (profile: ${AWS_PROFILE}, region: ${AWS_REGION})"
 }
 

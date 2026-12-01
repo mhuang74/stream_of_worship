@@ -354,6 +354,28 @@ export const glueTakes = pgTable(
   ]
 );
 
+export const glueStandardAdmission = pgTable("glue_standard_admission", {
+  id: integer("id").primaryKey().default(1),
+  closed: boolean("closed").notNull().default(false),
+  verified: jsonb("verified"),
+  pendingReleaseId: bigint("pending_release_id", { mode: "number" }),
+}, (t) => [check("glue_standard_admission_singleton", sql`${t.id} = 1`)]);
+
+export const glueStandardReleases = pgTable("glue_standard_releases", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+  fingerprint: text("fingerprint").notNull(),
+  candidate: jsonb("candidate").notNull(),
+  previous: jsonb("previous").notNull(),
+  status: text("status").notNull(),
+  intents: jsonb("intents").notNull().default(sql`'[]'::jsonb`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => [
+  index("idx_glue_standard_releases_fingerprint").on(t.fingerprint, t.status),
+  check("glue_standard_releases_status_check",
+    sql`${t.status} IN ('staging', 'draining', 'promoting', 'recovering', 'verified', 'failed', 'deferred')`),
+]);
+
 export const glueJobs = pgTable(
   "glue_jobs",
   {

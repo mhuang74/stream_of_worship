@@ -164,6 +164,54 @@ class TestDatabaseClient:
         assert result.hash_prefix == "abc123"
         assert result.song_id == "song_1"
 
+    def test_update_recording_stem_urls_persists_and_preserves(self, db_clients):
+        """Stem URLs round-trip, and a partial update never clears earlier values."""
+        admin_client, _, _, _ = db_clients
+
+        admin_client.insert_song(
+            Song(
+                id="song_1",
+                title="Test Song",
+                source_url="http://test",
+                scraped_at="2024-01-01T00:00:00",
+            )
+        )
+        admin_client.insert_recording(
+            Recording(
+                content_hash="b" * 64,
+                hash_prefix="stem123",
+                song_id="song_1",
+                original_filename="test.mp3",
+                file_size_bytes=1000,
+                imported_at="2024-01-01T00:00:00",
+            )
+        )
+
+        admin_client.update_recording_stem_urls(
+            hash_prefix="stem123",
+            r2_stems_url="s3://bucket/stem123/stems/",
+            r2_vocals_url="s3://bucket/stem123/stems/vocals.flac",
+            r2_vocals_dry_url="s3://bucket/stem123/stems/vocals_dry.flac",
+            r2_instrumental_url="s3://bucket/stem123/stems/instrumental.flac",
+        )
+
+        result = admin_client.get_recording_by_hash("stem123")
+        assert result is not None
+        assert result.r2_stems_url == "s3://bucket/stem123/stems/"
+        assert result.r2_vocals_url == "s3://bucket/stem123/stems/vocals.flac"
+        assert result.r2_vocals_dry_url == "s3://bucket/stem123/stems/vocals_dry.flac"
+        assert result.r2_instrumental_url == "s3://bucket/stem123/stems/instrumental.flac"
+
+        admin_client.update_recording_stem_urls(
+            hash_prefix="stem123", r2_stems_url="s3://bucket/stem123/stems/"
+        )
+
+        after_partial = admin_client.get_recording_by_hash("stem123")
+        assert after_partial is not None
+        assert after_partial.r2_vocals_url == "s3://bucket/stem123/stems/vocals.flac"
+        assert after_partial.r2_vocals_dry_url == "s3://bucket/stem123/stems/vocals_dry.flac"
+        assert after_partial.r2_instrumental_url == "s3://bucket/stem123/stems/instrumental.flac"
+
     def test_update_recording_structure_preserves_fast_tier_columns(self, db_clients):
         """Writing sections/beats must not clobber fast-tier analysis columns.
 

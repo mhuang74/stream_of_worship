@@ -144,25 +144,14 @@ def test_observability_alarm_dimensions_use_name_value_pairs() -> None:
         assert literal in text, f"glue-observability.sh lost dimension pair: {literal!r}"
 
 
-def test_deploy_workflow_reuses_render_image_on_standard_lambda() -> None:
-    text = read(DEPLOY_WORKFLOW).split("  deploy-glue-worker:", 1)[1]
-    for literal in (
-        "needs.deploy-render-worker.outputs.image", "aws lambda update-function-code",
-        "--function-name sow-glue-worker-standard", ".Timeout == 900 and .CapacityProviderConfig == null",
-    ):
-        assert literal in text
-    assert "publish-version" not in text
-
-
-def test_deploy_workflow_sets_the_key_only_on_the_glue_job_block() -> None:
-    text = read(DEPLOY_WORKFLOW)
-    glue_start = text.index("deploy-glue-worker:")
-    render_start = text.index("deploy-render-worker:")
-    render_end = glue_start
-    render_block = text[render_start:render_end]
-    glue_block = text[glue_start:]
-    assert "SOW_ELEVENLABS_API_KEY" in glue_block
-    assert "SOW_ELEVENLABS_API_KEY" not in render_block
+def test_only_the_coordinator_writes_the_standard_glue_targets() -> None:
+    workflow = read(DEPLOY_WORKFLOW)
+    assert "deploy-glue-worker:" not in workflow
+    assert "release-standard-glue.yml" in workflow
+    assert "publish-render-image.yml" in workflow
+    assert "--function-name sow-glue-worker-standard" not in workflow
+    assert "SOW_ELEVENLABS_API_KEY" not in workflow
+    assert "Use release-standard-glue to bind, deploy, or recover" in read(AWS_UP_GLUE)
 
 
 def test_env_examples_document_glue_variables_as_server_worker_only() -> None:

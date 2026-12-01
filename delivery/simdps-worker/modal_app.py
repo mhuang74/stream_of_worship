@@ -39,7 +39,7 @@ if modal.is_local():
             "RUN uv pip install --python /opt/env/bin/python pip==25.3",
             "ENV PYTHONPATH=/worker",
         ],
-    )
+    ).env({"SIMDPS_RELEASE_TAG": os.environ.get("SIMDPS_RELEASE_TAG", "")})
 
 app = modal.App("sow-glue-simdps")
 
@@ -70,4 +70,8 @@ class GlueSampler:
 
     @modal.method()
     def sample(self, payload):
-        return self.handle({"input": payload})
+        result = self.handle({"input": payload})
+        release_tag = os.environ.get("SIMDPS_RELEASE_TAG")
+        if release_tag:
+            result["release_tag"] = release_tag
+        return result

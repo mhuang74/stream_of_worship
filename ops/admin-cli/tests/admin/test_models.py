@@ -4,6 +4,7 @@ import pytest
 
 from stream_of_worship.admin.db.models import DatabaseStats, Recording, Song
 from stream_of_worship.admin.db.schema import (
+    RECORDING_COLUMN_COUNT,
     RECORDING_COLUMNS_SELECT,
     SONG_COLUMNS_SELECT,
 )
@@ -263,6 +264,70 @@ class TestRecording:
 
         assert data["content_hash"] == "c6de4449928d0c4c5b76e23c9f4e5b8a7c6d5e4f3b2a1908"
         assert data["tempo_bpm"] == 128.5
+
+    def test_from_row_with_stem_url_columns(self):
+        """42-column rows map the three stem URL columns at indices 39-41."""
+        row = (
+            "hash-full",
+            "prefix12char",
+            "song_0001",
+            "original.mp3",
+            5242880,
+            "2026-01-01T00:00:00",
+            "s3://bucket/prefix12char/audio.mp3",
+            "s3://bucket/prefix12char/stems/",
+            "s3://bucket/prefix12char/lyrics.lrc",
+            245.3,
+            128.5,
+            "G",
+            "major",
+            0.87,
+            "v1",
+            0.12,
+            0.9,
+            "[]",
+            "2026-01-01T00:00:00",
+            -8.2,
+            "[]",
+            "[]",
+            "[]",
+            "[4, 512, 24]",
+            "completed",
+            "job_abc123",
+            "completed",
+            "lrc_job_1",
+            "2026-01-01T00:00:00",
+            "2026-01-01T00:00:00",
+            "https://youtube.com/watch?v=x",
+            None,
+            None,
+            "published",
+            "completed",
+            None,
+            "敬拜",
+            "To God",
+            "qwen3_asr",
+            "s3://bucket/prefix12char/stems/vocals.flac",
+            "s3://bucket/prefix12char/stems/vocals_dry.flac",
+            "s3://bucket/prefix12char/stems/instrumental.flac",
+        )
+        assert len(row) == RECORDING_COLUMN_COUNT
+
+        recording = Recording.from_row(row)
+
+        assert recording.r2_vocals_url == "s3://bucket/prefix12char/stems/vocals.flac"
+        assert recording.r2_vocals_dry_url == "s3://bucket/prefix12char/stems/vocals_dry.flac"
+        assert recording.r2_instrumental_url == "s3://bucket/prefix12char/stems/instrumental.flac"
+        assert recording.lrc_source == "qwen3_asr"
+        assert recording.visibility_status == "published"
+
+    def test_from_row_without_stem_url_columns_leaves_them_none(self, sample_recording_row):
+        """Older rows (<= 39 columns) still parse with NULL stem URLs."""
+        recording = Recording.from_row(sample_recording_row)
+
+        assert recording.r2_vocals_url is None
+        assert recording.r2_vocals_dry_url is None
+        assert recording.r2_instrumental_url is None
 
     def test_has_analysis_true(self, sample_recording):
         """Test has_analysis property when completed."""
@@ -536,10 +601,10 @@ class TestRecording:
 
     def test_recording_columns_select_order_matches_from_row(self):
         """Verify RECORDING_COLUMNS_SELECT column count and order matches
-        what from_row expects (39 columns in canonical order).
+        what from_row expects (42 columns in canonical order).
         """
         columns = [c.strip() for c in RECORDING_COLUMNS_SELECT.split(",") if c.strip()]
-        assert len(columns) == 39
+        assert len(columns) == 42
         assert columns[0] == "content_hash"
         assert columns[13] == "key_confidence"
         assert columns[14] == "key_algorithm_version"
@@ -554,6 +619,9 @@ class TestRecording:
         assert columns[36] == "theme"
         assert columns[37] == "vocal_posture"
         assert columns[38] == "lrc_source"
+        assert columns[39] == "r2_vocals_url"
+        assert columns[40] == "r2_vocals_dry_url"
+        assert columns[41] == "r2_instrumental_url"
 
     def test_from_row_38_column_canonical_order(self):
         """Test from_row with 39-column schema including lrc_source."""

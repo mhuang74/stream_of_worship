@@ -8,6 +8,7 @@
 
 export const GLUE_ERROR_CODES = [
   "GLUE_NOT_CONFIGURED",
+  "GLUE_STANDARD_PAUSED",
   "GLUE_INVALID_REQUEST",
   "GLUE_NOT_FOUND",
   "GLUE_STALE_SNAPSHOT",
@@ -53,6 +54,7 @@ export function isGlueErrorCode(value: unknown): value is GlueErrorCode {
  */
 const GLUE_ERROR_MESSAGE_KEYS: Record<GlueErrorCode, string> = {
   GLUE_NOT_CONFIGURED: "glue.error.notConfigured",
+  GLUE_STANDARD_PAUSED: "glue.error.standardPaused",
   GLUE_INVALID_REQUEST: "glue.error.invalidRequest",
   GLUE_NOT_FOUND: "glue.error.notFound",
   GLUE_STALE_SNAPSHOT: "glue.error.staleSnapshot",
@@ -96,6 +98,7 @@ export function glueErrorMessageKey(code: string): string {
 /** HTTP status a job route uses for each stable code. */
 const GLUE_ERROR_HTTP_STATUS: Record<GlueErrorCode, number> = {
   GLUE_NOT_CONFIGURED: 503,
+  GLUE_STANDARD_PAUSED: 503,
   GLUE_INVALID_REQUEST: 400,
   GLUE_NOT_FOUND: 404,
   GLUE_STALE_SNAPSHOT: 409,

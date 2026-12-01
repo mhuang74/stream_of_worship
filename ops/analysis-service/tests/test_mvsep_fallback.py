@@ -20,15 +20,23 @@ from sow_analysis.services.mvsep_client import (
     MvsepParsingError,
     MvsepQueueFullError,
 )
+from sow_analysis.services.modal_stem_separator_client import ModalStemSeparatorError
 from sow_analysis.workers.stem_separation import (
     StemSeparationWorkerError,
-    _separate_with_mvsep_fallback,
+    _separate_stems_with_fallback,
     process_stem_separation,
 )
 from sow_analysis.workers import stem_separation as _ss
 
 # Import client fixture from test_mvsep_client
 from test_mvsep_client import client
+
+
+def _modal_unavailable(mock_stem_separator) -> None:
+    """Make the Modal backend fail so the MVSEP fallback path runs."""
+    mock_stem_separator.separate_stems = AsyncMock(
+        side_effect=ModalStemSeparatorError("Modal unavailable")
+    )
 
 
 @pytest.fixture
@@ -88,9 +96,9 @@ def mock_job():
 
 
 @pytest.mark.asyncio
-async def test_mvsep_both_stages_succeed(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test MVSEP both stages succeed - Modal never called."""
-    result = await _separate_with_mvsep_fallback(
+async def test_modal_succeeds_mvsep_never_called(mock_job, mock_mvsep_client, mock_stem_separator):
+    """Modal runs first and succeeds; MVSEP is never touched."""
+    result = await _separate_stems_with_fallback(
         input_path=Path("/tmp/input.mp3"),
         output_dir=Path("/tmp/output"),
         job=mock_job,
@@ -98,18 +106,24 @@ async def test_mvsep_both_stages_succeed(mock_job, mock_mvsep_client, mock_stem_
         stem_separator=mock_stem_separator,
     )
 
-    assert result[0] == Path("/tmp/mvsep_dry.flac")      # vocals_dry (Stage 2 output)
-    assert result[1] == Path("/tmp/mvsep_vocals.flac")   # vocals (Stage 1 output)
-    assert result[2] == Path("/tmp/mvsep_instrumental.flac")
-
-    mock_mvsep_client.separate_vocals.assert_called_once()
-    mock_mvsep_client.remove_reverb.assert_called_once()
-    mock_stem_separator.separate_stems.assert_not_called()
+    assert result == (
+        Path("/tmp/dry.flac"),      # vocals_dry (Stage 2 output)
+        Path("/tmp/vocals.flac"),   # vocals (Stage 1 output)
+        Path("/tmp/instrumental.flac"),
+    )
+    assert mock_job.stage == "modal_separation"
+    mock_stem_separator.separate_stems.assert_called_once_with(
+        Path("/tmp/input.mp3"),
+        Path("/tmp/output/modal_stage"),
+    )
+    mock_mvsep_client.separate_vocals.assert_not_called()
+    mock_mvsep_client.remove_reverb.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_mvsep_stage1_fails_retries_then_succeeds(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test Stage 1 MVSEP fails twice then succeeds."""
+    """Test Stage 1 MVSEP fails twice then succeeds (after Modal failed)."""
+    _modal_unavailable(mock_stem_separator)
     # First two calls fail, third succeeds
     mock_mvsep_client.separate_vocals.side_effect = [
         MvsepClientError("Network error"),
@@ -117,7 +131,7 @@ async def test_mvsep_stage1_fails_retries_then_succeeds(mock_job, mock_mvsep_cli
         (Path("/tmp/mvsep_vocals.flac"), Path("/tmp/mvsep_instrumental.flac")),
     ]
 
-    result = await _separate_with_mvsep_fallback(
+    result = await _separate_stems_with_fallback(
         input_path=Path("/tmp/input.mp3"),
         output_dir=Path("/tmp/output"),
         job=mock_job,
@@ -126,71 +140,69 @@ async def test_mvsep_stage1_fails_retries_then_succeeds(mock_job, mock_mvsep_cli
     )
 
     assert result[0] == Path("/tmp/mvsep_dry.flac")
+    assert mock_job.stage == "fallback_mvsep"
     assert mock_mvsep_client.separate_vocals.call_count == 3
-    mock_stem_separator.separate_stems.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_mvsep_stage1_exhausts_retries_falls_back_to_modal(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test Stage 1 MVSEP exhausts retries and falls back to the full Modal pipeline."""
-    # All retries fail
-    mock_mvsep_client.separate_vocals.side_effect = MvsepClientError("Persistent error")
-
-    result = await _separate_with_mvsep_fallback(
-        input_path=Path("/tmp/input.mp3"),
-        output_dir=Path("/tmp/output"),
-        job=mock_job,
-        mvsep_client=mock_mvsep_client,
-        stem_separator=mock_stem_separator,
-    )
-
-    assert mock_job.stage == "fallback_modal"
-    assert result == (
-        Path("/tmp/dry.flac"),      # vocals_dry
-        Path("/tmp/vocals.flac"),   # vocals
-        Path("/tmp/instrumental.flac"),
-    )
-
-    # Verify MVSEP was tried 3 times
-    assert mock_mvsep_client.separate_vocals.call_count == 3
-    # Verify the Modal client was called once
     mock_stem_separator.separate_stems.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_mvsep_stage1_succeeds_stage2_fails_handoff(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test Stage 1 MVSEP succeeds but Stage 2 fails - Modal Stage 2 fallback."""
+async def test_modal_and_mvsep_fail_raises(mock_job, mock_mvsep_client, mock_stem_separator):
+    """Modal fails and MVSEP Stage 1 exhausts its retries -> the job fails."""
+    _modal_unavailable(mock_stem_separator)
+    # All retries fail
+    mock_mvsep_client.separate_vocals.side_effect = MvsepClientError("Persistent error")
+    mock_mvsep_client.is_quota_exhausted = False
+
+    with patch("asyncio.sleep"):
+        with patch("random.uniform", return_value=0.0):
+            with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+                await _separate_stems_with_fallback(
+                    input_path=Path("/tmp/input.mp3"),
+                    output_dir=Path("/tmp/output"),
+                    job=mock_job,
+                    mvsep_client=mock_mvsep_client,
+                    stem_separator=mock_stem_separator,
+                )
+
+    # Verify MVSEP was tried 3 times and Modal once
+    assert mock_mvsep_client.separate_vocals.call_count == 3
+    mock_stem_separator.separate_stems.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_modal_fails_stage2_exhausts_keeps_stage1_vocals(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """Modal fails, MVSEP Stage 1 succeeds, Stage 2 exhausts -> Stage 1 vocals, no dry stem."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.remove_reverb.side_effect = [
         MvsepClientError("Stage 2 error"),
         MvsepClientError("Stage 2 error again"),
         MvsepClientError("Stage 2 error final"),
     ]
 
-    result = await _separate_with_mvsep_fallback(
-        input_path=Path("/tmp/input.mp3"),
-        output_dir=Path("/tmp/output"),
-        job=mock_job,
-        mvsep_client=mock_mvsep_client,
-        stem_separator=mock_stem_separator,
-    )
+    with patch("asyncio.sleep"):
+        with patch("random.uniform", return_value=0.0):
+            result = await _separate_stems_with_fallback(
+                input_path=Path("/tmp/input.mp3"),
+                output_dir=Path("/tmp/output"),
+                job=mock_job,
+                mvsep_client=mock_mvsep_client,
+                stem_separator=mock_stem_separator,
+            )
 
-    assert mock_job.stage == "fallback_modal_stage2"
-    assert result[0] == Path("/tmp/local_dry.flac")     # From Modal remove_reverb
-    assert result[1] == Path("/tmp/mvsep_vocals.flac")  # From MVSEP Stage 1
-
-    # Verify cross-backend handoff: Modal remove_reverb called with MVSEP vocals
-    mock_stem_separator.remove_reverb.assert_called_once_with(
-        Path("/tmp/mvsep_vocals.flac"),
-        Path("/tmp/output/mvsep_stage2"),
-    )
+    assert result == (None, Path("/tmp/mvsep_vocals.flac"), Path("/tmp/mvsep_instrumental.flac"))
+    # Modal is not re-entered for Stage 2 de-reverb
+    mock_stem_separator.remove_reverb.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_mvsep_stage2_skipped_when_disabled(mock_job, mock_mvsep_client, mock_stem_separator):
     """Test Stage 2 is skipped when stage2_sep_type is None."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.stage2_sep_type = None  # Stage 2 disabled
 
-    result = await _separate_with_mvsep_fallback(
+    result = await _separate_stems_with_fallback(
         input_path=Path("/tmp/input.mp3"),
         output_dir=Path("/tmp/output"),
         job=mock_job,
@@ -211,21 +223,25 @@ async def test_mvsep_stage2_skipped_when_disabled(mock_job, mock_mvsep_client, m
 
 
 @pytest.mark.asyncio
-async def test_mvsep_non_retriable_fast_fallback(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test non-retriable error causes immediate fallback without retries."""
+async def test_mvsep_non_retriable_stops_without_retries(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """Non-retriable MVSEP error stops immediately without retries."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.separate_vocals.side_effect = MvsepNonRetriableError("Invalid key")
+    mock_mvsep_client.is_quota_exhausted = False
 
-    result = await _separate_with_mvsep_fallback(
-        input_path=Path("/tmp/input.mp3"),
-        output_dir=Path("/tmp/output"),
-        job=mock_job,
-        mvsep_client=mock_mvsep_client,
-        stem_separator=mock_stem_separator,
-    )
+    with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+        await _separate_stems_with_fallback(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            stem_separator=mock_stem_separator,
+        )
 
     # Should have tried only once (no retries on non-retriable)
     assert mock_mvsep_client.separate_vocals.call_count == 1
-    # Should have fallen back to local
     mock_stem_separator.separate_stems.assert_called_once()
 
 
@@ -248,47 +264,59 @@ async def test_mvsep_non_retriable_disables_future_jobs(mock_mvsep_client):
 
 
 @pytest.mark.asyncio
-async def test_mvsep_not_available_uses_modal(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test when MVSEP client is None or not available, Modal is used immediately."""
+async def test_modal_fails_mvsep_unavailable_raises(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """Modal fails and MVSEP is permanently disabled -> the job fails."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.is_available = False
+    mock_mvsep_client.is_quota_exhausted = False
 
-    result = await _separate_with_mvsep_fallback(
-        input_path=Path("/tmp/input.mp3"),
-        output_dir=Path("/tmp/output"),
-        job=mock_job,
-        mvsep_client=mock_mvsep_client,
-        stem_separator=mock_stem_separator,
-    )
+    with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+        await _separate_stems_with_fallback(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            stem_separator=mock_stem_separator,
+        )
 
     # MVSEP should not be called
     mock_mvsep_client.separate_vocals.assert_not_called()
     mock_mvsep_client.remove_reverb.assert_not_called()
-    # Modal should be called immediately
     mock_stem_separator.separate_stems.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_mvsep_none_uses_modal(mock_job, mock_stem_separator):
-    """Test when MVSEP client is None, Modal is used immediately."""
-    result = await _separate_with_mvsep_fallback(
-        input_path=Path("/tmp/input.mp3"),
-        output_dir=Path("/tmp/output"),
-        job=mock_job,
-        mvsep_client=None,
-        stem_separator=mock_stem_separator,
-    )
+async def test_modal_fails_mvsep_unconfigured_raises(mock_job, mock_stem_separator):
+    """Modal fails and MVSEP is unconfigured (None) -> the job fails."""
+    _modal_unavailable(mock_stem_separator)
+
+    with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+        await _separate_stems_with_fallback(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=None,
+            stem_separator=mock_stem_separator,
+        )
 
     mock_stem_separator.separate_stems.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_total_timeout_exceeded_falls_back(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test that total timeout causes fallback mid-retry.
+async def test_mvsep_total_timeout_stops_and_raises(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """Test that the MVSEP total timeout stops retrying and fails the job.
 
-    With the guarantee-first-attempt change, the first attempt still runs
+    With the guarantee-first-attempt behavior, the first attempt still runs
     even when time_remaining <= 0. The retry (attempt 2) is skipped due to timeout.
     """
     import time
+
+    _modal_unavailable(mock_stem_separator)
+    mock_mvsep_client.is_quota_exhausted = False
 
     # Make Stage 1 take a long time
     async def slow_separate_vocals(*args, **kwargs):
@@ -302,17 +330,17 @@ async def test_total_timeout_exceeded_falls_back(mock_job, mock_mvsep_client, mo
     _ss.settings.SOW_MVSEP_TOTAL_TIMEOUT = 0.1
 
     try:
-        result = await _separate_with_mvsep_fallback(
-            input_path=Path("/tmp/input.mp3"),
-            output_dir=Path("/tmp/output"),
-            job=mock_job,
-            mvsep_client=mock_mvsep_client,
-            stem_separator=mock_stem_separator,
-        )
+        with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+            await _separate_stems_with_fallback(
+                input_path=Path("/tmp/input.mp3"),
+                output_dir=Path("/tmp/output"),
+                job=mock_job,
+                mvsep_client=mock_mvsep_client,
+                stem_separator=mock_stem_separator,
+            )
 
         # First attempt ran despite timeout, then retry was skipped
         assert mock_mvsep_client.separate_vocals.call_count == 1
-        # Should have fallen back due to timeout
         mock_stem_separator.separate_stems.assert_called_once()
     finally:
         _ss.settings.SOW_MVSEP_TOTAL_TIMEOUT = original_total_timeout
@@ -320,92 +348,87 @@ async def test_total_timeout_exceeded_falls_back(mock_job, mock_mvsep_client, mo
 
 @pytest.mark.asyncio
 async def test_stage_callback_updates(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test that stage callback updates job.stage appropriately."""
+    """Stage vocabulary runs modal_separation -> fallback_mvsep -> mvsep_stage*."""
+    _modal_unavailable(mock_stem_separator)
     # Ensure stage2 is enabled
     mock_mvsep_client.stage2_sep_type = 22
 
     stages = []
 
-    def capture_stage(stage: str) -> None:
+    async def capture_stage(stage: str, progress=None) -> None:
         stages.append(stage)
 
-    mock_mvsep_client.separate_vocals = AsyncMock(return_value=(
+    mvsep_stages = []
+
+    original_separate_vocals = AsyncMock(return_value=(
         Path("/tmp/mvsep_vocals.flac"),
         Path("/tmp/mvsep_instrumental.flac"),
     ))
-    mock_mvsep_client.separate_vocals.__name__ = "separate_vocals"
 
-    # Patch the separate_vocals to call the callback
-    original_separate_vocals = mock_mvsep_client.separate_vocals
+    def _record(stage_callback, stage: str) -> None:
+        mvsep_stages.append(stage)
+        if stage_callback:
+            stage_callback(stage)
 
     async def patched_separate_vocals(input_path, output_dir, stage_callback=None):
-        if stage_callback:
-            stage_callback("mvsep_stage1_submitting")
-            stage_callback("mvsep_stage1_polling")
-            stage_callback("mvsep_stage1_downloading")
+        _record(stage_callback, "mvsep_stage1_submitting")
+        _record(stage_callback, "mvsep_stage1_polling")
+        _record(stage_callback, "mvsep_stage1_downloading")
         return await original_separate_vocals()
 
     mock_mvsep_client.separate_vocals = patched_separate_vocals
 
-    mock_mvsep_client.remove_reverb = AsyncMock(return_value=(
+    original_remove_reverb = AsyncMock(return_value=(
         Path("/tmp/mvsep_dry.flac"),
         Path("/tmp/mvsep_reverb.flac"),
     ))
 
     async def patched_remove_reverb(vocals_path, output_dir, stage_callback=None):
-        if stage_callback:
-            stage_callback("mvsep_stage2_submitting")
-            stage_callback("mvsep_stage2_polling")
-            stage_callback("mvsep_stage2_downloading")
-        return await mock_mvsep_client.remove_reverb()
+        _record(stage_callback, "mvsep_stage2_submitting")
+        _record(stage_callback, "mvsep_stage2_polling")
+        _record(stage_callback, "mvsep_stage2_downloading")
+        return await original_remove_reverb()
 
     mock_mvsep_client.remove_reverb = patched_remove_reverb
 
-    result = await _separate_with_mvsep_fallback(
+    result = await _separate_stems_with_fallback(
         input_path=Path("/tmp/input.mp3"),
         output_dir=Path("/tmp/output"),
         job=mock_job,
         mvsep_client=mock_mvsep_client,
         stem_separator=mock_stem_separator,
+        stage_updater=capture_stage,
     )
 
-    # Job should have been updated through stage callbacks
-    # Valid final stages include: mvsep_stage2_downloading (success), complete (done), fallback_modal_stage2 (Stage 2 failed)
-    assert mock_job.stage in ["mvsep_stage2_downloading", "complete", "fallback_modal_stage2"]
+    # Backend transitions are persisted through stage_updater, MVSEP stages in-memory
+    assert stages == ["modal_separation", "fallback_mvsep"]
+    assert mvsep_stages == [
+        "mvsep_stage1_submitting",
+        "mvsep_stage1_polling",
+        "mvsep_stage1_downloading",
+        "mvsep_stage2_submitting",
+        "mvsep_stage2_polling",
+        "mvsep_stage2_downloading",
+    ]
+    assert mock_job.stage == "mvsep_stage2_downloading"
+    assert result == (
+        Path("/tmp/mvsep_dry.flac"),
+        Path("/tmp/mvsep_vocals.flac"),
+        Path("/tmp/mvsep_instrumental.flac"),
+    )
 
 
 @pytest.mark.asyncio
-async def test_quota_exhausted_uses_modal(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test that quota exhaustion causes immediate Modal failover."""
+async def test_modal_fails_mvsep_quota_exhausted_no_waiter_raises(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """Modal fails and MVSEP quota is exhausted with no quota waiter -> job fails."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.is_available = False  # Simulate limit hit
+    mock_mvsep_client.is_quota_exhausted = True
 
-    result = await _separate_with_mvsep_fallback(
-        input_path=Path("/tmp/input.mp3"),
-        output_dir=Path("/tmp/output"),
-        job=mock_job,
-        mvsep_client=mock_mvsep_client,
-        stem_separator=mock_stem_separator,
-    )
-
-    # MVSEP should not be called
-    mock_mvsep_client.separate_vocals.assert_not_called()
-    # Modal should be used
-    mock_stem_separator.separate_stems.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_stage1_no_vocals_file_fallback(mock_job, mock_mvsep_client, mock_stem_separator):
-    """Test Stage 1 succeeds but returns no vocals file - falls back to Modal? No.
-
-    MvsepParsingError (classification failure) propagates up and fails the job
-    (no Modal failover for parsing bugs).
-    """
-    mock_mvsep_client.separate_vocals.side_effect = MvsepParsingError(
-        "MVSEP Stage 1 returned 1 file(s) but none could be classified as vocals"
-    )
-
-    with pytest.raises(MvsepParsingError, match="none could be classified as vocals"):
-        await _separate_with_mvsep_fallback(
+    with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+        await _separate_stems_with_fallback(
             input_path=Path("/tmp/input.mp3"),
             output_dir=Path("/tmp/output"),
             job=mock_job,
@@ -413,7 +436,33 @@ async def test_stage1_no_vocals_file_fallback(mock_job, mock_mvsep_client, mock_
             stem_separator=mock_stem_separator,
         )
 
-    mock_stem_separator.separate_stems.assert_not_called()
+    # MVSEP should not be called
+    mock_mvsep_client.separate_vocals.assert_not_called()
+    mock_stem_separator.separate_stems.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stage1_no_vocals_file_fallback(mock_job, mock_mvsep_client, mock_stem_separator):
+    """MvsepParsingError (classification failure) propagates and fails the job.
+
+    A parsing bug stays visible: it is not retried and not converted into a
+    generic Modal+MVSEP failure.
+    """
+    _modal_unavailable(mock_stem_separator)
+    mock_mvsep_client.separate_vocals.side_effect = MvsepParsingError(
+        "MVSEP Stage 1 returned 1 file(s) but none could be classified as vocals"
+    )
+
+    with pytest.raises(MvsepParsingError, match="none could be classified as vocals"):
+        await _separate_stems_with_fallback(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            stem_separator=mock_stem_separator,
+        )
+
+    mock_stem_separator.separate_stems.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -453,6 +502,7 @@ async def test_upload_stems_return_order_matches_separate_stems():
 @pytest.mark.asyncio
 async def test_queue_full_backoff_timing(mock_job, mock_mvsep_client, mock_stem_separator):
     """Test that queue-full errors trigger correct backoff delays."""
+    _modal_unavailable(mock_stem_separator)
     from unittest.mock import patch
 
     sleep_times = []
@@ -468,7 +518,7 @@ async def test_queue_full_backoff_timing(mock_job, mock_mvsep_client, mock_stem_
 
     with patch("asyncio.sleep", side_effect=fake_sleep):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
+            result = await _separate_stems_with_fallback(
                 input_path=Path("/tmp/input.mp3"),
                 output_dir=Path("/tmp/output"),
                 job=mock_job,
@@ -485,6 +535,7 @@ async def test_queue_full_backoff_timing(mock_job, mock_mvsep_client, mock_stem_
 @pytest.mark.asyncio
 async def test_other_error_backoff_timing(mock_job, mock_mvsep_client, mock_stem_separator):
     """Test that non-queue-full errors use shorter backoff delays."""
+    _modal_unavailable(mock_stem_separator)
     from unittest.mock import patch
 
     sleep_times = []
@@ -500,7 +551,7 @@ async def test_other_error_backoff_timing(mock_job, mock_mvsep_client, mock_stem
 
     with patch("asyncio.sleep", side_effect=fake_sleep):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
+            result = await _separate_stems_with_fallback(
                 input_path=Path("/tmp/input.mp3"),
                 output_dir=Path("/tmp/output"),
                 job=mock_job,
@@ -515,8 +566,12 @@ async def test_other_error_backoff_timing(mock_job, mock_mvsep_client, mock_stem
 
 
 @pytest.mark.asyncio
-async def test_queue_full_6_attempts_before_fallback(mock_job, mock_mvsep_client, mock_stem_separator):
+async def test_queue_full_6_attempts_before_giving_up(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
     """Test that queue-full errors get 6 attempts (vs 3 for other errors)."""
+    _modal_unavailable(mock_stem_separator)
+    mock_mvsep_client.is_quota_exhausted = False
     from unittest.mock import patch
 
     sleep_times = []
@@ -528,13 +583,14 @@ async def test_queue_full_6_attempts_before_fallback(mock_job, mock_mvsep_client
 
     with patch("asyncio.sleep", side_effect=fake_sleep):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
-                input_path=Path("/tmp/input.mp3"),
-                output_dir=Path("/tmp/output"),
-                job=mock_job,
-                mvsep_client=mock_mvsep_client,
-                stem_separator=mock_stem_separator,
-            )
+            with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+                await _separate_stems_with_fallback(
+                    input_path=Path("/tmp/input.mp3"),
+                    output_dir=Path("/tmp/output"),
+                    job=mock_job,
+                    mvsep_client=mock_mvsep_client,
+                    stem_separator=mock_stem_separator,
+                )
 
     assert mock_mvsep_client.separate_vocals.call_count == 6
     assert len(sleep_times) == 5
@@ -545,6 +601,7 @@ async def test_queue_full_6_attempts_before_fallback(mock_job, mock_mvsep_client
 @pytest.mark.asyncio
 async def test_queue_full_backoff_jitter_applied(mock_job, mock_mvsep_client, mock_stem_separator):
     """Test that jitter is applied to queue-full backoff (sleep > base value)."""
+    _modal_unavailable(mock_stem_separator)
     from unittest.mock import patch
 
     sleep_times = []
@@ -560,7 +617,7 @@ async def test_queue_full_backoff_jitter_applied(mock_job, mock_mvsep_client, mo
     # Patch random.uniform to return +amp (max positive jitter)
     with patch("asyncio.sleep", side_effect=fake_sleep):
         with patch("random.uniform", side_effect=lambda low, high: high):
-            result = await _separate_with_mvsep_fallback(
+            result = await _separate_stems_with_fallback(
                 input_path=Path("/tmp/input.mp3"),
                 output_dir=Path("/tmp/output"),
                 job=mock_job,
@@ -578,6 +635,7 @@ async def test_stage2_gets_dedicated_budget_after_stage1_consumed_total(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
     """Stage 2 still gets retries even when Stage 1 consumed most of the total timeout."""
+    _modal_unavailable(mock_stem_separator)
     import time
     from unittest.mock import patch
 
@@ -599,7 +657,7 @@ async def test_stage2_gets_dedicated_budget_after_stage1_consumed_total(
     try:
         with patch("asyncio.sleep"):
             with patch("random.uniform", return_value=0.0):
-                result = await _separate_with_mvsep_fallback(
+                result = await _separate_stems_with_fallback(
                     input_path=Path("/tmp/input.mp3"),
                     output_dir=Path("/tmp/output"),
                     job=mock_job,
@@ -608,7 +666,7 @@ async def test_stage2_gets_dedicated_budget_after_stage1_consumed_total(
                 )
         # remove_reverb should have been called at least once (guarantee first attempt)
         assert mock_mvsep_client.remove_reverb.call_count >= 1
-        assert mock_stem_separator.remove_reverb.call_count >= 0
+        assert mock_stem_separator.remove_reverb.call_count == 0
     finally:
         _ss.settings.SOW_MVSEP_TOTAL_TIMEOUT = original_total_timeout
         _ss.settings.SOW_MVSEP_STAGE2_TIMEOUT = original_stage2_timeout
@@ -619,6 +677,7 @@ async def test_stage2_timeout_uses_queue_full_backoff(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
     """MvsepTimeoutError triggers 6 attempts with 30/60/120/240/300s backoff."""
+    _modal_unavailable(mock_stem_separator)
     from sow_analysis.services.mvsep_client import MvsepTimeoutError
     from unittest.mock import patch
 
@@ -631,7 +690,7 @@ async def test_stage2_timeout_uses_queue_full_backoff(
 
     with patch("asyncio.sleep", side_effect=fake_sleep):
         with patch("random.uniform", return_value=0.0):
-            await _separate_with_mvsep_fallback(
+            await _separate_stems_with_fallback(
                 input_path=Path("/tmp/input.mp3"),
                 output_dir=Path("/tmp/output"),
                 job=mock_job,
@@ -648,6 +707,7 @@ async def test_stage2_first_attempt_runs_even_when_time_exhausted(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
     """Stage 2 gets at least one real submission attempt even when total budget is 0."""
+    _modal_unavailable(mock_stem_separator)
     import time
     from unittest.mock import patch
 
@@ -664,7 +724,7 @@ async def test_stage2_first_attempt_runs_even_when_time_exhausted(
     try:
         with patch("asyncio.sleep"):
             with patch("random.uniform", return_value=0.0):
-                result = await _separate_with_mvsep_fallback(
+                result = await _separate_stems_with_fallback(
                     input_path=Path("/tmp/input.mp3"),
                     output_dir=Path("/tmp/output"),
                     job=mock_job,
@@ -683,6 +743,7 @@ async def test_timeout_error_backoff_uses_queue_full_constants(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
     """Verify timeout errors use 30s base backoff, not 5s."""
+    _modal_unavailable(mock_stem_separator)
     from sow_analysis.services.mvsep_client import MvsepTimeoutError
     from unittest.mock import patch
 
@@ -698,7 +759,7 @@ async def test_timeout_error_backoff_uses_queue_full_constants(
 
     with patch("asyncio.sleep", side_effect=fake_sleep):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
+            result = await _separate_stems_with_fallback(
                 input_path=Path("/tmp/input.mp3"),
                 output_dir=Path("/tmp/output"),
                 job=mock_job,
@@ -711,29 +772,29 @@ async def test_timeout_error_backoff_uses_queue_full_constants(
 
 
 # =============================================================================
-# Quota waiting + Modal failover
+# Quota waiting on the MVSEP fallback path
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_stage1_non_quota_exhaustion_fails_over_to_modal(
+async def test_mvsep_stage1_non_quota_exhaustion_raises(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
-    """Exhausted non-quota Stage 1 failures fail over to Modal."""
+    """Exhausted non-quota Stage 1 failures fail the job (Modal already failed)."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.is_quota_exhausted = False
     mock_mvsep_client.separate_vocals.side_effect = MvsepClientError("Persistent error")
 
     with patch("asyncio.sleep"):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
-                input_path=Path("/tmp/input.mp3"),
-                output_dir=Path("/tmp/output"),
-                job=mock_job,
-                mvsep_client=mock_mvsep_client,
-                stem_separator=mock_stem_separator,
-            )
-    assert result[0] == Path("/tmp/dry.flac")
-    assert mock_job.stage == "fallback_modal"
+            with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+                await _separate_stems_with_fallback(
+                    input_path=Path("/tmp/input.mp3"),
+                    output_dir=Path("/tmp/output"),
+                    job=mock_job,
+                    mvsep_client=mock_mvsep_client,
+                    stem_separator=mock_stem_separator,
+                )
     mock_stem_separator.separate_stems.assert_called_once()
 
 
@@ -742,6 +803,7 @@ async def test_stage1_quota_exhausted_waits_and_retries(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
     """Quota exhaustion triggers QuotaWaiter. Job resumes after reset."""
+    _modal_unavailable(mock_stem_separator)
 
     call_count = 0
 
@@ -772,7 +834,7 @@ async def test_stage1_quota_exhausted_waits_and_retries(
 
     qw = QuotaWaiter("mvsep_test", probe_fn, poll_interval=3600)
 
-    result = await _separate_with_mvsep_fallback(
+    result = await _separate_stems_with_fallback(
         input_path=Path("/tmp/input.mp3"),
         output_dir=Path("/tmp/output"),
         job=mock_job,
@@ -782,31 +844,31 @@ async def test_stage1_quota_exhausted_waits_and_retries(
     )
 
     assert result[1] == Path("/tmp/v.flac")  # vocals from 2nd call
-    mock_stem_separator.separate_stems.assert_not_called()
+    mock_stem_separator.separate_stems.assert_called_once()
     await qw.stop()
 
 
 @pytest.mark.asyncio
-async def test_stage2_non_quota_exhaustion_fails_over_to_modal(
+async def test_mvsep_stage2_non_quota_exhaustion_keeps_stage1_vocals(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
-    """Exhausted non-quota Stage 2 failures fail over to Modal de-reverb."""
+    """Exhausted non-quota Stage 2 failures keep Stage 1 vocals, no dry stem."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.is_quota_exhausted = False
     mock_mvsep_client.remove_reverb.side_effect = MvsepClientError("Stage 2 persistent error")
 
     with patch("asyncio.sleep"):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
+            result = await _separate_stems_with_fallback(
                 input_path=Path("/tmp/input.mp3"),
                 output_dir=Path("/tmp/output"),
                 job=mock_job,
                 mvsep_client=mock_mvsep_client,
                 stem_separator=mock_stem_separator,
             )
-    assert mock_job.stage == "fallback_modal_stage2"
-    assert result[0] == Path("/tmp/local_dry.flac")
+    assert result[0] is None
     assert result[1] == Path("/tmp/mvsep_vocals.flac")
-    mock_stem_separator.remove_reverb.assert_called_once()
+    mock_stem_separator.remove_reverb.assert_not_called()
 
 
 # =============================================================================
@@ -820,10 +882,11 @@ async def test_mvsep_stage1_api_empty_raises_retriable(
 ):
     """Case A: API returned no file entries — retriable MvsepClientError.
 
-    MvsepClientError is retriable, so the retry loop catches it. After
-    exhaustion, Modal failover runs (unlike MvsepParsingError which propagates
-    immediately).
+    MvsepClientError is retriable, so the retry loop catches it. After exhaustion
+    the MVSEP attempt gives up and the job fails (unlike MvsepParsingError which
+    propagates immediately).
     """
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.separate_vocals.side_effect = MvsepClientError(
         "MVSEP Stage 1 returned no file entries"
     )
@@ -831,14 +894,15 @@ async def test_mvsep_stage1_api_empty_raises_retriable(
 
     with patch("asyncio.sleep"):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
-                input_path=Path("/tmp/input.mp3"),
-                output_dir=Path("/tmp/output"),
-                job=mock_job,
-                mvsep_client=mock_mvsep_client,
-                stem_separator=mock_stem_separator,
-            )
-    # Retriable error exhausted -> Modal failover
+            with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+                await _separate_stems_with_fallback(
+                    input_path=Path("/tmp/input.mp3"),
+                    output_dir=Path("/tmp/output"),
+                    job=mock_job,
+                    mvsep_client=mock_mvsep_client,
+                    stem_separator=mock_stem_separator,
+                )
+    # Retriable error exhausted -> MVSEP gives up
     assert mock_mvsep_client.separate_vocals.call_count == 3
     mock_stem_separator.separate_stems.assert_called_once()
 
@@ -849,9 +913,10 @@ async def test_mvsep_stage1_download_failure_raises_retriable(
 ):
     """Case B: Files returned but download failed — retriable MvsepClientError.
 
-    MvsepClientError is retriable, so the retry loop catches it. After
-    exhaustion, Modal failover runs.
+    MvsepClientError is retriable, so the retry loop catches it. After exhaustion
+    the MVSEP attempt gives up and the job fails.
     """
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.separate_vocals.side_effect = MvsepClientError(
         "MVSEP Stage 1: file(s) returned but download failed"
     )
@@ -859,14 +924,15 @@ async def test_mvsep_stage1_download_failure_raises_retriable(
 
     with patch("asyncio.sleep"):
         with patch("random.uniform", return_value=0.0):
-            result = await _separate_with_mvsep_fallback(
-                input_path=Path("/tmp/input.mp3"),
-                output_dir=Path("/tmp/output"),
-                job=mock_job,
-                mvsep_client=mock_mvsep_client,
-                stem_separator=mock_stem_separator,
-            )
-    # Retriable error exhausted -> Modal failover
+            with pytest.raises(StemSeparationWorkerError, match="Modal and MVSEP"):
+                await _separate_stems_with_fallback(
+                    input_path=Path("/tmp/input.mp3"),
+                    output_dir=Path("/tmp/output"),
+                    job=mock_job,
+                    mvsep_client=mock_mvsep_client,
+                    stem_separator=mock_stem_separator,
+                )
+    # Retriable error exhausted -> MVSEP gives up
     assert mock_mvsep_client.separate_vocals.call_count == 3
     mock_stem_separator.separate_stems.assert_called_once()
 
@@ -876,36 +942,38 @@ async def test_mvsep_stage1_classification_failure_raises_non_retriable(
     mock_job, mock_mvsep_client, mock_stem_separator, monkeypatch
 ):
     """Case C: Files downloaded but none classified as vocals — non-retriable MvsepParsingError."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.separate_vocals.side_effect = MvsepParsingError(
         "MVSEP Stage 1 returned 2 file(s) but none could be classified as vocals"
     )
     mock_mvsep_client.is_quota_exhausted = False
 
     with pytest.raises(MvsepParsingError, match="none could be classified as vocals"):
-        await _separate_with_mvsep_fallback(
+        await _separate_stems_with_fallback(
             input_path=Path("/tmp/input.mp3"),
             output_dir=Path("/tmp/output"),
             job=mock_job,
             mvsep_client=mock_mvsep_client,
             stem_separator=mock_stem_separator,
         )
-    mock_stem_separator.separate_stems.assert_not_called()
+    mock_stem_separator.separate_stems.assert_called_once()
 
 
 @pytest.mark.asyncio
 async def test_mvsep_stage1_classification_failure_propagates(
     mock_job, mock_mvsep_client, mock_stem_separator
 ):
-    """Case C must fail the job (no modal failover for parsing bugs)."""
+    """Case C must fail the job (a parsing bug must stay visible)."""
+    _modal_unavailable(mock_stem_separator)
     mock_mvsep_client.separate_vocals.side_effect = MvsepParsingError("classification failed")
     mock_mvsep_client.is_quota_exhausted = False
 
     with pytest.raises(MvsepParsingError, match="classification failed"):
-        await _separate_with_mvsep_fallback(
+        await _separate_stems_with_fallback(
             input_path=Path("/tmp/input.mp3"),
             output_dir=Path("/tmp/output"),
             job=mock_job,
             mvsep_client=mock_mvsep_client,
             stem_separator=mock_stem_separator,
         )
-    mock_stem_separator.separate_stems.assert_not_called()
+    mock_stem_separator.separate_stems.assert_called_once()

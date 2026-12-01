@@ -259,7 +259,7 @@ ops/analysis-service/src/sow_analysis/
 │   ├── health.py           # Health check endpoint
 │   └── jobs.py             # Job submission endpoints
 ├── services/               # External backends
-│   ├── modal_stem_separator_client.py  # sow-stems client (MVSEP failover)
+│   ├── modal_stem_separator_client.py  # sow-stems client (primary stem backend)
 │   ├── modal_whisper_client.py         # sow-whisper client
 │   ├── modal_forced_aligner_client.py  # sow-forced-aligner client
 │   └── ...
@@ -271,7 +271,7 @@ ops/analysis-service/src/sow_analysis/
     ├── analyzer.py         # Modal orchestration + cache for full analysis
     ├── lrc.py              # LRC generation (Whisper + LLM)
     ├── queue.py            # Job queue and concurrency management
-    └── stem_separation.py  # MVSEP pipeline + sow-stems Modal failover
+    └── stem_separation.py  # Modal pipeline + MVSEP fallback
 ```
 
 ### Adding a New Job Type

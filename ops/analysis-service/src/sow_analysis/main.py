@@ -401,8 +401,8 @@ async def lifespan(app: FastAPI):
         )
     job_queue.set_quota_waiters(mvsep=mvsep_quota_waiter, qwen3=qwen3_quota_waiter)
 
-    # Create the Modal stem separator client (sow-stems). MVSEP remains the primary
-    # backend; this client only runs when MVSEP is unavailable or a stage exhausts retries.
+    # Create the Modal stem separator client (sow-stems). It is the primary backend;
+    # MVSEP only runs after a Modal failure, per stage.
     stem_separator = get_modal_stem_separator_client()
     job_queue.set_stem_separator(stem_separator)
     logger.info(

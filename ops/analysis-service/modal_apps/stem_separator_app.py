@@ -1,8 +1,9 @@
 """Modal app hosting audio-separator stem separation for sow-analysis.
 
-This is the failover backend behind MVSEP: Stage 1 (Mel-Band Roformer vocal
+This is the primary stem-separation backend: Stage 1 (Mel-Band Roformer vocal
 separation) and Stage 2 (UVR-De-Echo de-reverb) run on a GPU container instead
-of inside the analysis service container.
+of inside the analysis service container. The MVSEP cloud API is the secondary
+backend, used per stage only when this app fails.
 
 Deploy (from ops/analysis-service, with MODAL_TOKEN_ID/MODAL_TOKEN_SECRET exported):
 
@@ -42,7 +43,7 @@ app = modal.App(APP_NAME)
     memory=16384,  # MiB; roformer separation peaks well below 16 GiB
     timeout=1800,  # per-input kill switch -> FunctionTimeoutError (retryable client-side)
     startup_timeout=1800,  # first cold start downloads ~1.1 GB of weights into the volume
-    max_containers=2,
+    max_containers=4,
     scaledown_window=300,
     volumes={MODEL_MOUNT: model_volume},
     # NOTE: deliberately NO retries= — retries are owned by the client

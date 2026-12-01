@@ -168,6 +168,9 @@ class Recording:
         imported_at: ISO timestamp when imported
         r2_audio_url: R2 URL for audio file
         r2_stems_url: R2 URL prefix for stems directory
+        r2_vocals_url: R2 URL for Stage 1 vocals
+        r2_vocals_dry_url: R2 URL for de-reverbed vocals
+        r2_instrumental_url: R2 URL of the instrumental stem file copied from the job result
         r2_lrc_url: R2 URL for LRC file
         duration_seconds: Audio duration
         tempo_bpm: Detected tempo
@@ -226,6 +229,9 @@ class Recording:
     theme: Optional[str] = None
     vocal_posture: Optional[str] = None
     lrc_source: Optional[str] = None
+    r2_vocals_url: Optional[str] = None
+    r2_vocals_dry_url: Optional[str] = None
+    r2_instrumental_url: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: tuple) -> "Recording":
@@ -247,6 +253,8 @@ class Recording:
             - 36 columns: pre-theme schema (no theme/vocal_posture at end)
             - 38 columns: with theme at index 36 and vocal_posture at index 37
             - 39 columns: with lrc_source at index 38
+            - 42 columns: r2_vocals_url at index 39, r2_vocals_dry_url at index 40,
+              r2_instrumental_url at index 41
         """
         row_len = len(row)
 
@@ -353,6 +361,15 @@ class Recording:
             deleted_at = None
             download_status = None
 
+        if row_len >= 42:
+            r2_vocals_url = row[39]
+            r2_vocals_dry_url = row[40]
+            r2_instrumental_url = row[41]
+        else:
+            r2_vocals_url = None
+            r2_vocals_dry_url = None
+            r2_instrumental_url = None
+
         return cls(
             content_hash=row[0],
             hash_prefix=row[1],
@@ -362,6 +379,9 @@ class Recording:
             imported_at=_to_str(row[5]),
             r2_audio_url=row[6],
             r2_stems_url=row[7],
+            r2_vocals_url=r2_vocals_url,
+            r2_vocals_dry_url=r2_vocals_dry_url,
+            r2_instrumental_url=r2_instrumental_url,
             r2_lrc_url=row[8],
             youtube_url=youtube_url,
             structured_lyrics_raw=structured_lyrics_raw,
@@ -410,6 +430,9 @@ class Recording:
             "imported_at": self.imported_at,
             "r2_audio_url": self.r2_audio_url,
             "r2_stems_url": self.r2_stems_url,
+            "r2_vocals_url": self.r2_vocals_url,
+            "r2_vocals_dry_url": self.r2_vocals_dry_url,
+            "r2_instrumental_url": self.r2_instrumental_url,
             "r2_lrc_url": self.r2_lrc_url,
             "youtube_url": self.youtube_url,
             "structured_lyrics_raw": self.structured_lyrics_raw,

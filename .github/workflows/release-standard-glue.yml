@@ -1,0 +1,114 @@
+name: Release Standard Glue
+
+on:
+  workflow_call:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Release environment
+        type: choice
+        default: STAGING
+        options:
+          - STAGING
+          - PRODUCTION
+      action:
+        description: Coordinator operation
+        type: choice
+        default: recovery-only
+        options:
+          - seed
+          - reconcile
+          - recovery-only
+          - rehearse
+          - rehearse-rollback
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  recover:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (inputs.target != '' || github.event_name == 'schedule' || vars.GLUE_STANDARD_RELEASE_ENABLED == 'true')
+    uses: ./.github/workflows/run-standard-glue-release.yml
+    with:
+      target: ${{ inputs.target || 'PRODUCTION' }}
+      action: ${{ inputs.action == 'seed' && 'seed' || 'recovery-only' }}
+      automatic: ${{ inputs.target == '' }}
+    secrets: inherit
+
+  source:
+    needs: recover
+    if: >-
+      (inputs.target == 'STAGING' && (inputs.action == 'rehearse' || inputs.action == 'rehearse-rollback')) ||
+      (vars.GLUE_STANDARD_RELEASE_ENABLED == 'true' && inputs.target != 'STAGING' &&
+      (inputs.action == '' || inputs.action == 'reconcile'))
+    runs-on: ubuntu-latest
+    outputs:
+      checkout: ${{ steps.source.outputs.checkout }}
+      render: ${{ steps.source.outputs.render }}
+      simdps: ${{ steps.source.outputs.simdps }}
+      modal: ${{ steps.source.outputs.modal }}
+      render-image: ${{ steps.source.outputs.render-image }}
+      simdps-image: ${{ steps.source.outputs.simdps-image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+      - id: source
+        env:
+          LAST_LAMBDA_SOURCE: ${{ needs.recover.outputs.lambda_source }}
+          LAST_LAMBDA_IMAGE: ${{ needs.recover.outputs.lambda_image }}
+          LAST_GPU_SOURCE: ${{ needs.recover.outputs.gpu_source }}
+          LAST_GPU_IMAGE: ${{ needs.recover.outputs.gpu_image }}
+        run: |
+          set -euo pipefail
+          echo "checkout=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          render="$(git log -1 --format=%H -- delivery/render-worker/{Dockerfile,.dockerignore,requirements.txt,fonts,scripts/download-ffmpeg.sh,src})"
+          simdps="$(git log -1 --format=%H -- delivery/simdps-worker ':!delivery/simdps-worker/modal_app.py' delivery/render-worker/src/sow_render_worker/simdps_audio.py)"
+          echo "render=$render" >> "$GITHUB_OUTPUT"
+          echo "simdps=$simdps" >> "$GITHUB_OUTPUT"
+          if [[ "$render" == "$LAST_LAMBDA_SOURCE" ]]; then
+            echo "render-image=$LAST_LAMBDA_IMAGE" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$simdps" == "$LAST_GPU_SOURCE" ]]; then
+            echo "simdps-image=$LAST_GPU_IMAGE" >> "$GITHUB_OUTPUT"
+          fi
+          echo "modal=$(git log -1 --format=%H -- delivery/simdps-worker/modal_app.py)" >> "$GITHUB_OUTPUT"
+
+  render-image:
+    needs: source
+    if: needs.source.outputs.render-image == ''
+    uses: ./.github/workflows/publish-render-image.yml
+    with:
+      revision: ${{ needs.source.outputs.render }}
+    secrets: inherit
+
+  simdps-image:
+    needs: source
+    if: needs.source.outputs.simdps-image == ''
+    uses: ./.github/workflows/publish-simdps-image.yml
+    with:
+      revision: ${{ needs.source.outputs.simdps }}
+
+  promote:
+    needs: [source, render-image, simdps-image]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      (needs.source.outputs.render-image != '' || needs.render-image.result == 'success') &&
+      (needs.source.outputs.simdps-image != '' || needs.simdps-image.result == 'success')
+    uses: ./.github/workflows/run-standard-glue-release.yml
+    with:
+      action: ${{ inputs.action || 'reconcile' }}
+      target: ${{ inputs.target || 'PRODUCTION' }}
+      checkout: ${{ needs.source.outputs.checkout }}
+      lambda_source: ${{ needs.source.outputs.render }}
+      lambda_image: ${{ needs.source.outputs.render-image || needs.render-image.outputs.image }}
+      gpu_source: ${{ needs.source.outputs.simdps }}
+      gpu_image: ${{ needs.source.outputs.simdps-image || needs.simdps-image.outputs.image }}
+      modal_source: ${{ needs.source.outputs.modal }}
+    secrets: inherit
