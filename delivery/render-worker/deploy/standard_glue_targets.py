@@ -430,12 +430,7 @@ class ModalTarget:
         }
 
     def function(self):
-        return modal.Function.from_name(
-            MODAL_APP,
-            "GlueSampler.*",
-            environment_name=self.environment,
-            client=self.client,
-        )
+        return self.sampler()
 
     def sampler(self):
         cls = modal.Cls.from_name(
