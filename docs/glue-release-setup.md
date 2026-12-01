@@ -349,8 +349,8 @@ Failure semantics:
 - A failure **inside** `finish_seed` (after the candidate row is journaled) resumes from the
   stored candidate on the next run, so editing the seed then has no effect. Fix the underlying
   condition and re-dispatch, or abandon the seed as described below.
-- Re-running `seed` after success fails fast with `Standard Glue is already seeded`; it writes
-  nothing. Leave the target alone at that point.
+- Re-running `seed` after success is a silent no-op: `main()` calls `coordinator.seed` only while
+  `verified` is null, so nothing is written and no error is raised. Leave the target alone.
 
 If a seed must be abandoned, reopen the gate as database owner: mark the `pending_release_id` row
 `failed`, clear `pending_release_id`, set `closed = false` (same block as

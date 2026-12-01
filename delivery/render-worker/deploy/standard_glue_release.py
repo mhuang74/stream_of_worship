@@ -329,7 +329,7 @@ class Coordinator:
                 900,
                 "Restored RunPod workers did not converge",
             )
-        if observed["modal"] != previous["modal"]["live"]:
+        if observed["modal"]["tag"] != previous["modal"]["live"]["tag"]:
             intent("restore.modal")
             restored["modal"]["live"] = self.target.modal.restore(previous["modal"])
         if observed["lambda"]["version"] != previous["lambda"]["version"]:
@@ -445,12 +445,15 @@ class Coordinator:
             candidate["lambda"][field] != previous["lambda"][field] for field in ("image", "config")
         )
         runpod_changed = candidate["runpod"]["image"] != previous["runpod"]["image"]
-        # The release tag already encodes the Modal source, GPU image and the 600s
-        # startup timeout, and the sampler handle cannot report the deployed timeout,
-        # so changedness keys on source and image only.
-        modal_changed = any(
-            candidate["modal"][field] != previous["modal"][field] for field in ("image", "source")
-        )
+        # The release tag is the Modal identity: it is the checksum of the Modal source,
+        # the GPU image and the 600s startup timeout. Compare it against the live
+        # deployment, so a redeploy triggered outside the coordinator (same source and
+        # image, different tag) is repaired instead of being left for the unavailable
+        # rollback path.
+        live_modal = self.target.modal.live()
+        modal_changed = live_modal["tag"] != candidate["modal"]["tag"]
+        if not modal_changed:
+            candidate["modal"]["live"] = live_modal
         if exercise_rollback:
             require(lambda_changed, "Rollback rehearsal needs a candidate with a different Lambda")
         if not any((lambda_changed, runpod_changed, modal_changed)) and not stage_only:
@@ -514,8 +517,6 @@ class Coordinator:
             if modal_changed:
                 intent("modal.deploy")
                 candidate["modal"]["live"] = self.target.modal.deploy(candidate["modal"])
-            else:
-                candidate["modal"]["tag"] = previous["modal"].get("tag", "")
             self.journal.save_candidate(release_id, candidate)
             for provider in ("runpod", "modal"):
                 provider_smoke(
