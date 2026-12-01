@@ -10,7 +10,7 @@ Branch: `stem_backfill_1201`. Commits: `f74622f0e4` (backend inversion + docs + 
 
 | Item | State |
 |---|---|
-| Code | Committed on `stem_backfill_1201`; **not yet pushed** at the time of writing (`git push` first) |
+| Code | Committed and pushed on `stem_backfill_1201` (`4fad657eec`), 3 commits ahead of `af4c368b6e` |
 | Modal app `sow-stems` | Deployed 2026-12-01 ~00:52Z with `max_containers=4` (`App deployed in 2.951s`, https://modal.com/apps/mhuang74/main/deployed/sow-stems) |
 | Analysis service container | `analysis-service-analysis-dev-1` is **STOPPED**: `Exited (137)`, `OOMKilled=false`, started 00:53:29Z, finished 00:58:03Z |
 | Endpoint | `http://100.121.214.94:8000/api/v1/health` currently unreachable (service down) |
