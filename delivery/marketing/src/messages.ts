@@ -86,9 +86,14 @@ export const MESSAGES = {
       "Ready to lead small group worship without interruption?",
     "home.signedOut.ctaBottomDesc":
       "Join the worship leaders casting their lyrics with Stream of Worship — and get free ready-to-worship songsets in your inbox.",
-    "home.signedOut.demoTitle": "See it in action",
+    "home.signedOut.demoTitle": "See the Arrangement Editor in action",
     "home.signedOut.demoDescription":
-      "Watch how Stream of Worship turns a song list into a seamless worship set — from picking songs to casting the lyrics video to your TV.",
+      "Repeat a bridge, start the next song at the pre-chorus, and hear how they flow together. Then make one lyrics video for the whole set.",
+    "home.signedOut.demoPlay": "Play the 54-second demo",
+    "home.signedOut.demoRetry": "Try playback again",
+    "home.signedOut.demoError": "The demo couldn’t play.",
+    "home.signedOut.demoCaptions": "English",
+    "home.signedOut.demoRegister": "Build your worship set",
 
     "about.heroTitle": "Built for small group worship leaders",
     "about.heroDescription":
@@ -199,9 +204,14 @@ export const MESSAGES = {
     "home.signedOut.step4Desc": "在電視上播放歌詞影片，讓整個小組一起跟唱。",
     "home.signedOut.ctaBottomTitle": "準備好安心帶敬拜了嗎？",
     "home.signedOut.ctaBottomDesc": "與使用 Stream of Worship 的敬拜主領同行，並免費收到寄到信箱的即用敬拜歌單。",
-    "home.signedOut.demoTitle": "看看實際效果",
+    "home.signedOut.demoTitle": "用編排編輯器調整敬拜歌單",
     "home.signedOut.demoDescription":
-      "看看 Stream of Worship 怎麼把歌曲清單變成一場流暢的敬拜——從挑歌到把歌詞影片投到電視。",
+      "把橋段再唱一次，讓下一首從預副歌接進來，再試聽兩首歌怎麼銜接。最後把整份歌單做成一部歌詞影片。",
+    "home.signedOut.demoPlay": "播放 54 秒示範影片",
+    "home.signedOut.demoRetry": "重新播放",
+    "home.signedOut.demoError": "目前無法播放示範影片。",
+    "home.signedOut.demoCaptions": "繁體中文",
+    "home.signedOut.demoRegister": "編排自己的敬拜歌單",
 
     "about.heroTitle": "為小組敬拜主領而打造",
     "about.heroDescription":

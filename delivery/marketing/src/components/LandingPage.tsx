@@ -6,6 +6,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SongsetSignupForm } from "@/components/SongsetSignupForm";
 import { ArrangementDemo } from "@/components/ArrangementDemo";
+import { MarketingDemoVideo } from "@/components/MarketingDemoVideo";
 import { ArrowUpRight, FileMusic, Video, Cast } from "lucide-react";
 
 const ARRANGED_SONGSET_URL = "https://app.streamofworship.com/share/SSxJTYf37X-eEgNZ-CoTPrz7";
@@ -126,14 +127,16 @@ export function LandingPage({ locale }: { locale: Locale }) {
           </p>
         </div>
         <div className="mx-auto max-w-3xl">
-          <iframe
-            src="https://www.youtube-nocookie.com/embed/4X4RQxU7SlU"
-            title={t(locale, "home.signedOut.demoTitle")}
-            loading="lazy"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            className="aspect-video w-full rounded-2xl border border-border shadow-xl"
-          />
+          <MarketingDemoVideo locale={locale} />
+          <p className="mt-6 text-center">
+            <Link
+              href={`${APP_URL}/register`}
+              className="inline-flex min-h-11 items-center gap-2 font-semibold underline underline-offset-4"
+            >
+              {t(locale, "home.signedOut.demoRegister")}
+              <ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
+            </Link>
+          </p>
         </div>
       </section>
 

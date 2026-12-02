@@ -1,0 +1,76 @@
+{
+  "duration": 54,
+  "handoff": [33, 35.1, 38, 40],
+  "songs": {
+    "en": ["Still I Sing", "Light on the Way"],
+    "zh-Hant": ["我仍要歌唱", "照亮前路"]
+  },
+  "lyrics": ["夜色中有祢的光", "每一步我靠近祢", "讓我心再次歌唱", "祢牽我走過晨曦"],
+  "scenes": [
+    {
+      "id": "catalog", "at": 0, "until": 7,
+      "en": {
+        "title": "Pick two songs",
+        "speech": ["Pick two songs for your small group.", "Then make the set your own."]
+      },
+      "zh-Hant": {
+        "title": "為小組選兩首歌",
+        "speech": ["先選兩首適合小組的詩歌，", "再把它們編成你想帶的樣子。"]
+      }
+    },
+    {
+      "id": "repeat", "at": 7, "until": 17,
+      "en": {
+        "title": "Repeat the bridge",
+        "speech": ["Open Arrange and repeat the bridge", "so your group can stay with it a little longer."]
+      },
+      "zh-Hant": {
+        "title": "把橋段再唱一次",
+        "speech": ["打開「編排」，把橋段再唱一次，", "讓大家在這一段多停留一下。"]
+      }
+    },
+    {
+      "id": "trim", "at": 17, "until": 24,
+      "en": {
+        "title": "Start at the pre-chorus",
+        "speech": ["Then trim the opening of the next song", "and come in at the pre-chorus."]
+      },
+      "zh-Hant": {
+        "title": "直接從預副歌開始",
+        "speech": ["再剪掉下一首的開頭，", "直接從預副歌唱進去。"]
+      }
+    },
+    {
+      "id": "transition", "at": 24, "until": 33,
+      "en": {
+        "title": "Link the songs",
+        "speech": ["Want a short instrumental between the songs?", "Add a Generated Transition,", "choose a version, and listen."]
+      },
+      "zh-Hant": {
+        "title": "用器樂銜接兩首歌",
+        "speech": ["想在兩首歌中間加一小段器樂？", "加入「生成轉場」，", "選一個版本，再試聽看看。"]
+      }
+    },
+    {
+      "id": "handoff", "at": 33, "until": 40,
+      "en": {"title": "Hear the handoff", "caption": "Original instrumental cue"},
+      "zh-Hant": {"title": "聽聽歌曲怎麼接起來", "caption": "原創器樂示範"}
+    },
+    {
+      "id": "tv", "at": 40, "until": 49.5,
+      "en": {
+        "title": "One lyrics video",
+        "speech": ["When you’re happy with the flow,", "make one lyrics video for the whole set.", "Play it on the TV and sing together."]
+      },
+      "zh-Hant": {
+        "title": "整份歌單，一部歌詞影片",
+        "speech": ["編排好之後，", "把整份歌單做成一部歌詞影片，", "在電視上播放，大家就能一起唱。"]
+      }
+    },
+    {
+      "id": "close", "at": 49.5, "until": 54,
+      "en": {"title": "Build your worship set.", "speech": ["Build your worship set."]},
+      "zh-Hant": {"title": "編排自己的敬拜歌單。", "speech": ["編排自己的敬拜歌單。"]}
+    }
+  ]
+}
