@@ -23,6 +23,9 @@ export const MESSAGES = {
     "home.arrangement.title": "Arrangement Editor",
     "home.arrangement.description":
       "Choose Arrange on a song in your songset. Trim intros and outros, reorder or repeat sections, and preview how one song leads into the next before you make the lyrics video.",
+    "home.arrangement.transitionsTitle": "Generated Transitions",
+    "home.arrangement.transitionsDescription":
+      "Trim one song’s outro and skip the next song’s intro. A short instrumental passage can carry your group from one song’s chorus into the next song’s verse without a silent gap.",
     "home.arrangement.sample": "Hear an arranged songset",
     "home.arrangement.sampleDescription":
       "Play a lyrics video from an earlier render of this songset. No sign-in needed.",
@@ -138,6 +141,9 @@ export const MESSAGES = {
     "home.arrangement.title": "歌曲編排",
     "home.arrangement.description":
       "在敬拜歌單裡選擇歌曲的「編排」，就能裁剪前奏和尾奏、調整段落順序或重複段落。先試聽兩首歌怎麼接，再製作歌詞影片。",
+    "home.arrangement.transitionsTitle": "生成轉場",
+    "home.arrangement.transitionsDescription":
+      "剪掉上一首的尾奏、跳過下一首的前奏後，可以用一小段純器樂把上一首的副歌接到下一首的主歌。音樂不中斷，大家也能順勢唱進下一首。",
     "home.arrangement.sample": "試聽編排後的敬拜歌單",
     "home.arrangement.sampleDescription":
       "這是這份歌單先前輸出的歌詞影片，可直接播放，無須登入。",

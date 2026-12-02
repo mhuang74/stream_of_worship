@@ -70,6 +70,12 @@ export function LandingPage({ locale }: { locale: Locale }) {
             <p className="max-w-lg text-muted-foreground">
               {t(locale, "home.arrangement.description")}
             </p>
+            <div className="space-y-1">
+              <h3 className="font-semibold">{t(locale, "home.arrangement.transitionsTitle")}</h3>
+              <p className="max-w-lg text-muted-foreground">
+                {t(locale, "home.arrangement.transitionsDescription")}
+              </p>
+            </div>
           </div>
           <div className="rounded-xl border border-border bg-muted/50 p-5">
             <a
