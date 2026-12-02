@@ -24,6 +24,14 @@ _Avoid_: track, piece, hymn entry
 A hash-addressed audio file bound to a Song, carrying its analysis results (tempo, key, beats, sections), lyrics status, and R2 asset URLs. One Song may have many Recordings.
 _Avoid_: track, audio, file
 
+**Instrumental Stem**:
+The vocal-free separation of a Recording's audio. The Standard Glue path requires it; a Recording without one cannot generate a Glue.
+_Avoid_: backing track, karaoke track
+
+**Vocal Stem**:
+The isolated vocal separation of a Recording's audio, with or without its de-reverbed variant. Used by lyrics extraction and alignment.
+_Avoid_: acapella, vocals track
+
 **SongComponent**:
 A detected structural segment of a Recording — such as a chorus, verse, or bridge — with per-segment musical features (BPM, key, energy) and an entry/exit role for transition planning. Admin-side only; users never interact with it directly.
 _Avoid_: section, part, segment

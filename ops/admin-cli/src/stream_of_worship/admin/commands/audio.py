@@ -111,7 +111,7 @@ logger = logging.getLogger("sow_admin.audio")
 app = typer.Typer(help="Audio recording operations")
 key_review_app = typer.Typer(help="Detected/catalog key disagreement review")
 app.add_typer(key_review_app, name="key-review")
-stems_app = typer.Typer(help="Instrumental stem audit and backfill")
+stems_app = typer.Typer(help="Stem audit and backfill")
 app.add_typer(stems_app, name="stems")
 
 KEY_REVIEW_CAVEAT = (
@@ -10239,36 +10239,7 @@ def key_review_accept_detected(
     _accept_key(hash_prefix, False, config_path)
 
 
-INSTRUMENTAL_STEM_KEY = "stems/instrumental.flac"
 STEM_VISIBILITY_ORDER = ("published", "review", "hold", "none")
-
-
-def _instrumental_stem_key(hash_prefix: str) -> str:
-    """R2 key of the incoming instrumental guide the SimDPS Glue path requires."""
-    return f"{hash_prefix}/{INSTRUMENTAL_STEM_KEY}"
-
-
-def _missing_instrumental_stems(
-    recordings: Sequence[Recording],
-    exists: Callable[[str], bool],
-    limit: Optional[int] = None,
-) -> List[Recording]:
-    """Recordings whose audio is in R2 but whose instrumental stem is not.
-
-    ``exists`` receives a full R2 key, so the rule is testable without R2 or a
-    database. Recordings with no audio at all are skipped: there is nothing to
-    separate until the audio is uploaded.
-    """
-    missing: List[Recording] = []
-    for recording in recordings:
-        if not exists(f"{recording.hash_prefix}/audio.mp3"):
-            continue
-        if exists(_instrumental_stem_key(recording.hash_prefix)):
-            continue
-        missing.append(recording)
-        if limit is not None and len(missing) >= limit:
-            break
-    return missing
 
 
 def _resolve_stdin_recordings(
@@ -10346,22 +10317,177 @@ def _resolve_stem_urls(
     return stems_dir, instrumental, vocals, vocals_dry
 
 
+STEM_KINDS: Tuple[str, ...] = ("instrumental", "vocals")
+STEM_AUDIT_VALUES = {"instrumental", "vocals", "all"}
+# The audit reports missing canonical assets. Legacy names are not "present":
+# backfill re-generates them rather than blessing them.
+STEM_PRESENCE_FILES = {
+    "instrumental": ("instrumental.flac",),
+    "vocals": ("vocals.flac", "vocals_dry.flac"),
+}
+# Result URLs produced by the analysis-service R2 cache short-circuit.
+LEGACY_STEM_FILENAMES = (
+    "instrumental_clean.flac",
+    "vocals_reverb.flac",
+    "vocals_clean.flac",
+)
+_STEM_LABELS = {"instrumental": "instrumental", "vocals": "vocal"}
+
+
+def _canonical_stem_url(hash_prefix: str, bucket: str, filename: str) -> str:
+    """S3 URL of a canonical stem under the CLI's configured bucket."""
+    return f"s3://{bucket}/{hash_prefix}/stems/{filename}"
+
+
+def _result_stem_filename(url: Optional[str], hash_prefix: str) -> Optional[str]:
+    """Filename when ``url`` is ``s3://<bucket>/{hash_prefix}/stems/<file>``.
+
+    Bucket-agnostic on purpose: the analysis service reports URLs built from
+    its own ``SOW_R2_BUCKET``, which need not match the CLI's ``r2.bucket``.
+    """
+    if not url or not url.startswith("s3://"):
+        return None
+    key = url[len("s3://"):].split("/", 1)[-1]
+    parent, _, filename = key.rpartition("/")
+    return filename if parent == f"{hash_prefix}/stems" else None
+
+
+def _required_stems(missing: Sequence[str]) -> Tuple[str, ...]:
+    """Stems a completed job must supply: instrumental always, plus each gap."""
+    return ("instrumental",) + tuple(stem for stem in missing if stem != "instrumental")
+
+
+def _result_stem_filenames(result: AnalysisResult, hash_prefix: str) -> Dict[str, Optional[str]]:
+    return {
+        "instrumental": _result_stem_filename(result.instrumental_url, hash_prefix),
+        "vocals": _result_stem_filename(result.vocals_url, hash_prefix),
+        "vocals_dry": _result_stem_filename(result.vocals_dry_url, hash_prefix),
+    }
+
+
+def _unsatisfied_stems(
+    result: AnalysisResult, hash_prefix: str, missing: Sequence[str]
+) -> List[str]:
+    """Required stems whose canonical file the result does not report."""
+    filenames = _result_stem_filenames(result, hash_prefix)
+    unsatisfied: List[str] = []
+    for stem in _required_stems(missing):
+        if stem == "instrumental":
+            ok = filenames["instrumental"] == "instrumental.flac"
+        else:
+            # Either canonical vocal file satisfies the gap, matching
+            # STEM_PRESENCE_FILES: the worker can upload vocals_dry.flac with
+            # vocals_url=None when Stage 1 generates no vocals file, and the
+            # audit calls that present.
+            ok = (
+                filenames["vocals"] == "vocals.flac"
+                or filenames["vocals_dry"] == "vocals_dry.flac"
+            )
+        if not ok:
+            unsatisfied.append(stem)
+    return unsatisfied
+
+
+def _retryable_stems(
+    result: AnalysisResult, hash_prefix: str, missing: Sequence[str]
+) -> List[str]:
+    """Unsatisfied required stems that returned a file under a non-canonical name.
+
+    This is the analysis service's R2 cache short-circuit: it reports a legacy
+    filename instead of regenerating. A result with no file at all for a stem
+    is a job failure, not a cache artifact, and never spends a forced retry.
+    """
+    filenames = _result_stem_filenames(result, hash_prefix)
+    retryable: List[str] = []
+    for stem in _required_stems(missing):
+        if stem == "instrumental":
+            if filenames["instrumental"] not in (None, "instrumental.flac"):
+                retryable.append(stem)
+        elif (
+            filenames["vocals"] != "vocals.flac"
+            and filenames["vocals_dry"] != "vocals_dry.flac"
+            and (filenames["vocals"] is not None or filenames["vocals_dry"] is not None)
+        ):
+            retryable.append(stem)
+    return retryable
+
+
+def _selected_stems(stem: str) -> Tuple[str, ...]:
+    """Map the CLI value to an ordered tuple of stem kinds."""
+    return STEM_KINDS if stem == "all" else (stem,)
+
+
+def _stems_phrase(stems: Sequence[str]) -> str:
+    """'instrumental', 'vocal', or 'instrumental and vocal' for messages."""
+    return " and ".join(_STEM_LABELS[stem] for stem in stems)
+
+
+def _stem_present(hash_prefix: str, stem: str, exists: Callable[[str], bool]) -> bool:
+    """True when any canonical filename accepted for ``stem`` exists."""
+    return any(
+        exists(f"{hash_prefix}/stems/{filename}")
+        for filename in STEM_PRESENCE_FILES[stem]
+    )
+
+
+def _missing_stems(
+    recordings: Sequence[Recording],
+    exists: Callable[[str], bool],
+    stems: Sequence[str],
+    limit: Optional[int] = None,
+) -> List[Tuple[Recording, List[str]]]:
+    """Recordings missing at least one of ``stems``, with the missing kinds.
+
+    Recordings with no ``{prefix}/audio.mp3`` are skipped: there is nothing to
+    separate. ``limit`` caps the number of recordings, not the number of stems.
+    """
+    missing: List[Tuple[Recording, List[str]]] = []
+    for recording in recordings:
+        if not exists(f"{recording.hash_prefix}/audio.mp3"):
+            continue
+        gaps = [
+            stem
+            for stem in stems
+            if not _stem_present(recording.hash_prefix, stem, exists)
+        ]
+        if not gaps:
+            continue
+        missing.append((recording, gaps))
+        if limit is not None and len(missing) >= limit:
+            break
+    return missing
+
+
 def _missing_by_visibility(
     recordings: Sequence[Recording],
-    missing: Sequence[Recording],
-) -> list[tuple[str, list[str], int]]:
-    """Return (visibility, missing hash prefixes, recording count) in canonical order."""
-    missing_hashes = {recorded.hash_prefix for recorded in missing}
-    totals: dict[str, int] = {}
-    gaps: dict[str, list[str]] = {}
+    missing_rows: Sequence[Tuple[Recording, List[str]]],
+    stems: Sequence[str],
+) -> List[Tuple[str, List[str], int, Dict[str, int]]]:
+    """Return (visibility, gap prefixes, recording count, per-stem counts).
+
+    ``missing_by_stem`` counts Recordings per stem and may sum higher than the
+    number of gap Recordings. Buckets follow ``STEM_VISIBILITY_ORDER``, then
+    unknown values sorted.
+    """
+    gaps_by_prefix = {recording.hash_prefix: gap for recording, gap in missing_rows}
+    totals: Dict[str, int] = {}
+    prefixes: Dict[str, List[str]] = {}
+    counts: Dict[str, Dict[str, int]] = {}
     for recording in recordings:
         bucket = recording.visibility_status or "none"
         totals[bucket] = totals.get(bucket, 0) + 1
-        if recording.hash_prefix in missing_hashes:
-            gaps.setdefault(bucket, []).append(recording.hash_prefix)
+        counts.setdefault(bucket, {stem: 0 for stem in stems})
+        gap = gaps_by_prefix.get(recording.hash_prefix)
+        if gap:
+            prefixes.setdefault(bucket, []).append(recording.hash_prefix)
+            for stem in gap:
+                counts[bucket][stem] += 1
     known = [bucket for bucket in STEM_VISIBILITY_ORDER if bucket in totals]
     unknown = sorted(bucket for bucket in totals if bucket not in STEM_VISIBILITY_ORDER)
-    return [(bucket, gaps.get(bucket, []), totals[bucket]) for bucket in known + unknown]
+    return [
+        (bucket, prefixes.get(bucket, []), totals[bucket], counts[bucket])
+        for bucket in known + unknown
+    ]
 
 
 def _load_stem_settings(
@@ -10381,6 +10507,11 @@ def _load_stem_settings(
 @stems_app.command("audit")
 def stems_audit(
     format_: str = typer.Option("table", "--format", help="Output format (table|json|ids)"),
+    stem: str = typer.Option(
+        "all",
+        "--stem",
+        help="Stem asset to audit: instrumental, vocals (canonical only), or all (default)",
+    ),
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Maximum rows to report"),
     by_visibility: bool = typer.Option(
         False,
@@ -10394,15 +10525,25 @@ def stems_audit(
     ),
     config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
 ) -> None:
-    """List recordings that have audio but no instrumental stem.
+    """List recordings that have audio but miss a canonical stem.
 
-    This is the deploy gate for the SimDPS Glue path, which requires
-    ``{hash_prefix}/stems/instrumental.flac`` on the incoming song. Exit 1 when
-    any gap exists, 0 when none does. ``--songsets-only`` scopes the check to
-    songs a user can pick into a songset, which is the number that decides
-    whether the strict path can ship; the default covers the whole catalog.
+    ``--stem`` defaults to ``all`` and reports a Recording missing either
+    canonical stem. ``--stem instrumental`` checks only
+    ``{hash_prefix}/stems/instrumental.flac``, which is the SimDPS Glue
+    requirement (the deploy gate). ``--stem vocals`` accepts canonical
+    ``vocals.flac`` or ``vocals_dry.flac``.
 
-    Only the stem-separation job writes that object; ``audio analyze
+    Legacy filenames (``instrumental_clean.flac``, ``vocals_reverb.flac``,
+    ``vocals_clean.flac``) do not count as present: ``stems backfill``
+    regenerates them rather than blessing them. ``stems sync-urls`` still
+    records them, because it repairs URLs rather than gating quality.
+
+    Exit 1 when any gap exists, 0 when none does. ``--songsets-only`` scopes
+    the check to songs a user can pick into a songset, which is the number that
+    decides whether the strict path can ship; the default covers the whole
+    catalog.
+
+    Only the stem-separation job writes these objects; ``audio analyze
     --analysis-tier full`` writes the allin1 Demucs set and is not a remedy.
 
     ``--by-visibility`` replaces the per-recording list with a summary grouped
@@ -10411,44 +10552,58 @@ def stems_audit(
     can reproduce as a batch. It cannot be combined with ``--limit`` or
     ``--format ids``.
 
-    ``--format ids`` prints one hash prefix per gap on stdout, so the audit
-    pipes straight into ``stems backfill --stdin``.
+    ``--format ids`` prints the union once per Recording, so the audit pipes
+    straight into ``stems backfill --stdin``. ``--format json`` adds
+    ``missing_stems`` per row.
     """
     _validate_choice(format_, {"table", "json", "ids"}, "--format")
+    _validate_choice(stem, STEM_AUDIT_VALUES, "--stem")
     if by_visibility and limit is not None:
         console.print("[red]--by-visibility cannot be combined with --limit.[/red]")
         raise typer.Exit(1)
     if by_visibility and format_ == "ids":
         console.print("[red]--by-visibility cannot be combined with --format ids.[/red]")
         raise typer.Exit(1)
+    selected = _selected_stems(stem)
     _, db_client, r2_client = _load_stem_settings(config_path)
     try:
         recordings = (
             db_client.list_recordings_in_songsets() if songsets_only
             else db_client.list_recordings()
         )
-        missing = _missing_instrumental_stems(recordings, r2_client.file_exists, limit)
+        missing_rows = _missing_stems(
+            recordings, r2_client.file_exists, selected, limit
+        )
     finally:
         db_client.close()
+    missing = [recording for recording, _ in missing_rows]
 
     if format_ == "ids":
-        for recording in missing:
+        for recording, _ in missing_rows:
             print(recording.hash_prefix)
     elif format_ == "json" and by_visibility:
-        buckets = _missing_by_visibility(recordings, missing)
+        buckets = _missing_by_visibility(recordings, missing_rows, selected)
         print(
             json.dumps(
                 {
+                    "stems": list(selected),
                     "missing_total": len(missing),
                     "recordings_total": len(recordings),
+                    "missing_by_stem": {
+                        kind: sum(
+                            counts[kind] for _, _, _, counts in buckets
+                        )
+                        for kind in selected
+                    },
                     "by_visibility": [
                         {
                             "visibility": bucket,
                             "missing_count": len(prefixes),
                             "recording_count": total,
+                            "missing_by_stem": counts,
                             "hash_prefixes": prefixes,
                         }
-                        for bucket, prefixes, total in buckets
+                        for bucket, prefixes, total, counts in buckets
                     ],
                 },
                 ensure_ascii=False,
@@ -10463,21 +10618,31 @@ def stems_audit(
                         "song_id": recording.song_id,
                         "hash_prefix": recording.hash_prefix,
                         "original_filename": recording.original_filename,
+                        "missing_stems": gap,
                     }
-                    for recording in missing
+                    for recording, gap in missing_rows
                 ],
                 ensure_ascii=False,
                 indent=2,
             )
         )
     elif by_visibility:
-        table = Table(title="Instrumental stem gaps by visibility")
+        table = Table(title="Stem gaps by visibility")
         table.add_column("Visibility", style="cyan")
-        table.add_column("Missing", justify="right")
+        for kind in selected:
+            table.add_column(_STEM_LABELS[kind].capitalize(), justify="right")
         table.add_column("Recordings", justify="right")
-        for bucket, prefixes, total in _missing_by_visibility(recordings, missing):
-            table.add_row(bucket, str(len(prefixes)), str(total))
-        table.add_row("Total", str(len(missing)), str(len(recordings)))
+        buckets = _missing_by_visibility(recordings, missing_rows, selected)
+        for bucket, _, total, counts in buckets:
+            table.add_row(bucket, *(str(counts[kind]) for kind in selected), str(total))
+        table.add_row(
+            "Total",
+            *(
+                str(sum(counts[kind] for _, _, _, counts in buckets))
+                for kind in selected
+            ),
+            str(len(recordings)),
+        )
         console.print(table)
         if missing:
             console.print(
@@ -10485,21 +10650,26 @@ def stems_audit(
             )
     elif not missing:
         console.print(
-            f"[green]All {len(recordings)} recording(s) have an instrumental stem.[/green]"
+            f"[green]All {len(recordings)} recording(s) have "
+            f"{_stems_phrase(selected)} stems.[/green]"
         )
     else:
-        table = Table(title="Recordings missing an instrumental stem")
+        table = Table(title=f"Recordings missing {_stems_phrase(selected)} stems")
         table.add_column("Song", style="cyan")
         table.add_column("Hash")
         table.add_column("File")
-        for recording in missing:
+        table.add_column("Missing")
+        for recording, gap in missing_rows:
             table.add_row(
-                recording.song_id or "", recording.hash_prefix, recording.original_filename
+                recording.song_id or "",
+                recording.hash_prefix,
+                recording.original_filename,
+                ", ".join(gap),
             )
         console.print(table)
         console.print(
-            f"[yellow]{len(missing)} of {len(recordings)} recording(s) have no "
-            f"{INSTRUMENTAL_STEM_KEY}.[/yellow]"
+            f"[yellow]{len(missing)} of {len(recordings)} recording(s) are missing "
+            f"{_stems_phrase(selected)} stems.[/yellow]"
         )
         console.print(
             "[yellow]Remedy:[/yellow] sow-admin audio stems backfill <hash_prefix>"
@@ -10507,6 +10677,46 @@ def stems_audit(
 
     if missing:
         raise typer.Exit(1)
+
+
+BACKUP_STEM_FILENAMES = ("instrumental.flac", "vocals.flac", "vocals_dry.flac")
+
+
+def _backup_existing_stems(
+    recording: Recording, bucket: str, r2_client: R2Client
+) -> List[str]:
+    """Server-side copy canonical stems to {prefix}/stems/backup/ before a job.
+
+    The separation worker overwrites canonical keys unconditionally, so a job
+    that regenerates a stem destroys the previous derivation. Copies are
+    first-write-wins: an existing backup is never replaced, so a later run
+    cannot bury the pre-regeneration copy. Returns the destination keys.
+    """
+    backed_up: List[str] = []
+    for filename in BACKUP_STEM_FILENAMES:
+        source = f"{recording.hash_prefix}/stems/{filename}"
+        if not r2_client.file_exists(source):
+            continue
+        destination = f"{recording.hash_prefix}/stems/backup/{filename}"
+        if r2_client.file_exists(destination):
+            continue
+        r2_client.copy_object(f"s3://{bucket}/{source}", f"s3://{bucket}/{destination}")
+        backed_up.append(destination)
+    return backed_up
+
+
+def _canonical_result_url(
+    result_url: Optional[str], hash_prefix: str, bucket: str, filename: str
+) -> Optional[str]:
+    """CLI-bucket URL of ``filename`` when a job result reports that canonical file."""
+    if _result_stem_filename(result_url, hash_prefix) != filename:
+        return None
+    return _canonical_stem_url(hash_prefix, bucket, filename)
+
+
+def _is_legacy_stem_url(url: Optional[str]) -> bool:
+    """True when a result URL names one of the analysis-service legacy stems."""
+    return bool(url) and url.rsplit("/", 1)[-1] in LEGACY_STEM_FILENAMES
 
 
 @stems_app.command("backfill")
@@ -10537,21 +10747,39 @@ def stems_backfill(
     ),
     config_path: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to config file"),
 ) -> None:
-    """Submit stem separation for recordings missing an instrumental stem.
+    """Submit stem separation for recordings missing a canonical stem.
 
-    Submits ``POST /api/v1/jobs/stem-separation`` for each gap reported by
-    ``sow-admin audio stems audit``; that job is the only writer of
-    ``{hash_prefix}/stems/instrumental.flac``. Exit 1 when any submission or
-    queued job fails.
+    Targets recordings missing the canonical instrumental stem
+    (``{hash_prefix}/stems/instrumental.flac``) or the canonical vocal stem
+    (``vocals.flac`` or ``vocals_dry.flac``), which is the union
+    ``sow-admin audio stems audit`` reports. One paid stem-separation job
+    produces both kinds, so a gap in either is fixed by the same job. Exit 1
+    when any submission or queued job fails.
 
-    On completion the recording row receives
+    Each submission first copies any existing canonical stem to
+    ``{prefix}/stems/backup/`` (first-write-wins; existing backups are never
+    replaced), because the worker overwrites canonical keys.
+
+    A completion that leaves a required stem non-canonical triggers one
+    automatic ``force=True`` re-separation: the analysis service answers a
+    cached job with a legacy filename (``instrumental_clean.flac``,
+    ``vocals_reverb.flac``, ``vocals_clean.flac``) instead of regenerating.
+    A result that reports no file at all for a required stem is a job failure
+    and never spends a forced retry. ``--no-wait`` and ``--force`` submissions
+    never retry.
+
+    Rows are written only when the instrumental and every targeted stem are
+    canonical:
     ``r2_stems_url = s3://{bucket}/{hash_prefix}/stems/``, ``r2_vocals_url``,
-    ``r2_vocals_dry_url`` and ``r2_instrumental_url`` (the job result's exact
-    URL). A completed job that reports no ``instrumental_url`` counts as a
-    failure and leaves the row untouched.
+    ``r2_vocals_dry_url`` and ``r2_instrumental_url`` are rebuilt from the
+    CLI's configured bucket, so a legacy or foreign-bucket result URL is never
+    persisted. ``stems sync-urls`` remains the only command that may write
+    legacy URLs.
 
     Each submission is a paid GPU separation, so a bulk run (more than one
-    target) asks for confirmation unless ``--yes`` is given.
+    target) asks for confirmation unless ``--yes`` is given. A named hash
+    prefix that already has both canonical stems is a free no-op; ``--force``
+    regenerates it.
 
     ``--visibility`` restricts the batch to one ``visibility_status`` bucket
     reported by ``stems audit --by-visibility`` (``none`` = unset).
@@ -10576,10 +10804,29 @@ def stems_backfill(
     try:
         if hash_prefix:
             recording = db_client.get_recording_by_hash(hash_prefix)
-            targets = [recording] if recording else []
             if recording is None:
                 console.print(f"[red]No recording with hash prefix {hash_prefix}.[/red]")
                 raise typer.Exit(1)
+            if not r2_client.file_exists(f"{hash_prefix}/audio.mp3"):
+                console.print(
+                    f"[red]{hash_prefix}: no audio.mp3 in R2; upload the audio "
+                    "before backfilling stems.[/red]"
+                )
+                raise typer.Exit(1)
+            missing = [
+                stem
+                for stem in STEM_KINDS
+                if not _stem_present(hash_prefix, stem, r2_client.file_exists)
+            ]
+            if not missing:
+                if not force:
+                    console.print(
+                        f"[green]Nothing to backfill: {hash_prefix} already has "
+                        "instrumental and vocal stems.[/green]"
+                    )
+                    return
+                missing = list(STEM_KINDS)
+            targets: List[Tuple[Recording, List[str]]] = [(recording, missing)]
         elif stdin:
             selected = _resolve_stdin_recordings(db_client, console)
             if selected is None:
@@ -10590,7 +10837,7 @@ def stems_backfill(
                     for recording in selected
                     if (recording.visibility_status or "none") == visibility
                 ]
-            targets = _missing_instrumental_stems(selected, r2_client.file_exists, limit)
+            targets = _missing_stems(selected, r2_client.file_exists, STEM_KINDS, limit)
         else:
             recordings = (
                 db_client.list_recordings_in_songsets() if songsets_only
@@ -10602,7 +10849,7 @@ def stems_backfill(
                     for recording in recordings
                     if (recording.visibility_status or "none") == visibility
                 ]
-            targets = _missing_instrumental_stems(recordings, r2_client.file_exists, limit)
+            targets = _missing_stems(recordings, r2_client.file_exists, STEM_KINDS, limit)
     finally:
         db_client.close()
 
@@ -10610,11 +10857,12 @@ def stems_backfill(
         if stdin:
             console.print(
                 "[green]Nothing to backfill: the supplied recordings already have "
-                "an instrumental stem.[/green]"
+                "instrumental and vocal stems, or have no audio.mp3 in R2.[/green]"
             )
         else:
             console.print(
-                "[green]Nothing to backfill: every recording has an instrumental stem.[/green]"
+                "[green]Nothing to backfill: every recording with audio.mp3 has "
+                "instrumental and vocal stems.[/green]"
             )
         return
 
@@ -10631,9 +10879,23 @@ def stems_backfill(
         console.print(f"[red]Analysis service not configured: {e}[/red]")
         raise typer.Exit(1)
 
-    submitted: List[Tuple[Recording, str]] = []
+    submitted: List[Tuple[Recording, List[str], str]] = []
     submission_failures: List[str] = []
-    for recording in targets:
+    for recording, missing in targets:
+        try:
+            backed_up = _backup_existing_stems(recording, config.r2_bucket, r2_client)
+        except Exception as e:
+            console.print(
+                f"  [red]{recording.hash_prefix}: could not back up existing stems: {e}[/red]"
+            )
+            submission_failures.append(recording.hash_prefix)
+            continue
+        if backed_up:
+            console.print(
+                f"  [dim]{recording.hash_prefix}: backed up {len(backed_up)} existing "
+                f"stem file(s) to s3://{config.r2_bucket}/"
+                f"{recording.hash_prefix}/stems/backup/[/dim]"
+            )
         try:
             job = client.submit_stem_separation(
                 f"s3://{config.r2_bucket}/{recording.hash_prefix}/audio.mp3",
@@ -10644,8 +10906,11 @@ def stems_backfill(
             console.print(f"  [red]{recording.hash_prefix}: submit failed: {e}[/red]")
             submission_failures.append(recording.hash_prefix)
             continue
-        submitted.append((recording, job.job_id))
-        console.print(f"  [cyan]{recording.hash_prefix}: stem-separation job {job.job_id}[/cyan]")
+        submitted.append((recording, missing, job.job_id))
+        console.print(
+            f"  [cyan]{recording.hash_prefix}: stem-separation job {job.job_id} "
+            f"(missing: {', '.join(missing)})[/cyan]"
+        )
 
     if not submitted:
         console.print(
@@ -10655,7 +10920,7 @@ def stems_backfill(
         raise typer.Exit(1)
 
     if no_wait:
-        console.print(f"Job IDs: {', '.join(job_id for _, job_id in submitted)}")
+        console.print(f"Job IDs: {', '.join(job_id for _, _, job_id in submitted)}")
         console.print("Not waiting (--no-wait). Poll with 'sow-admin audio status <job_id>'.")
         console.print("Recording rows are not updated in --no-wait mode.")
         if submission_failures:
@@ -10669,7 +10934,7 @@ def stems_backfill(
     console.print("Waiting for stem separation to complete...")
     completion_failures = 0
     persisted: List[Tuple[Recording, AnalysisResult]] = []
-    for recording, job_id in submitted:
+    for recording, missing, job_id in submitted:
         try:
             result = client.wait_for_completion(
                 job_id, poll_interval=5.0, timeout=STEM_JOB_WAIT_TIMEOUT_SECONDS
@@ -10686,11 +10951,63 @@ def stems_backfill(
             completion_failures += 1
             continue
         stem_result = result.result if isinstance(result.result, AnalysisResult) else None
-        if stem_result is None or not stem_result.instrumental_url:
+        if stem_result is None:
             console.print(
-                f"  [red]{recording.hash_prefix}: job completed but reported no "
-                "instrumental_url; recording row not updated. "
+                f"  [red]{recording.hash_prefix}: job completed without an analysis "
+                "result; recording row not updated. "
                 "Verify with 'sow-admin audio stems audit'.[/red]"
+            )
+            completion_failures += 1
+            continue
+        retryable = _retryable_stems(stem_result, recording.hash_prefix, missing)
+        if retryable and not force:
+            legacy_urls = [
+                url
+                for url in (
+                    stem_result.instrumental_url,
+                    stem_result.vocals_url,
+                    stem_result.vocals_dry_url,
+                )
+                if _is_legacy_stem_url(url)
+            ]
+            console.print(
+                f"  [yellow]{recording.hash_prefix}: cached legacy stem "
+                f"{', '.join(legacy_urls)}; resubmitting with force=True[/yellow]"
+            )
+            try:
+                retry_job = client.submit_stem_separation(
+                    f"s3://{config.r2_bucket}/{recording.hash_prefix}/audio.mp3",
+                    recording.content_hash,
+                    force=True,
+                )
+                retry_info = client.wait_for_completion(
+                    retry_job.job_id,
+                    poll_interval=5.0,
+                    timeout=STEM_JOB_WAIT_TIMEOUT_SECONDS,
+                )
+            except AnalysisServiceError as e:
+                console.print(
+                    f"  [red]{recording.hash_prefix}: forced re-separation failed: "
+                    f"{e}; recording row not updated.[/red]"
+                )
+                completion_failures += 1
+                continue
+            retry_result = (
+                retry_info.result if isinstance(retry_info.result, AnalysisResult) else None
+            )
+            if retry_info.status != "completed" or retry_result is None:
+                console.print(
+                    f"  [red]{recording.hash_prefix}: forced re-separation "
+                    f"{retry_info.status}; recording row not updated.[/red]"
+                )
+                completion_failures += 1
+                continue
+            stem_result = retry_result
+        unsatisfied = _unsatisfied_stems(stem_result, recording.hash_prefix, missing)
+        if unsatisfied:
+            console.print(
+                f"  [red]{recording.hash_prefix}: job completed without "
+                f"{', '.join(unsatisfied)}; recording row not updated.[/red]"
             )
             completion_failures += 1
             continue
@@ -10704,10 +11021,27 @@ def stems_backfill(
                 try:
                     writer.update_recording_stem_urls(
                         hash_prefix=recording.hash_prefix,
-                        r2_stems_url=f"s3://{config.r2_bucket}/{recording.hash_prefix}/stems/",
-                        r2_vocals_url=stem_result.vocals_url,
-                        r2_vocals_dry_url=stem_result.vocals_dry_url,
-                        r2_instrumental_url=stem_result.instrumental_url,
+                        r2_stems_url=(
+                            f"s3://{config.r2_bucket}/{recording.hash_prefix}/stems/"
+                        ),
+                        r2_vocals_url=_canonical_result_url(
+                            stem_result.vocals_url,
+                            recording.hash_prefix,
+                            config.r2_bucket,
+                            "vocals.flac",
+                        ),
+                        r2_vocals_dry_url=_canonical_result_url(
+                            stem_result.vocals_dry_url,
+                            recording.hash_prefix,
+                            config.r2_bucket,
+                            "vocals_dry.flac",
+                        ),
+                        r2_instrumental_url=_canonical_result_url(
+                            stem_result.instrumental_url,
+                            recording.hash_prefix,
+                            config.r2_bucket,
+                            "instrumental.flac",
+                        ),
                     )
                 except Exception as e:
                     completion_failures += 1
@@ -10743,12 +11077,14 @@ def stems_sync_urls(
 ) -> None:
     """Fill stem URL columns from stem files already in R2 (no GPU jobs).
 
-    Free: only R2 HEAD requests. Canonical filenames win over legacy ones
-    (``instrumental_clean.flac``, ``vocals_reverb.flac``, ``vocals_clean.flac``),
-    matching the analysis service's cache lookup. Only NULL columns are filled;
-    a value already present in the row is never rewritten. Recordings with no
-    separation FLAC are reported and left untouched (full-tier Demucs ``.wav``
-    sets are not covered; their ``r2_stems_url`` comes from the analyze writeback).
+    Free: only R2 HEAD requests. Fills the instrumental, vocals, and
+    dry-vocals columns from the same HEAD pass, accepting canonical or legacy
+    filenames (``instrumental_clean.flac``, ``vocals_reverb.flac``,
+    ``vocals_clean.flac``), matching the analysis service's cache lookup. Only
+    NULL columns are filled; a value already present in the row is never
+    rewritten. Recordings with no separation FLAC are reported and left
+    untouched (full-tier Demucs ``.wav`` sets are not covered; their
+    ``r2_stems_url`` comes from the analyze writeback).
 
         sow-admin audio stems sync-urls --dry-run
         sow-admin audio stems sync-urls --songsets-only

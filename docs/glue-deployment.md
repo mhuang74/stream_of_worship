@@ -82,10 +82,12 @@ selector.
    `solo_lowpass + 0.2` from `docs/adr/0021-simdps-solo-lowpass-stem-guide.md`;
    both consumers must carry the same digest.
 4. No songset recording is missing an instrumental stem —
-   `sow-admin audio stems audit --songsets-only` exits 0. That scope is the
-   deploy gate because only songs in a songset can reach the Glue path; the
-   unscoped audit also covers catalog recordings no songset references. The
-   Standard path requires
+   `sow-admin audio stems audit --stem instrumental --songsets-only` exits 0.
+   That scope is the deploy gate because only songs in a songset can reach the
+   Glue path; the unscoped audit also covers catalog recordings no songset
+   references. `--stem instrumental` is required: the bare audit defaults to
+   `--stem all` and also fails on missing vocal stems, which the Glue path does
+   not read. The Standard path requires
    `{hash_prefix}/stems/instrumental.flac` and fails free with
    `GLUE_STEM_UNAVAILABLE` otherwise; `sow-admin audio stems backfill` creates
    the gaps. `audio analyze --analysis-tier full` does not.

@@ -4,7 +4,7 @@ import contextlib
 import json
 from datetime import datetime
 from typing import Optional
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 import typer
@@ -6361,7 +6361,7 @@ class TestBeatGridBackfill:
 
 
 class TestStemsAudit:
-    """`sow-admin audio stems audit` gates the SimDPS deploy."""
+    """`sow-admin audio stems audit` audits instrumental and vocal stem gaps."""
 
     @staticmethod
     def _recording(
@@ -6378,8 +6378,8 @@ class TestStemsAudit:
             visibility_status=visibility,
         )
 
-    def test_missing_rule_skips_present_stems_and_missing_audio(self):
-        from stream_of_worship.admin.commands.audio import _missing_instrumental_stems
+    def test_missing_stems_rule_skips_present_stems_and_missing_audio(self):
+        from stream_of_worship.admin.commands.audio import _missing_stems
 
         objects = {
             "aaa/audio.mp3",
@@ -6389,19 +6389,19 @@ class TestStemsAudit:
         }
         recordings = [self._recording("aaa"), self._recording("bbb"), self._recording("ccc")]
 
-        missing = _missing_instrumental_stems(recordings, objects.__contains__)
+        missing = _missing_stems(recordings, objects.__contains__, stems=("instrumental",))
 
-        assert [r.hash_prefix for r in missing] == ["bbb"]
+        assert missing == [(recordings[1], ["instrumental"])]
 
     def test_limit_caps_the_reported_gaps(self):
-        from stream_of_worship.admin.commands.audio import _missing_instrumental_stems
+        from stream_of_worship.admin.commands.audio import _missing_stems
 
         objects = {f"{prefix}/audio.mp3" for prefix in ("aaa", "bbb", "ccc")}
         recordings = [self._recording(p) for p in ("aaa", "bbb", "ccc")]
 
-        missing = _missing_instrumental_stems(recordings, objects.__contains__, limit=2)
+        missing = _missing_stems(recordings, objects.__contains__, ("instrumental",), limit=2)
 
-        assert [r.hash_prefix for r in missing] == ["aaa", "bbb"]
+        assert [r.hash_prefix for r, _ in missing] == ["aaa", "bbb"]
 
     def test_command_exits_one_on_a_gap(self):
         from stream_of_worship.admin.commands import audio as audio_commands
@@ -6418,7 +6418,9 @@ class TestStemsAudit:
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
             audio_commands, "get_db_client", return_value=db_client
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
-            result = runner.invoke(audio_commands.app, ["stems", "audit"], env=WIDE_ENV)
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--stem", "instrumental"], env=WIDE_ENV
+            )
 
         assert result.exit_code == 1
         assert "bbb" in result.stdout
@@ -6437,7 +6439,9 @@ class TestStemsAudit:
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
             audio_commands, "get_db_client", return_value=db_client
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
-            result = runner.invoke(audio_commands.app, ["stems", "audit"], env=WIDE_ENV)
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--stem", "instrumental"], env=WIDE_ENV
+            )
 
         assert result.exit_code == 0
 
@@ -6454,12 +6458,19 @@ class TestStemsAudit:
             audio_commands, "get_db_client", return_value=db_client
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
             result = runner.invoke(
-                audio_commands.app, ["stems", "audit", "--format", "json"], env=WIDE_ENV
+                audio_commands.app,
+                ["stems", "audit", "--stem", "instrumental", "--format", "json"],
+                env=WIDE_ENV,
             )
 
         assert result.exit_code == 1
         assert json.loads(result.stdout) == [
-            {"song_id": "song_001", "hash_prefix": "bbb", "original_filename": "bbb.mp3"}
+            {
+                "song_id": "song_001",
+                "hash_prefix": "bbb",
+                "original_filename": "bbb.mp3",
+                "missing_stems": ["instrumental"],
+            }
         ]
 
     def test_missing_by_visibility_groups_in_canonical_order(self):
@@ -6472,10 +6483,14 @@ class TestStemsAudit:
             self._recording("ddd"),  # NULL -> none
         ]
 
-        assert _missing_by_visibility(recordings, [recordings[0], recordings[2]]) == [
-            ("published", ["ccc"], 2),
-            ("review", ["aaa"], 1),
-            ("none", [], 1),
+        assert _missing_by_visibility(
+            recordings,
+            [(recordings[0], ["instrumental"]), (recordings[2], ["instrumental"])],
+            ("instrumental",),
+        ) == [
+            ("published", ["ccc"], 2, {"instrumental": 1}),
+            ("review", ["aaa"], 1, {"instrumental": 1}),
+            ("none", [], 1, {"instrumental": 0}),
         ]
 
     def test_format_ids_prints_gap_hash_prefixes(self):
@@ -6491,7 +6506,9 @@ class TestStemsAudit:
             audio_commands, "get_db_client", return_value=db_client
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
             result = runner.invoke(
-                audio_commands.app, ["stems", "audit", "--format", "ids"], env=WIDE_ENV
+                audio_commands.app,
+                ["stems", "audit", "--stem", "instrumental", "--format", "ids"],
+                env=WIDE_ENV,
             )
 
         assert result.exit_code == 1
@@ -6502,14 +6519,22 @@ class TestStemsAudit:
 
         result = runner.invoke(
             audio_commands.app,
-            ["stems", "audit", "--format", "ids", "--by-visibility"],
+            [
+                "stems",
+                "audit",
+                "--stem",
+                "instrumental",
+                "--format",
+                "ids",
+                "--by-visibility",
+            ],
             env=WIDE_ENV,
         )
 
         assert result.exit_code == 1
         assert "--by-visibility cannot be combined with --format ids" in result.stdout
 
-    def _invoke_by_visibility(self, *args: str):
+    def _invoke_by_visibility(self, *args: str, stem: str = "instrumental"):
         from stream_of_worship.admin.commands import audio as audio_commands
 
         config = MagicMock()
@@ -6534,7 +6559,9 @@ class TestStemsAudit:
             audio_commands, "get_db_client", return_value=db_client
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
             result = runner.invoke(
-                audio_commands.app, ["stems", "audit", "--by-visibility", *args], env=WIDE_ENV
+                audio_commands.app,
+                ["stems", "audit", "--by-visibility", "--stem", stem, *args],
+                env=WIDE_ENV,
             )
         return result
 
@@ -6553,25 +6580,30 @@ class TestStemsAudit:
 
         assert result.exit_code == 1
         assert json.loads(result.stdout) == {
+            "stems": ["instrumental"],
             "missing_total": 2,
             "recordings_total": 4,
+            "missing_by_stem": {"instrumental": 2},
             "by_visibility": [
                 {
                     "visibility": "published",
                     "missing_count": 1,
                     "recording_count": 1,
+                    "missing_by_stem": {"instrumental": 1},
                     "hash_prefixes": ["ccc"],
                 },
                 {
                     "visibility": "review",
                     "missing_count": 1,
                     "recording_count": 2,
+                    "missing_by_stem": {"instrumental": 1},
                     "hash_prefixes": ["bbb"],
                 },
                 {
                     "visibility": "hold",
                     "missing_count": 0,
                     "recording_count": 1,
+                    "missing_by_stem": {"instrumental": 0},
                     "hash_prefixes": [],
                 },
             ],
@@ -6582,7 +6614,7 @@ class TestStemsAudit:
 
         result = runner.invoke(
             audio_commands.app,
-            ["stems", "audit", "--by-visibility", "--limit", "5"],
+            ["stems", "audit", "--stem", "instrumental", "--by-visibility", "--limit", "5"],
             env=WIDE_ENV,
         )
 
@@ -6602,7 +6634,9 @@ class TestStemsAudit:
             audio_commands, "get_db_client", return_value=db_client
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
             result = runner.invoke(
-                audio_commands.app, ["stems", "audit", "--by-visibility"], env=WIDE_ENV
+                audio_commands.app,
+                ["stems", "audit", "--stem", "instrumental", "--by-visibility"],
+                env=WIDE_ENV,
             )
 
         assert result.exit_code == 0
@@ -6625,7 +6659,15 @@ class TestStemsAudit:
         ), patch.object(audio_commands, "R2Client", return_value=r2_client):
             result = runner.invoke(
                 audio_commands.app,
-                ["stems", "audit", "--songsets-only", "--format", "json"],
+                [
+                    "stems",
+                    "audit",
+                    "--stem",
+                    "instrumental",
+                    "--songsets-only",
+                    "--format",
+                    "json",
+                ],
                 env=WIDE_ENV,
             )
 
@@ -6634,9 +6676,161 @@ class TestStemsAudit:
         assert [row["hash_prefix"] for row in json.loads(result.stdout)] == ["aaa"]
         db_client.list_recordings.assert_not_called()
 
+    def test_default_stem_is_all(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("bbb")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key in {
+            "bbb/audio.mp3",
+            "bbb/stems/instrumental.flac",
+        }
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--format", "json"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        rows = json.loads(result.stdout)
+        assert len(rows) == 1
+        assert rows[0]["missing_stems"] == ["vocals"]
+
+    def test_stem_rejects_unknown_value(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        result = runner.invoke(
+            audio_commands.app, ["stems", "audit", "--stem", "bogus"], env=WIDE_ENV
+        )
+
+        assert result.exit_code == 1
+        assert "--stem must be one of: all, instrumental, vocals" in result.stdout
+
+    @pytest.mark.parametrize("filename", ["vocals.flac", "vocals_dry.flac"])
+    def test_vocal_presence_accepts_each_canonical_file(self, filename: str):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("bbb")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key in {
+            "bbb/audio.mp3",
+            "bbb/stems/instrumental.flac",
+            f"bbb/stems/{filename}",
+        }
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app,
+                ["stems", "audit", "--stem", "vocals", "--format", "ids"],
+                env=WIDE_ENV,
+            )
+
+        assert result.exit_code == 0
+        assert result.stdout.strip() == ""
+
+    def test_legacy_vocal_only_is_a_gap(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("bbb")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key in {
+            "bbb/audio.mp3",
+            "bbb/stems/instrumental.flac",
+            "bbb/stems/vocals_reverb.flac",
+        }
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app,
+                ["stems", "audit", "--stem", "vocals", "--format", "ids"],
+                env=WIDE_ENV,
+            )
+
+        assert result.exit_code == 1
+        assert result.stdout.strip().splitlines() == ["bbb"]
+
+    def test_stem_all_json_reports_each_missing_kind(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [
+            self._recording("aaa"),
+            self._recording("bbb"),
+        ]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key in {
+            "aaa/audio.mp3",
+            "bbb/audio.mp3",
+            "bbb/stems/instrumental.flac",
+        }
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app, ["stems", "audit", "--format", "json"], env=WIDE_ENV
+            )
+
+        assert result.exit_code == 1
+        assert [row["hash_prefix"] for row in json.loads(result.stdout)] == ["aaa", "bbb"]
+        assert [row["missing_stems"] for row in json.loads(result.stdout)] == [
+            ["instrumental", "vocals"],
+            ["vocals"],
+        ]
+
+    def test_by_visibility_reports_per_stem_counts(self):
+        result = self._invoke_by_visibility("--format", "json", stem="all")
+
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["stems"] == ["instrumental", "vocals"]
+        assert payload["missing_total"] == 4
+        assert payload["missing_by_stem"] == {"instrumental": 2, "vocals": 4}
+        buckets = {row["visibility"]: row for row in payload["by_visibility"]}
+        assert buckets["published"]["missing_by_stem"] == {"instrumental": 1, "vocals": 1}
+        assert buckets["published"]["hash_prefixes"] == ["ccc"]
+        assert buckets["review"]["missing_by_stem"] == {"instrumental": 1, "vocals": 2}
+        assert buckets["review"]["hash_prefixes"] == ["bbb", "aaa"]
+        assert buckets["hold"]["missing_by_stem"] == {"instrumental": 0, "vocals": 1}
+        assert buckets["hold"]["hash_prefixes"] == ["ddd"]
+
+    def test_format_ids_with_stem_all_prints_each_prefix_once(self):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        config = MagicMock()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [self._recording("bbb")]
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client):
+            result = runner.invoke(
+                audio_commands.app,
+                ["stems", "audit", "--stem", "all", "--format", "ids"],
+                env=WIDE_ENV,
+            )
+
+        assert result.exit_code == 1
+        assert result.stdout.strip().splitlines() == ["bbb"]
+
 
 class TestStemsBackfill:
-    """`sow-admin audio stems backfill` submits the only instrumental-stem writer."""
+    """`sow-admin audio stems backfill` targets both canonical stems."""
 
     def _recording(
         self, hash_prefix: str = "bbb", visibility: Optional[str] = None
@@ -6853,7 +7047,7 @@ class TestStemsBackfill:
             result = runner.invoke(audio_commands.app, ["stems", "backfill"], env=WIDE_ENV)
 
         assert result.exit_code == 1
-        assert "no instrumental_url" in result.stdout
+        assert "job completed without instrumental" in result.stdout
         db_client.update_recording_stem_urls.assert_not_called()
 
     def test_db_write_failure_exits_one(self):
@@ -7170,6 +7364,247 @@ class TestStemsBackfill:
         assert "No song IDs provided via stdin" in result.stdout
         assert client.submit_stem_separation.call_count == 0
 
+    def _setup(self, objects: set):
+        """Stub config/DB/R2/client for one recording at ``bbb`` against ``objects``."""
+        config = MagicMock()
+        config.analysis_url = "http://localhost:8000"
+        config.r2_bucket = "bucket"
+        recording = self._recording()
+        db_client = MagicMock()
+        db_client.list_recordings.return_value = [recording]
+        db_client.get_recording_by_hash.return_value = recording
+        r2_client = MagicMock()
+        r2_client.file_exists.side_effect = objects.__contains__
+        client = MagicMock()
+        client.submit_stem_separation.return_value = JobInfo(
+            job_id="job-1", status="queued", job_type="stem_separation"
+        )
+        return config, db_client, r2_client, client
+
+    @staticmethod
+    def _completed(**urls) -> JobInfo:
+        return JobInfo(
+            job_id="job-1",
+            status="completed",
+            job_type="stem_separation",
+            result=AnalysisResult(**urls),
+        )
+
+    def _run(self, config, db_client, r2_client, client, *args: str):
+        from stream_of_worship.admin.commands import audio as audio_commands
+
+        with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
+            audio_commands, "get_db_client", return_value=db_client
+        ), patch.object(audio_commands, "R2Client", return_value=r2_client), patch.object(
+            audio_commands, "AnalysisClient", return_value=client
+        ):
+            return runner.invoke(
+                audio_commands.app, ["stems", "backfill", *args], env=WIDE_ENV
+            )
+
+    CANONICAL = {
+        "instrumental_url": "s3://bucket/bbb/stems/instrumental.flac",
+        "vocals_url": "s3://bucket/bbb/stems/vocals.flac",
+        "vocals_dry_url": "s3://bucket/bbb/stems/vocals_dry.flac",
+    }
+
+    def test_targets_vocals_only_gap_and_persists_both(self):
+        config, db_client, r2_client, client = self._setup(
+            {"bbb/audio.mp3", "bbb/stems/instrumental.flac"}
+        )
+        client.wait_for_completion.return_value = self._completed(**self.CANONICAL)
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 0
+        assert client.submit_stem_separation.call_args_list == [
+            call("s3://bucket/bbb/audio.mp3", "c" * 64, force=False)
+        ]
+        db_client.update_recording_stem_urls.assert_called_once_with(
+            hash_prefix="bbb",
+            r2_stems_url="s3://bucket/bbb/stems/",
+            r2_vocals_url="s3://bucket/bbb/stems/vocals.flac",
+            r2_vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
+            r2_instrumental_url="s3://bucket/bbb/stems/instrumental.flac",
+        )
+
+    def test_auto_forces_when_completion_returns_legacy_instrumental(self):
+        config, db_client, r2_client, client = self._setup({"bbb/audio.mp3"})
+        client.wait_for_completion.side_effect = [
+            self._completed(
+                instrumental_url="s3://bucket/bbb/stems/instrumental_clean.flac",
+                vocals_url="s3://bucket/bbb/stems/vocals.flac",
+                vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
+            ),
+            self._completed(**self.CANONICAL),
+        ]
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 0
+        assert client.submit_stem_separation.call_args_list == [
+            call("s3://bucket/bbb/audio.mp3", "c" * 64, force=False),
+            call("s3://bucket/bbb/audio.mp3", "c" * 64, force=True),
+        ]
+        db_client.update_recording_stem_urls.assert_called_once_with(
+            hash_prefix="bbb",
+            r2_stems_url="s3://bucket/bbb/stems/",
+            r2_vocals_url="s3://bucket/bbb/stems/vocals.flac",
+            r2_vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
+            r2_instrumental_url="s3://bucket/bbb/stems/instrumental.flac",
+        )
+
+    def test_auto_forces_on_legacy_vocals(self):
+        config, db_client, r2_client, client = self._setup(
+            {"bbb/audio.mp3", "bbb/stems/instrumental.flac"}
+        )
+        client.wait_for_completion.side_effect = [
+            self._completed(
+                instrumental_url="s3://bucket/bbb/stems/instrumental.flac",
+                vocals_url="s3://bucket/bbb/stems/vocals_reverb.flac",
+            ),
+            self._completed(**self.CANONICAL),
+        ]
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 0
+        assert client.submit_stem_separation.call_args_list == [
+            call("s3://bucket/bbb/audio.mp3", "c" * 64, force=False),
+            call("s3://bucket/bbb/audio.mp3", "c" * 64, force=True),
+        ]
+        assert (
+            db_client.update_recording_stem_urls.call_args.kwargs["r2_vocals_url"]
+            == "s3://bucket/bbb/stems/vocals.flac"
+        )
+
+    def test_auto_force_retry_still_legacy_exits_one_and_skips_db(self):
+        config, db_client, r2_client, client = self._setup({"bbb/audio.mp3"})
+        legacy = self._completed(
+            instrumental_url="s3://bucket/bbb/stems/instrumental_clean.flac",
+            vocals_url="s3://bucket/bbb/stems/vocals.flac",
+            vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
+        )
+        client.wait_for_completion.side_effect = [legacy, legacy]
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 1
+        db_client.update_recording_stem_urls.assert_not_called()
+
+    def test_missing_targeted_vocals_after_completion_exits_one(self):
+        config, db_client, r2_client, client = self._setup(
+            {"bbb/audio.mp3", "bbb/stems/instrumental.flac"}
+        )
+        client.wait_for_completion.return_value = self._completed(
+            instrumental_url="s3://bucket/bbb/stems/instrumental.flac"
+        )
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 1
+        assert "without vocals" in result.stdout
+        assert client.submit_stem_separation.call_count == 1
+        db_client.update_recording_stem_urls.assert_not_called()
+
+    def test_forced_submission_does_not_retry(self):
+        config, db_client, r2_client, client = self._setup(
+            {
+                "bbb/audio.mp3",
+                "bbb/stems/instrumental.flac",
+                "bbb/stems/vocals.flac",
+                "bbb/stems/vocals_dry.flac",
+            }
+        )
+        client.wait_for_completion.return_value = self._completed(
+            instrumental_url="s3://bucket/bbb/stems/instrumental_clean.flac"
+        )
+
+        result = self._run(config, db_client, r2_client, client, "bbb", "--force")
+
+        assert result.exit_code == 1
+        assert client.submit_stem_separation.call_args_list == [
+            call("s3://bucket/bbb/audio.mp3", "c" * 64, force=True)
+        ]
+        db_client.update_recording_stem_urls.assert_not_called()
+
+    def test_explicit_hash_prefix_complete_recording_is_a_noop(self):
+        config, db_client, r2_client, client = self._setup(
+            {
+                "bbb/audio.mp3",
+                "bbb/stems/instrumental.flac",
+                "bbb/stems/vocals.flac",
+            }
+        )
+
+        result = self._run(config, db_client, r2_client, client, "bbb")
+
+        assert result.exit_code == 0
+        assert client.submit_stem_separation.call_count == 0
+        assert "bbb" in result.stdout
+        assert "already has instrumental and vocal stems" in result.stdout
+
+    def test_explicit_hash_prefix_without_audio_exits_one(self):
+        config, db_client, r2_client, client = self._setup(set())
+
+        result = self._run(config, db_client, r2_client, client, "bbb")
+
+        assert result.exit_code == 1
+        assert client.submit_stem_separation.call_count == 0
+        assert "no audio.mp3" in result.stdout
+
+    def test_backs_up_existing_stem_before_submitting(self):
+        config, db_client, r2_client, client = self._setup(
+            {"bbb/audio.mp3", "bbb/stems/instrumental.flac"}
+        )
+        client.wait_for_completion.return_value = self._completed(**self.CANONICAL)
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 0
+        r2_client.copy_object.assert_called_once_with(
+            "s3://bucket/bbb/stems/instrumental.flac",
+            "s3://bucket/bbb/stems/backup/instrumental.flac",
+        )
+        assert client.submit_stem_separation.call_count == 1
+
+    def test_existing_backup_is_not_overwritten(self):
+        config, db_client, r2_client, client = self._setup(
+            {
+                "bbb/audio.mp3",
+                "bbb/stems/instrumental.flac",
+                "bbb/stems/backup/instrumental.flac",
+            }
+        )
+        client.wait_for_completion.return_value = self._completed(**self.CANONICAL)
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 0
+        r2_client.copy_object.assert_not_called()
+        assert client.submit_stem_separation.call_count == 1
+
+    def test_dry_only_canonical_vocals_satisfies_the_gap(self):
+        config, db_client, r2_client, client = self._setup(
+            {"bbb/audio.mp3", "bbb/stems/instrumental.flac"}
+        )
+        client.wait_for_completion.return_value = self._completed(
+            instrumental_url="s3://bucket/bbb/stems/instrumental.flac",
+            vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
+        )
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 0
+        assert client.submit_stem_separation.call_count == 1
+        db_client.update_recording_stem_urls.assert_called_once_with(
+            hash_prefix="bbb",
+            r2_stems_url="s3://bucket/bbb/stems/",
+            r2_vocals_url=None,
+            r2_vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
+            r2_instrumental_url="s3://bucket/bbb/stems/instrumental.flac",
+        )
+
 
 class TestStemsSyncUrls:
     """`sow-admin audio stems sync-urls` fills URL columns from R2 HEADs only."""
@@ -7349,3 +7784,17 @@ class TestStemsSyncUrls:
 
         assert result.exit_code == 1
         assert "--songsets-only cannot be combined with --stdin" in result.stdout
+
+    def test_sync_fills_vocals_when_only_vocals_exist(self):
+        objects = {"bbb/stems/vocals.flac"}
+
+        result, db_client = self._invoke(self._recording(), objects)
+
+        assert result.exit_code == 0
+        db_client.update_recording_stem_urls.assert_called_once_with(
+            hash_prefix="bbb",
+            r2_stems_url="s3://bucket/bbb/stems/",
+            r2_vocals_url="s3://bucket/bbb/stems/vocals.flac",
+            r2_vocals_dry_url=None,
+            r2_instrumental_url=None,
+        )

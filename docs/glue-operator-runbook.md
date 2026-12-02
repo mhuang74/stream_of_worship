@@ -594,9 +594,9 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
 1. **Gate the deploy on the stem audit** (read-only, exits 1 on any gap):
 
    ```bash
-   sow-admin audio stems audit --songsets-only   # exit 0 required before step 5
+   sow-admin audio stems audit --stem instrumental --songsets-only   # exit 0 required before step 5
    sow-admin audio stems backfill --songsets-only --limit 20   # paid; see below
-   sow-admin audio stems audit --songsets-only   # re-run until it exits 0
+   sow-admin audio stems audit --stem instrumental --songsets-only   # re-run until it exits 0
    ```
 
    The gate is songs a user can actually pick into a songset, so scope both
@@ -604,8 +604,25 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
    recording and the gap count is much larger than the deploy needs (on
    2026-11-30: 102 of 150 songset recordings vs 388 of 515 catalog recordings).
 
-   `--format json` lists `song_id`, `hash_prefix` and `original_filename` for
-   scripts. Add `--by-visibility` to either output format to group the gaps by
+   `--stem` defaults to `all`, so a bare audit reports a Recording missing
+   either canonical stem; `instrumental` is the Glue gate, and `vocals` accepts
+   canonical `vocals.flac` or `vocals_dry.flac`. Legacy filenames are not
+   counted as present. `stems backfill` targets recordings missing either
+   canonical stem, auto-forces one re-separation when a job result contains a
+   legacy filename, and writes all stem URL columns. A backfill submission
+   first copies any existing canonical stem to `{prefix}/stems/backup/`.
+
+   After any backfill run — including `--no-wait`, an abort, and failures — run
+   the free `sow-admin audio stems sync-urls` to reconcile the stem URL
+   columns; the audit only reads R2, so it passes even when the columns are
+   NULL.
+
+   Do not run two backfills concurrently for the same scope; the command does
+   not detect already-queued jobs, so both would be paid.
+
+   `--format json` lists `song_id`, `hash_prefix`, `original_filename`, and
+   `missing_stems` for scripts. Add `--by-visibility` to either output format
+   to group the gaps by
    `visibility_status` (`none` = unset) instead of listing recordings; the
    summary's JSON form also lists each bucket's `hash_prefixes`, which
    `stems backfill --visibility <bucket>` (or `--songsets-only --visibility`)
@@ -622,7 +639,7 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
    batch directly:
 
    ```bash
-   sow-admin audio stems audit --format ids \
+   sow-admin audio stems audit --stem instrumental --format ids \
      | sow-admin audio stems backfill --stdin --yes
    ```
 
