@@ -212,6 +212,49 @@ class TestDatabaseClient:
         assert after_partial.r2_vocals_dry_url == "s3://bucket/stem123/stems/vocals_dry.flac"
         assert after_partial.r2_instrumental_url == "s3://bucket/stem123/stems/instrumental.flac"
 
+    def test_insert_recording_preserves_existing_stem_urls(self, db_clients):
+        """A same-hash re-import must not erase stem URLs it does not supply.
+
+        ``audio import``/``audio download`` build ``Recording`` without the
+        stem URL columns, so an EXCLUDED assignment would NULL them and the
+        R2-only audit would still report the Recording as stemmed.
+        """
+        admin_client, _, _, _ = db_clients
+
+        admin_client.insert_recording(
+            Recording(
+                content_hash="c" * 64,
+                hash_prefix="stem456",
+                original_filename="test.mp3",
+                file_size_bytes=1000,
+                imported_at="2024-01-01T00:00:00",
+            )
+        )
+        admin_client.update_recording_stem_urls(
+            hash_prefix="stem456",
+            r2_stems_url="s3://bucket/stem456/stems/",
+            r2_vocals_url="s3://bucket/stem456/stems/vocals.flac",
+            r2_vocals_dry_url="s3://bucket/stem456/stems/vocals_dry.flac",
+            r2_instrumental_url="s3://bucket/stem456/stems/instrumental.flac",
+        )
+
+        admin_client.insert_recording(
+            Recording(
+                content_hash="c" * 64,
+                hash_prefix="stem456",
+                original_filename="test.mp3",
+                file_size_bytes=1000,
+                imported_at="2024-01-02T00:00:00",
+            )
+        )
+
+        result = admin_client.get_recording_by_hash("stem456")
+        assert result is not None
+        assert result.r2_stems_url == "s3://bucket/stem456/stems/"
+        assert result.r2_vocals_url == "s3://bucket/stem456/stems/vocals.flac"
+        assert result.r2_vocals_dry_url == "s3://bucket/stem456/stems/vocals_dry.flac"
+        assert result.r2_instrumental_url == "s3://bucket/stem456/stems/instrumental.flac"
+
     def test_update_recording_structure_preserves_fast_tier_columns(self, db_clients):
         """Writing sections/beats must not clobber fast-tier analysis columns.
 
