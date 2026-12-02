@@ -55,8 +55,9 @@ Stem-separation jobs fanned out unbounded (`_process_job_with_semaphore` started
 - boto3/urllib3 pool: **10 sockets per host**.
 - `S3Transfer` `max_concurrency`: **10 threads per transfer**.
 
-Each job uploads three FLACs sequentially, so a 10–20 job batch demanded hundreds of sockets from a
-10-socket pool. urllib3 closed the overflow connections as they were released, killing keep-alive and
+Each job uploads three FLACs sequentially, so it holds one 10-thread transfer at a time; a 10–20 job
+batch could still present up to 100–200 sockets to a 10-socket pool because the jobs run concurrently.
+urllib3 closed the overflow connections as they were released, killing keep-alive and
 producing TLS resets, truncated responses and `Could not connect to the endpoint URL`. Botocore's **legacy
 5-attempt retry ladder** then turned each failure into minutes of silent waiting.
 

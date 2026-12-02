@@ -94,9 +94,12 @@ Three client-side configurations compound; none is network or R2 capacity.
 | Job fan-out | `STEM_SEPARATION` has **no client semaphore** — every queued job starts immediately | `ops/analysis-service/src/sow_analysis/workers/queue.py` |
 | Shared client | one `R2Client` for the worker ⇒ all jobs share the same 10 sockets | `queue.py:237` |
 
-One job can request ~30 sockets (3 stem files × 10 transfer threads); a 20-prefix batch requests
-hundreds from a pool of 10. urllib3 keeps 10 and discards the rest on release, destroying keep-alive
-and forcing a fresh TCP+TLS handshake per request. Observed consequences:
+`upload_clean_stems()` awaits each `upload_file` before starting the next, so a job keeps exactly one
+FLAC transfer in flight at a time. At the old defaults that is at most 10 sockets per job (one
+transfer × 10 threads), not 30 — the three stem files never overlap. A 20-prefix batch can still
+present up to 200 concurrent sockets (20 concurrent jobs × 10 threads), because the jobs are
+concurrent even though each job's files are not. urllib3 keeps 10 and discards the rest on release,
+destroying keep-alive and forcing a fresh TCP+TLS handshake per request. Observed consequences:
 
 - `urllib3.connectionpool WARNING - Connection pool is full, discarding connection: …r2.cloudflarestorage.com. Connection pool size: 10` — **124** occurrences, bursting exactly when batches started uploading (counts 16, 23 and 35 in minute buckets 16:2x, 17:3x and 22:0x).
 - Job errors: `SSL: UNEXPECTED_EOF_WHILE_READING` and `Connection was closed before we received a valid response` on `?uploadId=…&partNumber=N` (upload side); `Could not connect to the endpoint URL: …/audio.mp3` (download side).
@@ -167,14 +170,23 @@ reach 0 before each audit, hard cap 2 h, then refuses to submit).
 - Client death ≠ job failure: jobs continue service-side (`modal_separation` → `uploading` →
   `completed`) and the rows are repaired by `sync-urls`.
 
-## 8. Recommended follow-ups (source changes, not made here)
+## 8. Follow-ups (shipped in PR #384, with this concurrency model)
 
-1. `storage/r2.py:131` — pass `Config(max_pool_connections=64, retries={"max_attempts": 10, "mode": "standard"})`
-   so concurrent transfer threads stop thrashing a 10-socket pool.
-2. `storage/r2.py` — `TransferConfig(max_concurrency=2–4)` for stem uploads; 10 threads per file is
-   pointless when 3 files are uploaded concurrently per job.
-3. `workers/queue.py` — add a `STEM_SEPARATION` client semaphore (e.g. 4–8) so a 20-prefix submit
-   cannot fan out 20 simultaneous downloads + 60 uploads from one container.
+1. `storage/r2.py` — pass `Config(max_pool_connections=64, retries={"mode": "standard", "total_max_attempts": 3})`
+   so concurrent transfer threads stop thrashing a 10-socket pool. Shipped as
+   `SOW_R2_MAX_POOL_CONNECTIONS=64`, which is 4× the 16-socket stem floor (4 jobs × 1 transfer ×
+   4 threads) plus headroom for other job types and burst overlap — it is not a multiple of any
+   per-job 3-file figure.
+2. `storage/r2.py` — `TransferConfig(max_concurrency=4)` (`SOW_R2_TRANSFER_MAX_CONCURRENCY`). A job
+   transfers one file at a time (`upload_clean_stems` awaits each `upload_file`), so the boto3 default
+   of 10 threads never provided intra-job parallelism — it only multiplied socket demand across jobs.
+   The stem FLACs are 17–24 MB, i.e. 3 × 8 MiB parts, so 4 threads already covers every part of one
+   file.
+3. `workers/queue.py` — add a `STEM_SEPARATION` gate of 4 (`SOW_STEM_SEPARATION_MAX_CONCURRENT`),
+   matching `sow-stems` `max_containers=4`. Without it a 20-prefix submit runs 20 jobs at once, each
+   holding one transfer of up to 10 sockets (200 pool requests) against a 10-socket pool; even with
+   4-thread transfers that is 80 against the shipped 64-socket pool. Gated at 4, the stem
+   contribution is 4 × 4 = 16, leaving the rest of the pool for HEAD/list and other job types.
 4. Optional: raise `max_containers` above 4 if wall-clock matters; per-prefix GPU time is ~15 min
    including cold start, so 198 prefixes at 4 containers is ~8 h of pure queue.
 
