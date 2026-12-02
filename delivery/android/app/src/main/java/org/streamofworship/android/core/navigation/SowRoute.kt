@@ -3,6 +3,7 @@ package org.streamofworship.android.core.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 
 sealed class SowRoute(
@@ -11,6 +12,7 @@ sealed class SowRoute(
 ) {
     data object Login : SowRoute("login", "Login")
     data object Songsets : SowRoute("songsets", "Songsets")
+    data object Worship : SowRoute("worship", "Worship")
     data object SongsetDetail : SowRoute("songsets/{songsetId}", "Songset")
     data object Render : SowRoute("songsets/{songsetId}/render", "Render")
     data object Player : SowRoute("player/{jobId}/{artifact}", "Player")
@@ -19,7 +21,7 @@ sealed class SowRoute(
 
     companion object {
         val all: List<SowRoute>
-            get() = listOf(Login, Songsets, SongsetDetail, Render, Player, Share, Settings)
+            get() = listOf(Login, Songsets, Worship, SongsetDetail, Render, Player, Share, Settings)
     }
 }
 
@@ -31,6 +33,7 @@ data class BottomNavDestination(
 val SowBottomNavDestinations =
     listOf(
         BottomNavDestination(SowRoute.Songsets, Icons.AutoMirrored.Outlined.QueueMusic),
+        BottomNavDestination(SowRoute.Worship, Icons.Outlined.PlayCircleOutline),
         BottomNavDestination(SowRoute.Settings, Icons.Outlined.Settings),
     )
 

@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from sow_render_worker.audio_engine import AudioClipInfo
+from sow_render_worker.arrangements import ArrangementStep, RecordingSection
+from sow_render_worker.audio_engine import AudioClipInfo, AudioSegmentInfo, SongsetItem
 from sow_render_worker.chapters import (
     Chapter,
     ChapterLine,
+    ChapterSection,
     ChaptersManifest,
     _snake_to_camel,
     base_song_title,
@@ -100,6 +102,34 @@ class TestChapterLine:
         a = ChapterLine(text="Hello", start_seconds=5.0)
         b = ChapterLine(text="Hello", start_seconds=5.0)
         assert a == b
+
+
+def test_rendered_sections_follow_repeated_steps_and_song_occurrences():
+    item = SongsetItem("item-1", "set-1", "song-1", song_title="First")
+    step = ArrangementStep(1, "Chorus", 14.0, 20.0)
+    arranged = AudioSegmentInfo(
+        dataclasses.replace(item, arrangement_steps=(step, step)),
+        "/tmp/audio.mp3", 5.0, 12.0, 0.0,
+        (
+            AudioClipInfo("/tmp/audio.mp3", 14.0, 20.0, 5.0),
+            AudioClipInfo("/tmp/audio.mp3", 14.0, 20.0, 11.0),
+        ),
+    )
+    original = AudioSegmentInfo(
+        dataclasses.replace(item, id="item-2", recording_sections=(RecordingSection("Verse", 2.0, 6.0),)),
+        "/tmp/audio.mp3", 20.0, 10.0, 3.0,
+        (AudioClipInfo("/tmp/audio.mp3", 0.0, 10.0, 20.0),),
+    )
+    manifest = generate_chapters_manifest([arranged, original], lambda _: None, 30.0, offset_seconds=5.0)
+    assert [chapter.song_title for chapter in manifest.chapters] == ["First", "First (2)"]
+    assert manifest.chapters[0].sections == (ChapterSection("Chorus", 5.0), ChapterSection("Chorus", 11.0))
+    assert manifest.chapters[1].sections == (ChapterSection("Verse", 22.0),)
+    encoded = manifest.to_camel_case_dict()
+    assert encoded["chapters"][0]["sections"][1] == {"label": "Chorus", "startSeconds": 11.0}
+    assert parse_chapters_manifest(json.dumps(encoded)) == manifest
+    for chapter in encoded["chapters"]:
+        del chapter["sections"]
+    assert all(not chapter.sections for chapter in parse_chapters_manifest(json.dumps(encoded)).chapters)
 
 
 class TestChapter:

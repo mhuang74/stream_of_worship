@@ -12,6 +12,7 @@ class SowRouteTest {
             listOf(
                 "login",
                 "songsets",
+                "worship",
                 "songsets/{songsetId}",
                 "songsets/{songsetId}/render",
                 "player/{jobId}/{artifact}",
@@ -27,7 +28,7 @@ class SowRouteTest {
         val destinationTitles = SowBottomNavDestinations.map { it.route.title }
 
         assertEquals(
-            listOf("Songsets", "Settings"),
+            listOf("Songsets", "Worship", "Settings"),
             destinationTitles,
         )
     }

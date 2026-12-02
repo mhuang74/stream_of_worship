@@ -301,6 +301,7 @@ export interface SongsetListItem {
 export interface SongsetListSummary extends SongsetListItem {
   /** The last COMPLETED render produced an MP4 (audio-only renders don't). */
   lastCompletedRenderHasVideo: boolean;
+  latestCompletedVideoRenderId?: string | null;
   /** Generated Transition counts for the list/dashboard at-a-glance row. */
   glueCounts: GlueCounts;
 }
@@ -809,11 +810,23 @@ export async function listSongsetSummaries(
   userId: number,
   limit = 50,
   offset = 0,
-  search?: string
+  search?: string,
+  worshipOnly = false
 ): Promise<{ songsets: SongsetListSummary[]; total: number }> {
   return timePageLoad("listSongsetSummaries", async () => {
     const trimmedSearch = search?.trim();
-    const whereCondition = trimmedSearch
+    const latestCompletedVideo = sql<string | null>`(
+      select video_job.id
+      from ${renderJobs} as video_job
+      where video_job.songset_id = ${songsets.id}
+        and video_job.user_id = ${songsets.userId}
+        and video_job.status = 'completed'
+        and video_job.video_enabled = true
+        and video_job.mp4_r2_key is not null
+      order by video_job.created_at desc, video_job.id desc
+      limit 1
+    )`;
+    const ownedSearch = trimmedSearch
       ? and(
           eq(songsets.userId, userId),
           or(
@@ -840,6 +853,7 @@ export async function listSongsetSummaries(
           )
         )
       : eq(songsets.userId, userId);
+    const whereCondition = and(ownedSearch, worshipOnly ? sql`${latestCompletedVideo} is not null` : undefined);
 
     const rows = await db
       .select({
@@ -886,6 +900,7 @@ export async function listSongsetSummaries(
             and completed_job.video_enabled = true
             and completed_job.mp4_r2_key is not null
         )`,
+        latestCompletedVideoRenderId: latestCompletedVideo,
         themes: sql<string[]>`array_agg(${recordings.theme} order by ${songsetItems.position}) filter (where ${recordings.deletedAt} is null and ${recordings.theme} is not null)`,
       })
       .from(songsets)
@@ -897,7 +912,7 @@ export async function listSongsetSummaries(
         songsets.id,
         renderJobs.id
       )
-      .orderBy(desc(songsets.updatedAt))
+      .orderBy(desc(songsets.updatedAt), desc(songsets.id))
       .limit(limit)
       .offset(offset);
 
@@ -959,6 +974,7 @@ export async function listSongsetSummaries(
           failedAt: renderState === "failed" ? failedAt : null,
           themes: (row.themes ?? []).filter(Boolean),
           lastCompletedRenderHasVideo: Boolean(row.lastCompletedRenderHasVideo),
+          latestCompletedVideoRenderId: row.latestCompletedVideoRenderId,
           glueCounts: glueCountsBySongset.get(row.id) ?? EMPTY_GLUE_COUNTS,
         };
       }),

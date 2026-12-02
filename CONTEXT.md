@@ -198,7 +198,7 @@ _Avoid_: theme, colour scheme, skin
 ### Projection
 
 **Projection**:
-The webapp's two-screen worship playback model: an operator controls playback on a controller screen while a synchronized lyrics video plays chrome-free on a second projection screen (a TV or projector) via the W3C Presentation API. Casting the lyrics video to the big screen is what lets worship flow without interruption.
+Two-screen worship playback in which the operator uses a phone or other controller to follow cues and control the Songset while the audience watches the Lyrics Video on a TV or projector.
 _Avoid_: casting (generic), screen mirroring, chromecast, second screen
 
 ### Lyrics
@@ -226,7 +226,7 @@ The device has no usable network path to the webapp's server — determined by c
 _Avoid_: airplane mode (that's one way to cause it), no internet (vague), disconnected (ambiguous)
 
 **Offline Copy**:
-A songset's media and chapters the user has downloaded for offline playback, created by Download for Offline and removed by Remove from offline. A copy can go stale when the songset renders again after the copy was made; Re-download for Offline refreshes it. Listed on the Worship page (`/worship`).
+A specific Render's media and chapters that a user has downloaded for offline worship. The copy stays with that Render until the user replaces or removes it.
 _Avoid_: cached songset, offline download (the action, not the thing), local copy
 
 **Worship Page**:

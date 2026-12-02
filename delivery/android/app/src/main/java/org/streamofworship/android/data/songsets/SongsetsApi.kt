@@ -19,6 +19,7 @@ interface SongsetsApi {
     suspend fun listSongsets(
         @Query("limit") limit: Int,
         @Query("offset") offset: Int,
+        @Query("worship") worship: Boolean? = null,
     ): Response<SongsetsPage>
 
     @POST("api/songsets")

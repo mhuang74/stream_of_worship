@@ -52,12 +52,15 @@ fun SowNavGraph(
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
     authController: AuthController? = null,
+    startRoute: SowRoute = SowRoute.Songsets,
+    worshipContent: @Composable () -> Unit = {},
 ) {
     NavHost(
         navController = navController,
-        startDestination = SowRoute.Songsets.pattern,
+        startDestination = startRoute.pattern,
         modifier = modifier,
     ) {
+        composable(SowRoute.Worship.pattern) { worshipContent() }
         composable(SowRoute.Login.pattern) {
             val authController = rememberAuthController()
             LoginScreen(
@@ -193,6 +196,7 @@ private fun rememberSongsetsDependencies(authController: AuthController? = null)
                 config = AppConfig.fromBuildConfig(),
                 cookieStore = cookieStore,
                 onUnauthorized = authController?.let { controller -> { controller.onSessionExpired() } },
+                sessionState = authController?.let { controller -> { controller.authState.value } },
             )
         val offlineCacheRepository = FileOfflineCacheRepository(context)
         val downloadCoordinator =

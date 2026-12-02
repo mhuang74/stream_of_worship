@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Protocol
 from sow_render_worker.edge_crossfade import EdgePlan, frames, mix_edge, plan_edge, read_window, write_patch
 
 if TYPE_CHECKING:
-    from sow_render_worker.arrangements import ArrangementStep
+    from sow_render_worker.arrangements import ArrangementStep, RecordingSection
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,7 @@ class SongsetItem:
     deleted_at: datetime | None = None
     updated_at: datetime | None = None
     arrangement_steps: tuple[ArrangementStep, ...] | None = None
+    recording_sections: tuple[RecordingSection, ...] = ()
 
 
 @dataclass(frozen=True)

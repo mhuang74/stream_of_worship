@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import org.streamofworship.android.core.network.ApiError
 import org.streamofworship.android.core.network.ApiErrorKind
 import org.streamofworship.android.core.network.ApiException
@@ -18,6 +19,8 @@ sealed interface AuthState {
     data class Authenticated(
         val session: CurrentSession,
     ) : AuthState
+
+    data class Offline(val accountId: String) : AuthState
 
     data class Error(
         val error: ApiError,
@@ -53,23 +56,37 @@ interface AuthController {
 class AuthSessionManager(
     private val repository: AuthRepository,
     private val scope: CoroutineScope,
+    private val offlineAccount: OfflineAccountStore? = null,
+    private val hasNetwork: () -> Boolean = { true },
 ) : AuthController {
     private val mutableAuthState = MutableStateFlow<AuthState>(AuthState.Restoring)
     override val authState: StateFlow<AuthState> = mutableAuthState.asStateFlow()
+    private var authRequest: Job? = null
 
     override fun restoreSession() {
-        mutableAuthState.value = AuthState.Restoring
-        scope.launch {
+        if (authRequest?.isActive == true) return
+        val accountId = offlineAccount?.read()
+        if (accountId != null && !hasNetwork()) {
+            mutableAuthState.value = AuthState.Offline(accountId)
+            return
+        }
+        authRequest = scope.launch {
             runCatching { repository.restoreSession() }
                 .onSuccess { session ->
-                    mutableAuthState.value =
-                        if (session == null) {
-                            AuthState.Unauthenticated
-                        } else {
-                            AuthState.Authenticated(session)
-                        }
+                    if (session == null) {
+                        offlineAccount?.clear()
+                        mutableAuthState.value = AuthState.Unauthenticated
+                    } else {
+                        verify(session)
+                    }
                 }.onFailure { error ->
-                    mutableAuthState.value = AuthState.Error(error.toApiError())
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    val apiError = error.toApiError()
+                    val accountId = offlineAccount?.read()
+                    val unavailable = apiError.kind in setOf(ApiErrorKind.Network, ApiErrorKind.Server, ApiErrorKind.Malformed)
+                    mutableAuthState.value =
+                        if (unavailable && accountId != null) AuthState.Offline(accountId)
+                        else AuthState.Error(apiError)
                 }
         }
     }
@@ -79,10 +96,11 @@ class AuthSessionManager(
         password: String,
     ) {
         mutableAuthState.value = AuthState.Restoring
-        scope.launch {
+        authRequest?.cancel()
+        authRequest = scope.launch {
             runCatching { repository.signIn(email = email, password = password) }
-                .onSuccess { mutableAuthState.value = AuthState.Authenticated(it) }
-                .onFailure { mutableAuthState.value = AuthState.Error(it.toApiError()) }
+                .onSuccess(::verify)
+                .onFailure(::showError)
         }
     }
 
@@ -92,28 +110,45 @@ class AuthSessionManager(
         password: String,
     ) {
         mutableAuthState.value = AuthState.Restoring
-        scope.launch {
+        authRequest?.cancel()
+        authRequest = scope.launch {
             runCatching { repository.register(name = name, email = email, password = password) }
-                .onSuccess { mutableAuthState.value = AuthState.Authenticated(it) }
-                .onFailure { mutableAuthState.value = AuthState.Error(it.toApiError()) }
+                .onSuccess(::verify)
+                .onFailure(::showError)
         }
     }
 
     override fun signOut() {
+        offlineAccount?.clear()
+        authRequest?.cancel()
+        if (mutableAuthState.value is AuthState.Offline) {
+            repository.clearSession()
+            mutableAuthState.value = AuthState.Unauthenticated
+            return
+        }
         mutableAuthState.value = AuthState.Restoring
-        scope.launch {
+        authRequest = scope.launch {
             runCatching { repository.signOut() }
             mutableAuthState.value = AuthState.Unauthenticated
         }
     }
 
     override fun onSessionExpired() {
-        // Avoid clobbering Restoring/Error states during the initial session lookup; only flip
-        // an already Authenticated session to Unauthenticated so protected screens drop back
-        // to the login gate.
-        if (mutableAuthState.value is AuthState.Authenticated) {
+        if (mutableAuthState.value is AuthState.Authenticated || mutableAuthState.value is AuthState.Offline) {
+            offlineAccount?.clear()
+            authRequest?.cancel()
             mutableAuthState.value = AuthState.Unauthenticated
         }
+    }
+
+    private fun verify(session: CurrentSession) {
+        offlineAccount?.write(session.user.id)
+        mutableAuthState.value = AuthState.Authenticated(session)
+    }
+
+    private fun showError(error: Throwable) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        mutableAuthState.value = AuthState.Error(error.toApiError())
     }
 
     private fun Throwable.toApiError(): ApiError =

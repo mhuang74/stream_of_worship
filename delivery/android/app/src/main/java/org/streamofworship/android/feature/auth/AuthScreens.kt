@@ -21,7 +21,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import org.streamofworship.android.core.network.NetworkAvailability
+import org.streamofworship.android.core.session.AndroidOfflineAccountStore
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -44,31 +48,36 @@ fun rememberAuthController(
     config: AppConfig = AppConfig.fromBuildConfig(),
     context: Context = LocalContext.current.applicationContext,
 ): AuthController {
-    val scope = rememberCoroutineScope()
-    return remember(config, context, scope) {
-        val cookieStore = AndroidSecureSessionCookieStore(context)
-        val apiClient = SowApiClientFactory.create(config = config, cookieStore = cookieStore)
-        AuthSessionManager(
-            repository =
-                AuthRepository(
-                    api = apiClient.create<AuthApi>(),
-                    cookieStore = cookieStore,
-                ),
-            scope = scope,
-        )
+    return viewModel(key = config.normalizedApiBaseUrl) { AuthViewModel(config, context) }.controller
+}
+
+private class AuthViewModel(config: AppConfig, context: Context) : ViewModel() {
+    private val cookieStore = AndroidSecureSessionCookieStore(context)
+    private val apiClient = SowApiClientFactory.create(config = config, cookieStore = cookieStore)
+    val controller = AuthSessionManager(
+        repository = AuthRepository(apiClient.create<AuthApi>(), cookieStore),
+        scope = viewModelScope,
+        offlineAccount = AndroidOfflineAccountStore(context, config.normalizedApiBaseUrl),
+        hasNetwork = NetworkAvailability(context)::isAvailable,
+    )
+
+    init {
+        controller.restoreSession()
     }
 }
 
 @Composable
 fun AuthenticatedAppGate(
     authController: AuthController = rememberAuthController(),
+    offlineContent: @Composable (String) -> Unit = {},
+    restoreOnEntry: Boolean = true,
     protectedContent: @Composable () -> Unit,
 ) {
     val authState by authController.authState.collectAsState()
     var mode by remember { mutableStateOf(AuthScreenMode.Login) }
 
     LaunchedEffect(authController) {
-        authController.restoreSession()
+        if (restoreOnEntry) authController.restoreSession()
     }
 
     when (val state = authState) {
@@ -119,6 +128,7 @@ fun AuthenticatedAppGate(
             }
 
         is AuthState.Authenticated -> protectedContent()
+        is AuthState.Offline -> offlineContent(state.accountId)
     }
 }
 

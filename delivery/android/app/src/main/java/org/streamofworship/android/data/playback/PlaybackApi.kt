@@ -12,6 +12,7 @@ interface PlaybackApi {
         @Query("fileType") fileType: String? = null,
         @Query("expiresInSeconds") expiresInSeconds: Int? = null,
         @Query("contentDisposition") contentDisposition: String? = null,
+        @Query("cast") cast: Boolean? = null,
     ): Response<SignedUrlResponse>
 
     @GET("api/r2/artifact/{jobId}/chapters.json")

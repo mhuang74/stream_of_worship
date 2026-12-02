@@ -89,7 +89,9 @@ class AndroidSecureSessionCookieStore(
     }
 
     override fun clear() {
-        preferences.edit().remove(COOKIES_KEY).apply()
+        if (!preferences.edit().remove(COOKIES_KEY).commit()) {
+            appContext.deleteSharedPreferences(PREFERENCES_NAME)
+        }
     }
 
     private companion object {

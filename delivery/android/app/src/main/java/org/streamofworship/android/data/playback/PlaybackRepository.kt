@@ -25,6 +25,11 @@ interface PlaybackRepository {
 class HttpPlaybackRepository(
     private val api: PlaybackApi,
 ) : PlaybackRepository {
+    suspend fun castVideoUrl(renderJobId: String): SignedUrlResponse =
+        execute {
+            api.getSignedUrl(renderJobId = renderJobId, fileType = SignedUrlFileType.RenderedVideo.value, cast = true)
+        }
+
     override suspend fun renderedAudioUrl(
         renderJobId: String,
         contentDisposition: String?,
