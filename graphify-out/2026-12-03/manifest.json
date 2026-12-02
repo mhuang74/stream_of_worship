@@ -516,9 +516,9 @@
     "semantic_hash": ""
   },
   "delivery/marketing/src/components/LandingPage.tsx": {
-    "mtime": 1790264551.5896764,
-    "seen": 1795825283.3687289,
-    "ast_hash": "cb547195602654f4ee3bb60448c024ab",
+    "mtime": 1796248464.7179282,
+    "seen": 1796248559.3017306,
+    "ast_hash": "b6f655311fcdebaf32cfb5d352ccbb2a",
     "semantic_hash": ""
   },
   "delivery/marketing/src/components/SiteFooter.tsx": {
@@ -558,9 +558,9 @@
     "semantic_hash": ""
   },
   "delivery/marketing/src/messages.ts": {
-    "mtime": 1790264551.5896764,
-    "seen": 1795825283.3687594,
-    "ast_hash": "d27e8d392af19fcbc1a691599636c7d8",
+    "mtime": 1796248252.2588718,
+    "seen": 1796248438.0049493,
+    "ast_hash": "360f1a71bb24d438d5015b76c8f3a98b",
     "semantic_hash": ""
   },
   "delivery/marketing/src/test/components/SongsetSignupForm.test.tsx": {
@@ -7353,6 +7353,18 @@
     "mtime": 1796195149.5043201,
     "seen": 1796247960.6525154,
     "ast_hash": "a2207e8fb4fcb40f8dc784d18065389b",
+    "semantic_hash": ""
+  },
+  "delivery/marketing/src/components/ArrangementDemo.tsx": {
+    "mtime": 1796248285.824423,
+    "seen": 1796248438.0041394,
+    "ast_hash": "2c73397675130b1e88b3aa8b0f84ea42",
+    "semantic_hash": ""
+  },
+  "delivery/marketing/src/components/ArrangementPlayback.tsx": {
+    "mtime": 1796248285.8404233,
+    "seen": 1796248438.0041425,
+    "ast_hash": "c563b0000e8b227598c991eb3f9a91d5",
     "semantic_hash": ""
   }
 }
