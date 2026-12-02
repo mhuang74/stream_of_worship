@@ -292,13 +292,13 @@ class Motion:
         self.panel(LEFT, 166, RIGHT - LEFT, 386)
         self.triangle(154, 211, INK)
         self.text(188, 211, self.labels["playing"], 37, bold=True)
+        self.text(1124, 211, self.scene[self.locale]["caption"], 34, MUTED, True, "rm")
         markers = self.story["handoff"]
         progress = np.interp(age + markers[0], markers, [0, 1, 2, 3])
         edges = self.timeline(252, min(2, int(progress)))
         x = np.interp(progress, (0, 1, 2, 3), edges)
         self.draw.line((x, 245, x, 388), INK, 4)
         self.draw.ellipse((x - 8, 237, x + 8, 253), INK)
-        self.text(640, 468, self.scene[self.locale]["caption"], 38, MUTED, True, "mm")
 
     def tv(self, age):
         if age < 1.8:

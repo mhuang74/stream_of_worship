@@ -29,7 +29,7 @@ export function MarketingDemoVideo({ locale }: { locale: Locale }) {
         ref={videoRef}
         aria-label={title}
         tabIndex={started && !failed ? 0 : -1}
-        className="block size-full"
+        className="block size-full [&::cue]:text-[length:clamp(0.8125rem,2.6vw,1.125rem)]"
         poster={`${asset}.webp`}
         preload="none"
         controls={started && !failed}
