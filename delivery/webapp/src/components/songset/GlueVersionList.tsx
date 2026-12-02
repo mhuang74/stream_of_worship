@@ -1,5 +1,6 @@
 "use client";
 
+import { crossfadeLength, type EdgeCrossfadeEdit, type EdgeCrossfades, type EdgeLocation } from "@/lib/glue/edge-crossfade";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -69,6 +70,12 @@ export interface GlueGenerateArgs {
   expectedDescriptorKey?: string;
 }
 
+export interface EdgeCrossfadeControls {
+  settings: EdgeCrossfades;
+  onSave: (edit: EdgeCrossfadeEdit) => Promise<void>;
+  disabled?: boolean;
+}
+
 export interface GlueVersionListProps {
   songsetId: string;
   target: ResolvedGlueTargetSlots;
@@ -86,6 +93,7 @@ export interface GlueVersionListProps {
   onPreview?: (takeId: string) => void;
   previewingTakeId?: string | null;
   previewLoading?: boolean;
+  edgeCrossfade?: EdgeCrossfadeControls;
   pendingGenerate?: boolean;
   pendingSelection?: boolean;
   historyStatus?: GlueJobStatus | null;
@@ -438,6 +446,7 @@ export function GlueVersionList({
   onPreview,
   previewingTakeId = null,
   previewLoading = false,
+  edgeCrossfade,
   pendingGenerate = false,
   pendingSelection = false,
   historyStatus = null,
@@ -530,6 +539,14 @@ export function GlueVersionList({
   const fastReason = currentQuote?.fast.reason ?? null;
   const standardReason = currentQuote?.standard.reason ?? null;
 
+  const locations: EdgeLocation[] = target.target === "intro"
+    ? [{ target: "intro", side: "exit" }]
+    : target.target === "outro"
+      ? [{ target: "outro", side: "entrance" }]
+      : [
+          { target: "junction", itemId: target.fromItemId, side: "entrance" },
+          { target: "junction", itemId: target.fromItemId, side: "exit" },
+        ];
   const selected = target.versions.find((version) => version.inUse);
   const count = t("glue.slots.used")
     .replace("{count}", String(target.versions.length))
@@ -604,6 +621,28 @@ export function GlueVersionList({
             </button>
           </div>
         )}
+        {edgeCrossfade && (
+          <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-xs"
+            disabled={edgeCrossfade.disabled || arrangementActionsDisabled}>
+            <legend className="mb-1 font-medium">{t("glue.edge.length")}</legend>
+            {locations.map((location) => (
+              <label key={location.side} className="flex items-center gap-2">
+                {t(`glue.edge.${location.side}`)}
+                <select
+                  className="rounded border border-border bg-background px-2 py-1"
+                  value={crossfadeLength(edgeCrossfade.settings, location)}
+                  onChange={(event) => void edgeCrossfade.onSave({
+                    ...location,
+                    milliseconds: event.target.value === "120" ? 120 : 30,
+                  })}
+                >
+                  <option value={30}>{t("glue.edge.ms").replace("{ms}", "30")}</option>
+                  <option value={120}>{t("glue.edge.ms").replace("{ms}", "120")}</option>
+                </select>
+              </label>
+            ))}
+          </fieldset>
+        )}
         {target.versions.length > 0 ? (
           <ul role="list" className="space-y-1.5">
             {[...target.versions]
@@ -612,7 +651,7 @@ export function GlueVersionList({
               <VersionCard
                 key={slot.jobId}
                 slot={slot}
-                arrangementActionsDisabled={arrangementActionsDisabled}
+                arrangementActionsDisabled={arrangementActionsDisabled || Boolean(edgeCrossfade?.disabled)}
                 onConfirmDelete={confirmDelete}
                 locale={locale}
                 t={t}
@@ -644,7 +683,7 @@ export function GlueVersionList({
             <ul role="list">
               <VersionCard
                 slot={target.history}
-                arrangementActionsDisabled={arrangementActionsDisabled}
+                arrangementActionsDisabled={arrangementActionsDisabled || Boolean(edgeCrossfade?.disabled)}
                 onConfirmDelete={confirmDelete}
                 locale={locale}
                 t={t}

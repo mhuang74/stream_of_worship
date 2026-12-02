@@ -259,6 +259,9 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
     expect(txInsertValues.glueTransitions).toBe(
       JSON.stringify([
         {
+          edge_treatment_version: 1,
+          entrance_crossfade_ms: 30,
+          exit_crossfade_ms: 30,
           from_item_id: "item-a",
           from_updated_at: "2026-11-22T10:00:00.000099Z",
           to_item_id: "item-b",
@@ -276,6 +279,27 @@ describe("createRenderJob frozen AI-transition snapshot", () => {
       R2_A,
       `renders/mock-job-id/glue/${TAKE_A}.wav`
     );
+  });
+
+  it("freezes the edited edge on the next Render while the queued snapshot stays reproducible", async () => {
+    const before = [
+      itemRow("item-a", 0, { updatedAtPrecise: "2026-11-22T10:00:00.000099Z" }),
+      itemRow("item-b", 1, { updatedAtPrecise: "2026-11-22T10:01:00.000000Z" }),
+    ];
+    installTransaction([before, [takeRow()], []]);
+    mockResolve.mockReturnValue([readyJunction(TAKE_A, R2_A, 2.786)]);
+    await createRenderJob(1, { songsetId: "songset-1" });
+    const queued = txInsertValues.glueTransitions;
+    installTransaction([[
+      { ...before[0], edgeCrossfades: { "junction:item-a:entrance": 120 } },
+      before[1],
+    ], [takeRow()], []]);
+    await createRenderJob(1, { songsetId: "songset-1" });
+
+    const [beforeEntry] = JSON.parse(queued);
+    const [nextEntry] = JSON.parse(txInsertValues.glueTransitions);
+    expect(beforeEntry.entrance_crossfade_ms).toBe(30);
+    expect(nextEntry).toEqual({ ...beforeEntry, entrance_crossfade_ms: 120 });
   });
 
   it("writes a null snapshot when no AI transition is selected, even with a legacy enable flag", async () => {

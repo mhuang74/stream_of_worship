@@ -63,6 +63,7 @@ import {
 import {
   MAX_ARRANGEMENT_STEPS,
   buildArrangementTimeline,
+  glueVisualWindow,
   buildSnappedSteps,
   parseSongArrangement,
   validateSongArrangement,
@@ -86,7 +87,8 @@ import type { ResolvedGlueTargetSlots } from "@/lib/glue/resolve";
 import type { UseGlueSlotsResult } from "@/hooks/useGlueSlots";
 import { secondsPerBeat } from "@/lib/musical-time";
 import type { SongListItem } from "./SongList";
-import { GlueVersionList } from "./GlueVersionList";
+import { boundaryCrossfade, junctionCrossfades } from "@/lib/glue/edge-crossfade";
+import { GlueVersionList, type EdgeCrossfadeControls } from "./GlueVersionList";
 import { BoundaryRow, useBoundaryPreview } from "./SongsetBoundaryRows";
 import type { SongsetBoundary } from "@/lib/glue/boundary-types";
 import {
@@ -125,6 +127,7 @@ export interface ArrangementEditorSheetProps {
   glueTarget?: ResolvedGlueTargetSlots | null;
   showBoundaries?: boolean;
   revealJunction?: boolean;
+  edgeCrossfade?: EdgeCrossfadeControls;
   onUpdateBoundary?: (target: SongsetBoundary, takeId: string | null) => Promise<GlueApiError | null>;
   standardInFlight?: { used: number; limit: number } | null;
   /**
@@ -924,6 +927,7 @@ export function ArrangementEditorSheet({
   showBoundaries = false,
   revealJunction,
   onUpdateBoundary,
+  edgeCrossfade,
   standardInFlight = null,
   onUpdateGlue,
 }: ArrangementEditorSheetProps) {
@@ -1117,7 +1121,8 @@ export function ArrangementEditorSheet({
     );
   }, [boundsPreviewOverride, draft]);
 
-  const boundaries = useBoundaryPreview(items);
+  const edgeSettings = edgeCrossfade?.settings;
+  const boundaries = useBoundaryPreview(items, edgeSettings);
   const stopBoundaryPreview = boundaries.stopPreview;
   const introTarget = showBoundaries && items[0]?.id === item.id
     ? glueSlots?.targetFor("intro", item.id) : null;
@@ -1175,12 +1180,16 @@ export function ArrangementEditorSheet({
         recordingBeats: entry.recording?.beats ?? [],
         glueTakeId: take?.id ?? null,
         glueSeconds: take?.seconds ?? null,
+        ...(edgeSettings ? { glueEdgeMs: junctionCrossfades(edgeSettings, entry.id) } : {}),
         ...(entry.id === item.id && !arrangementActionsDisabled && !boundsPreviewOverride
-          ? { intro, outro }
+          ? {
+              intro: intro && { ...intro, edgeMs: boundaryCrossfade(edgeSettings, "intro") },
+              outro: outro && { ...outro, edgeMs: boundaryCrossfade(edgeSettings, "outro") },
+            }
           : {}),
       };
     });
-  }, [items, item.id, previewDraft, isDraftValid, isDirty, previewTakeId, glueTarget, arrangementActionsDisabled, boundsPreviewOverride, introTarget, outroTarget]);
+  }, [items, item.id, previewDraft, isDraftValid, isDirty, previewTakeId, glueTarget, arrangementActionsDisabled, boundsPreviewOverride, introTarget, outroTarget, edgeSettings]);
 
   const timeline = useMemo(() => buildArrangementTimeline(previewItems), [previewItems]);
   const songTimelineItem = useMemo(
@@ -2150,6 +2159,7 @@ export function ArrangementEditorSheet({
         glue={glueSlots}
         standardInFlight={standardInFlight}
         onSelect={onUpdateBoundary}
+        edgeCrossfade={edgeCrossfade}
         onPreview={(takeId) => {
           preview.stop();
           setPlaybackWindow(null);
@@ -2310,8 +2320,9 @@ export function ArrangementEditorSheet({
     // distinct band so the inserted audio is visible, not implied.
     for (const window of [songTimelineItem?.glueWindowBefore, nextTimelineItem?.glueWindowBefore, songTimelineItem?.glueWindowAfter]) {
       if (!window) continue;
-      const start = Math.max(window.startSeconds, windowStart);
-      const end = Math.min(window.endSeconds, windowEnd);
+      const visual = glueVisualWindow(window);
+      const start = Math.max(visual.startSeconds, windowStart);
+      const end = Math.min(visual.endSeconds, windowEnd);
       if (end <= start) continue;
       bands.push({
         key: `glue-${window.takeId}`,
@@ -2649,6 +2660,17 @@ export function ArrangementEditorSheet({
                           arrangementActionsDisabled ? arrangementBlockedReason : null
                         }
                         onPreview={openGluePreview}
+                        edgeCrossfade={edgeCrossfade && {
+                          ...edgeCrossfade,
+                          onSave: (edit) => {
+                            preview.stop();
+                            setPlaybackWindow(null);
+                            setPreviewTakeId(null);
+                            pendingPreviewTakeRef.current = null;
+                            resetReview();
+                            return edgeCrossfade.onSave(edit);
+                          },
+                        }}
                         previewingTakeId={previewTakeId}
                         previewLoading={gluePreviewLoading}
                         pendingGenerate={glueSlots.isGenerating("junction", item.id)}

@@ -8,7 +8,7 @@ import { createGlueJobDeps, deleteGlueVersion, describeGlueError, dismissGlueJob
 import { readGlueQuota } from "@/lib/glue/quota";
 import { getGlueQuote } from "@/lib/glue/quote";
 import { loadSongsetBoundaries, updateSongsetBoundary } from "@/lib/glue/boundaries";
-import { createRenderGlueSnapshot } from "@/lib/db/songsets";
+import { computeRenderState, createRenderGlueSnapshot, updateSongsetEdgeCrossfade } from "@/lib/db/songsets";
 import { deleteSongsetItemWithGlue } from "@/lib/glue/cleanup";
 import { repairBorrowedTakes } from "@/lib/glue/repair-borrowed-takes";
 import { preciseTimestamp } from "@/lib/db/timestamps";
@@ -125,6 +125,8 @@ describe("Glue jobs on Postgres", () => {
           steps: [{ sectionIndex: 0, label: "Verse", startSeconds: 0, endSeconds: 12, manualBounds: true }],
         }),
       }).where(eq(schema.songsetItems.id, fromItemId));
+      await db.update(schema.songsetItems).set({ recordingHashPrefix: hash, updatedAt: now })
+        .where(eq(schema.songsetItems.id, toItemId));
       const quote = await getGlueQuote({ songsetId, userId, target: "intro", beats: 8 });
       expect(quote).toMatchObject({ fromItemId, toItemId: fromItemId, seconds: 4 });
       const [{ boundarySettings }] = await db.select().from(schema.songsets)
@@ -157,16 +159,44 @@ describe("Glue jobs on Postgres", () => {
       await db.update(schema.glueJobs).set({ active: false, phase: "ready", resultingTakeId: takeId, activeTakeId: takeId })
         .where(eq(schema.glueJobs.id, input.jobId));
       expect(await updateSongsetBoundary(songsetId, userId, "intro", { takeId })).toBe("saved");
-      expect(await db.transaction((tx) => createRenderGlueSnapshot(
+      const renderId = randomUUID();
+      const pinned = await db.transaction((tx) => createRenderGlueSnapshot(
+        tx, songsetId, userId, renderId, snapshotStorage
+      ));
+      expect(pinned).toMatchObject({
+        preflight: null,
+        snapshot: [{
+          target: "intro", take_id: takeId, seconds: 4, edge_treatment_version: 1,
+          exit_crossfade_ms: 30,
+          from_updated_at: stored.expected, to_updated_at: stored.expected,
+        }],
+      });
+      const queued = JSON.stringify(pinned.snapshot);
+      await db.insert(schema.renderJobs).values({
+        id: renderId, songsetId, userId, glueTransitions: queued,
+      });
+      await db.update(schema.songsets).set({ latestRenderJobId: renderId })
+        .where(eq(schema.songsets.id, songsetId));
+      const edit = { target: "intro", side: "exit", milliseconds: 120 } as const;
+      expect(await updateSongsetEdgeCrossfade(songsetId, userId + 1000, edit)).toBe(false);
+      expect(await updateSongsetEdgeCrossfade(songsetId, userId, edit)).toBe(true);
+      expect(await computeRenderState(songsetId)).toBe("rendering");
+      const [persisted] = await db.select().from(schema.renderJobs)
+        .where(eq(schema.renderJobs.id, renderId));
+      expect(persisted.glueTransitions).toBe(queued);
+      await db.update(schema.renderJobs).set({
+        status: "completed", completedAt: new Date(), mp3R2Key: "already-rendered.mp3",
+      }).where(eq(schema.renderJobs.id, renderId));
+      expect(await computeRenderState(songsetId)).toBe("stale");
+
+      const next = await db.transaction((tx) => createRenderGlueSnapshot(
         tx, songsetId, userId, randomUUID(), snapshotStorage
-      )))
-        .toMatchObject({
-          preflight: null,
-          snapshot: [{
-            target: "intro", take_id: takeId, seconds: 4,
-            from_updated_at: stored.expected, to_updated_at: stored.expected,
-          }],
-        });
+      ));
+      expect(next.snapshot[0]).toMatchObject({
+        exit_crossfade_ms: 120, take_id: takeId,
+        from_updated_at: stored.expected, to_updated_at: stored.expected,
+      });
+      expect(pinned.durationSeconds! - next.durationSeconds!).toBeCloseTo(0.09);
       await db.update(schema.songsets).set({
         boundarySettings: {
           intro: { enabled: true, beats: 8, takeId: null, selections: { [quote!.descriptorKey]: takeId } },

@@ -187,7 +187,7 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
     });
   });
 
-  it("includes staged AI-transition seconds in the render duration when ready", async () => {
+  it("includes staged seconds and subtracts both default overlaps when ready", async () => {
     vi.mocked(db.select).mockReturnValueOnce(
       selectChain([arrangementRow("item-a"), arrangementRow("item-b")]) as any
     );
@@ -212,7 +212,7 @@ describe("getSongsetRenderMetrics AI-transition preflight", () => {
 
     const metrics = await getSongsetRenderMetrics("songset-1", 1);
 
-    expect(metrics.songsetDurationSeconds).toBe(22.5);
+    expect(metrics.songsetDurationSeconds).toBeCloseTo(22.44);
   });
 });
 

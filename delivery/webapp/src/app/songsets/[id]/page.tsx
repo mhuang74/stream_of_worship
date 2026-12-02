@@ -31,6 +31,7 @@ export default async function SongsetEditorPage({
       initialData={{
         id: songset.id,
         boundaries: songset.boundaries,
+        edgeCrossfades: songset.edgeCrossfades,
         name: songset.name,
         description: songset.description,
         createdAt: songset.createdAt.toISOString(),

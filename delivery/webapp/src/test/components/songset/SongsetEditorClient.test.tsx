@@ -472,7 +472,7 @@ describe("SongsetEditorClient Item mutation queue", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(screen.getByTestId("shell-positions")).toHaveTextContent("0,1,2");
     // The source's old A-to-B take must not contribute another six seconds.
-    expect(screen.getByTestId("shell-duration")).toHaveTextContent("67");
+    expect(screen.getByTestId("shell-duration")).toHaveTextContent("66.94");
     const refreshToast = vi.mocked(toast.error).mock.calls.at(-1)?.[1];
     const retry = refreshToast?.action;
     expect(retry).toMatchObject({ label: "Retry" });

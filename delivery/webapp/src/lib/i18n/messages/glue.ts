@@ -6,6 +6,11 @@ import { bundle } from "../messages";
  */
 export const glueBundle = bundle({
   en: {
+    "glue.edge.length": "Crossfade length",
+    "glue.edge.entrance": "Into the transition",
+    "glue.edge.exit": "Into the recording",
+    "glue.edge.ms": "{ms} ms",
+    "glue.edge.saveFailed": "Could not save the crossfade length. Try again.",
     "glue.boundary.intro": "Generated Songset Intro",
     "glue.boundary.outro": "Generated Songset Outro",
     "glue.boundary.tempo": "This song needs a detected tempo.",
@@ -225,6 +230,11 @@ export const glueBundle = bundle({
     "glue.notifications.toastFailed": "A Generated Transition in {songset} did not finish.",
   },
   "zh-Hant": {
+    "glue.edge.length": "交叉淡化長度",
+    "glue.edge.entrance": "接入轉場",
+    "glue.edge.exit": "接入錄音",
+    "glue.edge.ms": "{ms} 毫秒",
+    "glue.edge.saveFailed": "無法儲存交叉淡化長度，請再試一次。",
     "glue.boundary.intro": "生成歌單前奏",
     "glue.boundary.outro": "生成歌單尾奏",
     "glue.boundary.tempo": "這首詩歌需要先偵測速度。",

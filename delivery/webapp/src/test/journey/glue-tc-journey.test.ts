@@ -485,6 +485,9 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
     expect(plan.snapshot).toHaveLength(1);
     const entry = plan.snapshot[0];
     expect(Object.keys(entry)).toEqual([
+      "edge_treatment_version",
+      "entrance_crossfade_ms",
+      "exit_crossfade_ms",
       "from_item_id",
       "from_updated_at",
       "to_item_id",
@@ -497,6 +500,9 @@ describe("AI transition journey over the Traditional Chinese fixture", () => {
       "audio_bytes",
     ]);
     expect(entry).toEqual({
+      edge_treatment_version: 1,
+      entrance_crossfade_ms: 30,
+      exit_crossfade_ms: 30,
       from_item_id: fixture.songs[0].itemId,
       from_updated_at: PRECISE_UPDATED_AT[0],
       to_item_id: fixture.songs[1].itemId,

@@ -21,7 +21,8 @@ import {
 } from "@/lib/glue/boundary-types";
 import type { ResolvedGlueTargetSlots } from "@/lib/glue/resolve";
 
-import { GlueVersionList } from "./GlueVersionList";
+import { boundaryCrossfade, type EdgeCrossfades } from "@/lib/glue/edge-crossfade";
+import { GlueVersionList, type EdgeCrossfadeControls } from "./GlueVersionList";
 import type { SongListItem } from "./SongList";
 
 export interface SongsetBoundaryRowsProps {
@@ -30,10 +31,11 @@ export interface SongsetBoundaryRowsProps {
   onSelect: (target: SongsetBoundary, takeId: string | null) => Promise<GlueApiError | null>;
   glue: UseGlueSlotsResult;
   standardInFlight?: { used: number; limit: number } | null;
+  edgeCrossfade?: EdgeCrossfadeControls;
   revealTarget?: { target: SongsetBoundary; request: number } | null;
 }
 
-export function useBoundaryPreview(items: readonly SongListItem[]) {
+export function useBoundaryPreview(items: readonly SongListItem[], settings?: EdgeCrossfades) {
   const player = useAudioPlayerContext();
   const listen = useSongsetListen();
   const previewRef = useRef<{ session: SongsetAudioSession; takeId: string; itemId: string } | null>(null);
@@ -68,7 +70,7 @@ export function useBoundaryPreview(items: readonly SongListItem[]) {
         recordingSections: item.recording?.sections,
         recordingBeats: item.recording?.beats,
         tempoBpm: item.recording?.tempoBpm,
-        [target]: take,
+        [target]: { ...take, edgeMs: boundaryCrossfade(settings, target) },
       };
       const timeline = buildArrangementTimeline([source]);
       const song = timeline.items[0];
@@ -93,7 +95,7 @@ export function useBoundaryPreview(items: readonly SongListItem[]) {
       });
       void session.startAtSeconds(start).catch(reportFailure);
     },
-    [items, listen, player, stopPreview]
+    [items, listen, player, settings, stopPreview]
   );
 
   return { preview, previewTakeId, previewError, stopPreview };
@@ -108,11 +110,12 @@ export function SongsetBoundaryRows({
   items,
   children,
   revealTarget,
+  edgeCrossfade,
 }: SongsetBoundaryRowsProps & {
   items: readonly SongListItem[];
   children: (rows: Partial<Record<SongsetBoundary, ReactNode>>) => ReactNode;
 }) {
-  const { preview, previewTakeId, previewError, stopPreview } = useBoundaryPreview(items);
+  const { preview, previewTakeId, previewError, stopPreview } = useBoundaryPreview(items, edgeCrossfade?.settings);
   const edges = { intro: items[0], outro: items.at(-1) };
   const rows: Partial<Record<SongsetBoundary, ReactNode>> = {};
   for (const target of songsetBoundaries) {
@@ -132,6 +135,7 @@ export function SongsetBoundaryRows({
         glue={glue}
         standardInFlight={standardInFlight}
         onSelect={onSelect}
+        edgeCrossfade={edgeCrossfade}
         onPreview={(takeId) => preview(target, slot, takeId)}
         previewingTakeId={previewTakeId}
         previewFailed={previewError === rowKey}
@@ -158,6 +162,7 @@ export function BoundaryRow({
   rowId: customRowId,
   disabledReason,
   arrangementActionsDisabled,
+  edgeCrossfade,
 }: {
   songsetId: string;
   target: SongsetBoundary;
@@ -167,6 +172,7 @@ export function BoundaryRow({
   rowId?: string;
   disabledReason?: string;
   arrangementActionsDisabled?: boolean;
+  edgeCrossfade?: EdgeCrossfadeControls;
   glue: UseGlueSlotsResult;
   standardInFlight: { used: number; limit: number } | null;
   onSelect: (target: SongsetBoundary, takeId: string | null) => Promise<GlueApiError | null>;
@@ -213,6 +219,14 @@ export function BoundaryRow({
           generateDisabled={disabled || glue.isGenerating(target, slot.fromItemId)}
           generateDisabledReason={disabled ? disabledReason ?? t("glue.slots.waitForSave") : null}
           onPreview={onPreview}
+          edgeCrossfade={edgeCrossfade && {
+            ...edgeCrossfade,
+            disabled: disabled || edgeCrossfade.disabled,
+            onSave: (edit) => {
+              onStopPreview();
+              return edgeCrossfade.onSave(edit);
+            },
+          }}
           previewingTakeId={previewingTakeId}
           pendingGenerate={glue.isGenerating(target, slot.fromItemId)}
           historyStatus={glue.historyStatusFor(slot.history?.jobId)}

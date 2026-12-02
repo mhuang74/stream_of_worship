@@ -160,6 +160,24 @@ class TestValidSnapshot:
             assert call.kwargs["take_id"] in {"take-1", "take-2"}
             assert call.kwargs["cache_key"].startswith("glue-take-")
 
+    def test_edge_lengths_are_read_from_the_frozen_entry(self):
+        clips, _ = _load(transitions=[_entry(
+            edge_treatment_version=1, entrance_crossfade_ms=30, exit_crossfade_ms=120,
+        )])
+        assert (clips["item-2"].entrance_ms, clips["item-2"].exit_ms) == (30, 120)
+        legacy, _ = _load(transitions=[_entry()])
+        assert (legacy["item-2"].entrance_ms, legacy["item-2"].exit_ms) == (None, None)
+
+    @pytest.mark.parametrize("fields", [
+        {"edge_treatment_version": 99, "entrance_crossfade_ms": 30, "exit_crossfade_ms": 30},
+        {"edge_treatment_version": 1, "entrance_crossfade_ms": 30},
+        {"entrance_crossfade_ms": 30, "exit_crossfade_ms": 30},
+        {"edge_treatment_version": 1, "entrance_crossfade_ms": 30, "exit_crossfade_ms": 100},
+    ])
+    def test_unknown_or_incomplete_edge_treatment_fails_visibly(self, fields):
+        with pytest.raises(GlueSnapshotError, match="malformed"):
+            _load(transitions=[_entry(**fields)])
+
     def test_renders_without_any_live_take_row(self):
         # The snapshot is self-contained: take_id is audit identity only, so a
         # purged/deleted library row never affects this render.

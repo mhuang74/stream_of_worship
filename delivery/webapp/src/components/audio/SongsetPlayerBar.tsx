@@ -6,6 +6,7 @@
  * lives in `SongsetListenContext`; this component only renders it.
  */
 
+import { glueVisualWindow } from "@/lib/arrangements";
 import { type KeyboardEvent, type PointerEvent, useRef } from "react";
 import {
   AlignLeft,
@@ -401,7 +402,9 @@ export function SongsetPlayerBar() {
               {totalSeconds > 0 &&
                 timeline.items.flatMap((item) => [item.glueWindowBefore, item.glueWindowAfter]).map((glue) => {
                   if (!glue) return null;
-                  const width = glue.endSeconds - glue.startSeconds;
+                  const visual = glueVisualWindow(glue);
+                  const width = visual.endSeconds - visual.startSeconds;
+                  if (width <= 0) return null;
                   return (
                     <div
                       key={`glue-${glue.takeId}-${glue.startSeconds}`}
@@ -410,7 +413,7 @@ export function SongsetPlayerBar() {
                       aria-hidden="true"
                       className="absolute inset-y-0 border-x border-foreground/50 bg-foreground/25"
                       style={{
-                        left: `${(glue.startSeconds / totalSeconds) * 100}%`,
+                        left: `${(visual.startSeconds / totalSeconds) * 100}%`,
                         width: `${(width / totalSeconds) * 100}%`,
                       }}
                     />
@@ -448,7 +451,9 @@ export function SongsetPlayerBar() {
               const outgoingIndex = glue.target === "outro" ? index : index - 1;
               const tempoBpm = items[outgoingIndex]?.recording?.tempoBpm ?? null;
               const leadIn = contextSecondsForTempo(tempoBpm);
-              const width = glue.endSeconds - glue.startSeconds;
+              const visual = glueVisualWindow(glue);
+              const width = visual.endSeconds - visual.startSeconds;
+              if (width <= 0) return null;
               return (
                 <button
                   key={`glue-preview-${glue.takeId}-${glue.startSeconds}`}
@@ -462,7 +467,7 @@ export function SongsetPlayerBar() {
                   // widened (invisibly) around the segment it stands for.
                   className="pointer-events-auto absolute inset-y-0 -translate-x-1/2 cursor-pointer rounded-full bg-transparent"
                   style={{
-                    left: `${((glue.startSeconds + width / 2) / totalSeconds) * 100}%`,
+                    left: `${((visual.startSeconds + width / 2) / totalSeconds) * 100}%`,
                     width: `${(width / totalSeconds) * 100}%`,
                     minWidth: 16,
                   }}
@@ -470,7 +475,7 @@ export function SongsetPlayerBar() {
                   onClick={(event) => {
                     event.stopPropagation();
                     const target = Math.min(
-                      Math.max(glue.startSeconds - leadIn, timeline.items[outgoingIndex]?.startSeconds ?? 0),
+                      Math.max(Math.min(glue.startSeconds, visual.startSeconds - leadIn), timeline.items[outgoingIndex]?.startSeconds ?? 0),
                       totalSeconds,
                     );
                     void audio

@@ -1405,6 +1405,58 @@ describe("songset audio Glue scheduling", () => {
     expect(bSource).toBeDefined();
   });
 
+  it("resumes and seeks inside each overlap using the prepared patch", async () => {
+    const items = glueItems();
+    items[0] = { ...items[0], glueEdgeMs: { entrance: 120, exit: 120 } };
+    const { session, context } = buildSession(items);
+    context.decodeAudioData
+      .mockResolvedValueOnce(decodedBuffer(1000))
+      .mockResolvedValueOnce(decodedBuffer(300))
+      .mockResolvedValueOnce(decodedBuffer(1000));
+
+    await session.startAtSeconds(9.94); // recording -> take
+    const playingPatch = () => context.sources.findLast((entry) => entry.buffer?.length === 138);
+    expect(context.decodeAudioData).toHaveBeenCalledTimes(2);
+    expect(playingPatch()?.starts[0]?.offset).toBeCloseTo(0.69);
+    context.currentTime = 0.02;
+    session.pause();
+    expect(session.getTimelinePositionSeconds()).toBeCloseTo(9.96);
+    await session.play();
+    expect(playingPatch()?.starts[0]?.offset).toBeCloseTo(0.71);
+
+    session.seek(12.82); // take -> recording, before incoming decode
+    expect(session.getTimelinePositionSeconds()).toBeCloseTo(12.82);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(context.decodeAudioData).toHaveBeenCalledTimes(3);
+    expect(playingPatch()?.starts[0]?.offset).toBeCloseTo(0.69);
+    expect(session.timeline.items[1].startSeconds).toBeCloseTo(12.76);
+    expect(session.totalSeconds).toBeCloseTo(22.76);
+  });
+
+  it("holds the clock at a late exit patch and starts that patch when both sides are ready", async () => {
+    const items = glueItems();
+    items[0] = { ...items[0], glueEdgeMs: { entrance: 120, exit: 120 } };
+    const { session, context } = buildSession(items);
+    const incoming = Promise.withResolvers<AudioBuffer>();
+    context.decodeAudioData
+      .mockResolvedValueOnce(decodedBuffer(1000))
+      .mockResolvedValueOnce(decodedBuffer(300))
+      .mockImplementationOnce(() => incoming.promise);
+
+    await session.startAtSeconds(9.5);
+    await vi.advanceTimersByTimeAsync(200);
+    context.currentTime = 4; // wall clock passed the planned patch start at 12.13
+    await vi.advanceTimersByTimeAsync(200);
+    expect(session.getTimelinePositionSeconds()).toBeCloseTo(12.13);
+    incoming.resolve(decodedBuffer(1000));
+    await vi.advanceTimersByTimeAsync(0);
+    const patch = context.sources.findLast((entry) => entry.buffer?.length === 138);
+    expect(patch?.starts[0]).toMatchObject({ when: 4, offset: 0 });
+    expect(session.getTimelinePositionSeconds()).toBeCloseTo(12.13);
+    context.currentTime = 4.1;
+    expect(session.getTimelinePositionSeconds()).toBeCloseTo(12.23);
+  });
+
   it("never fetches a Glue without a server-resolved take and keeps ordinary timing", async () => {
     const { cache, load } = cacheSpy();
     const { session, context } = buildSession(

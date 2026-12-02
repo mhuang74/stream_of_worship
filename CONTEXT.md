@@ -71,6 +71,9 @@ _Avoid_: generated bridge, segue, fill
 **Generated Transition Edge**:
 An audio splice between a Generated Transition and the adjacent arranged Recording. A take at a Junction has two edges. A take at a Songset Intro or Outro has one edge next to its Recording.
 
+**Edge Crossfade**:
+The overlap and level treatment where a Generated Transition meets an arranged Recording. Each Junction has a separately adjustable crossfade into and out of the Generated Transition. A Songset Intro has one into its Recording and a Songset Outro has one into its Generated Transition. The length belongs to the location across changes of take.
+
 **Glue Descriptor**:
 The canonical content-addressed identity of one Junction's generation inputs: the v2 payload of model, prompt version, excerpt seconds, beats, incoming tempo, and both sides' Recording content hash and Arrangement Steps. Two Junctions with byte-identical canonical descriptor JSON share one descriptor key; titles, Lyrics, ids, locale, and labels never enter it.
 _Avoid_: glue key, cache key, hash

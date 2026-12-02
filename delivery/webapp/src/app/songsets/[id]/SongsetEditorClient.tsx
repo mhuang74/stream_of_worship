@@ -1,5 +1,6 @@
 "use client";
 
+import { junctionCrossfades, type EdgeCrossfadeEdit, type EdgeCrossfades } from "@/lib/glue/edge-crossfade";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -118,6 +119,7 @@ interface ApiSongsetItem {
 
 interface ApiResponse {
   boundaries?: ResolvedSongsetBoundary[];
+  edgeCrossfades?: EdgeCrossfades;
   id: string;
   name: string;
   description: string | null;
@@ -398,6 +400,7 @@ export function SongsetEditorClient({
     isArtifactsStale: initialData.isArtifactsStale,
     latestRenderJobEstimatedTotalSeconds: initialData.latestRenderJobEstimatedTotalSeconds,
   }));
+  const [edgeCrossfades, setEdgeCrossfades] = useState<EdgeCrossfades>(() => initialData.edgeCrossfades ?? {});
   const [items, setItems] = useState<SongListItem[]>(() => initialData.items.map(toSongListItem));
   // Offline index record (client-only): cached ⇒ offline-copy play entry.
   const [isOfflineAvailable, setIsOfflineAvailable] = useState(false);
@@ -746,12 +749,12 @@ export function SongsetEditorClient({
   const commitItemLayout = useCallback((nextItems: SongListItem[]) => {
     commitItems(nextItems);
     const durationSeconds = getSongsetDurationSeconds(
-      nextItems.map((item, index) => toArrangementInput(item, nextItems[index + 1]?.id))
+      nextItems.map((item, index) => ({ ...toArrangementInput(item, nextItems[index + 1]?.id), glueEdgeMs: junctionCrossfades(edgeCrossfades, item.id) }))
     );
     setSongset((prev) =>
       prev ? { ...prev, itemCount: nextItems.length, durationSeconds } : prev
     );
-  }, [commitItems]);
+  }, [commitItems, edgeCrossfades]);
 
   const readItemLayout = useCallback(async () => {
     const response = await fetch(`/api/songsets/${songsetId}`, {
@@ -761,6 +764,7 @@ export function SongsetEditorClient({
     if (!response.ok) throw new Error("Songset refresh failed");
     const authoritative: ApiResponse = await response.json();
     commitItems(authoritative.items.map(toSongListItem));
+    setEdgeCrossfades(authoritative.edgeCrossfades ?? {});
     setSongset((prev) =>
       prev
         ? {
@@ -829,6 +833,36 @@ export function SongsetEditorClient({
       }),
     [commitItems, glueSlots, runItemMutation, songsetId]
   );
+
+  const saveEdgeCrossfade = useCallback(async (edit: EdgeCrossfadeEdit) => {
+    try {
+      await runItemMutation(async () => {
+        const response = await fetch(`/api/songsets/${songsetId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ edgeCrossfade: edit }),
+        });
+        if (!response.ok) throw new Error("Could not save Crossfade length");
+        const saved: ApiResponse = await response.json();
+        setEdgeCrossfades(saved.edgeCrossfades ?? {});
+        setSongset((previous) => previous && {
+          ...previous,
+          updatedAt: saved.updatedAt,
+          durationSeconds: saved.durationSeconds,
+          renderState: saved.renderState,
+          isArtifactsStale: saved.renderState === "stale",
+        });
+      });
+    } catch {
+      toast.error(t("glue.edge.saveFailed"));
+    }
+  }, [runItemMutation, songsetId, t]);
+
+  const edgeCrossfade = {
+    settings: edgeCrossfades,
+    onSave: saveEdgeCrossfade,
+    disabled: isItemMutationPending || connectivity !== "online",
+  };
 
   // Handle item reorder (optimistic)
   const handleUpdateItems = useCallback(
@@ -1460,6 +1494,7 @@ export function SongsetEditorClient({
           songsetId,
           disabled: isItemMutationPending || connectivity !== "online",
           onSelect: updateBoundary,
+          edgeCrossfade,
           revealTarget: revealedBoundary,
           glue: glueSlots,
           standardInFlight,
@@ -1510,6 +1545,7 @@ export function SongsetEditorClient({
           showBoundaries={enableSongsetBoundaries && enableGlueVersions}
           revealJunction={revealedJunction === editingArrangementItem.id}
           onUpdateBoundary={updateBoundary}
+          edgeCrossfade={edgeCrossfade}
         />
       )}
       <ShareDialog

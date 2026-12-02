@@ -21,6 +21,7 @@ from sow_render_worker.audio_engine import (
     SongsetItem,
     calculate_total_duration,
     generate_songset_audio,
+    has_edge_crossfades,
 )
 from sow_render_worker.chapters import TransitionWindow, chapter_titles, generate_chapters_manifest
 from sow_render_worker.db import (
@@ -473,6 +474,19 @@ def load_render_glue_clips(
         take_id = entry.get("take_id")
         seconds = entry.get("seconds")
 
+        version = entry.get("edge_treatment_version")
+        entrance_ms = entry.get("entrance_crossfade_ms")
+        exit_ms = entry.get("exit_crossfade_ms")
+        valid_edges = (
+            version is None and "edge_treatment_version" not in entry
+            and "entrance_crossfade_ms" not in entry and "exit_crossfade_ms" not in entry
+        ) or (
+            type(version) is int and version == 1
+            and (type(entrance_ms) is int and entrance_ms in (30, 120)
+                 if target != "intro" else "entrance_crossfade_ms" not in entry)
+            and (type(exit_ms) is int and exit_ms in (30, 120)
+                 if target != "outro" else "exit_crossfade_ms" not in entry)
+        )
         audio_bytes = entry.get("audio_bytes", entry.get("bytes"))
         malformed = target not in ("junction", "intro", "outro") or any(
             not isinstance(entry.get(field), str) or not entry[field]
@@ -489,7 +503,7 @@ def load_render_glue_clips(
                 or audio_bytes <= 0
             )
         )
-        if malformed:
+        if malformed or not valid_edges:
             raise _glue_failure(
                 job.id,
                 code=GLUE_NOT_READY,
@@ -567,6 +581,8 @@ def load_render_glue_clips(
             take_id=take_id,
             seconds=float(seconds),
             checksum=expected_sha256,
+            entrance_ms=entrance_ms,
+            exit_ms=exit_ms,
         )
         clips[clip_key] = clip
         _log_glue_render_event(
@@ -708,6 +724,7 @@ def execute_render_pipeline(
         intro = glue_clips.pop("songset:intro", None)
         outro = glue_clips.pop("songset:outro", None)
         effective_glue_clips = glue_clips or None
+        versioned_edges = has_edge_crossfades(glue_clips, intro, outro)
         hold_start, opening_silence = arranged_opening_timing(job, items[0], intro)
         arranged_video_opening = hold_start is not None
         card_lead_in = hold_start or 0.0
@@ -719,7 +736,9 @@ def execute_render_pipeline(
         # of 0 means no item had a known duration — fall back to the raw sum as
         # a rough upper bound.
         total_duration = calculate_total_duration(
-            items, asset_fetcher, glue_clips=effective_glue_clips
+            items, asset_fetcher, glue_clips=effective_glue_clips,
+            **({"intro": intro, "outro": outro}
+               if versioned_edges else {}),
         )
         if total_duration <= 0:
             total_duration = sum(item.duration_seconds or 0 for item in items)
@@ -947,8 +966,9 @@ def execute_render_pipeline(
             audio_result.total_duration_seconds,
             offset_seconds=audio_result.lead_in_seconds,
             songset_offset_seconds=audio_result.segments[0].start_time_seconds,
+            **({"edge_treatment_version": 1} if versioned_edges else {}),
             transition_windows=tuple(
-                ([TransitionWindow(card_lead_in, card_lead_in + intro.seconds, "intro")] if intro else [])
+                ([TransitionWindow(card_lead_in, audio_result.intro_end or card_lead_in + intro.seconds, "intro")] if intro else [])
                 + [TransitionWindow(window.start_seconds, window.end_seconds, "junction")
                    for window in audio_result.glue_windows]
                 + ([TransitionWindow(audio_result.outro_start, audio_result.total_duration_seconds, "outro")]

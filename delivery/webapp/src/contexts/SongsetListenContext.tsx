@@ -34,6 +34,7 @@ import {
   type ArrangementTimeline,
 } from "@/lib/arrangements";
 import { validateSongsetAudioSources } from "@/lib/audio/songset-audio";
+import type { EdgeCrossfades } from "@/lib/glue/edge-crossfade";
 import type { ResolvedSongsetBoundary } from "@/lib/glue/resolve";
 
 export interface SongsetListenRequest {
@@ -47,6 +48,7 @@ export type SongsetListenLoadErrorKey = "notFound" | "build";
 interface ListenSongsetPayload {
   items?: ListenSongsetItemPayload[];
   boundaries?: ResolvedSongsetBoundary[];
+  edgeCrossfades?: EdgeCrossfades;
   deletedItemCount?: number;
 }
 
@@ -87,6 +89,7 @@ export function SongsetListenProvider({
   const [loadErrorKey, setLoadErrorKey] = useState<SongsetListenLoadErrorKey | null>(null);
   const [payloadItems, setPayloadItems] = useState<ListenSongsetItemPayload[]>([]);
   const [boundaries, setBoundaries] = useState<ResolvedSongsetBoundary[]>([]);
+  const [edgeCrossfades, setEdgeCrossfades] = useState<EdgeCrossfades>();
   const [deletedItemCount, setDeletedItemCount] = useState(0);
   const [previewErrorKind, setPreviewErrorKind] = useState<SongsetAudioErrorKind | null>(null);
 
@@ -95,7 +98,7 @@ export function SongsetListenProvider({
   const generationRef = useRef(0);
   const autoplayGenerationRef = useRef(-1);
 
-  const items = useMemo(() => toListenTimelineSources(payloadItems, boundaries), [payloadItems, boundaries]);
+  const items = useMemo(() => toListenTimelineSources(payloadItems, boundaries, edgeCrossfades), [payloadItems, boundaries, edgeCrossfades]);
   const validation = useMemo(() => validateSongsetAudioSources(items), [items]);
   const active = enabled && request !== null;
 
@@ -186,6 +189,7 @@ export function SongsetListenProvider({
         if (cancelled || generation !== generationRef.current) return;
         setPayloadItems(payload.items ?? []);
         setBoundaries(payload.boundaries ?? []);
+        setEdgeCrossfades(payload.edgeCrossfades);
         setDeletedItemCount(payload.deletedItemCount ?? 0);
         setLoadState("ready");
       } catch {

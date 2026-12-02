@@ -253,6 +253,13 @@
       "when": 1796089377359,
       "tag": "0035_standard_glue_releases",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796177554090,
+      "tag": "0036_add_edge_crossfades",
+      "breakpoints": true
     }
   ]
 }

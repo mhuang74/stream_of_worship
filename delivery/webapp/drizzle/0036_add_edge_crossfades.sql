@@ -1,0 +1,1 @@
+ALTER TABLE "songsets" ADD COLUMN "edge_crossfades" jsonb DEFAULT '{}'::jsonb NOT NULL;
