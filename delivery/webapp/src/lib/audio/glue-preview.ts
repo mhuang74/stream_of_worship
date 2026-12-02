@@ -37,11 +37,11 @@ export function buildGluePreviewWindow(args: {
   );
   const startSeconds = Math.max(
     args.outgoing.startSeconds,
-    args.glue.startSeconds - leadInSeconds
+    Math.min(args.glue.startSeconds, args.outgoing.endSeconds - leadInSeconds)
   );
   const endSeconds = Math.min(
     args.incoming.endSeconds,
-    args.glue.endSeconds + leadOutSeconds,
+    Math.max(args.glue.endSeconds, args.incoming.startSeconds + leadOutSeconds),
     args.limitSeconds ?? Number.POSITIVE_INFINITY
   );
   if (!(endSeconds > startSeconds)) return null;

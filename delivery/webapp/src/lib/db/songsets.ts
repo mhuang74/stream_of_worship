@@ -1,3 +1,7 @@
+import {
+  boundaryCrossfade, crossfadeLength, edgeKey, junctionCrossfades, resolvedEdgeCrossfades,
+  type EdgeCrossfadeEdit, type EdgeCrossfadeMs, type EdgeCrossfades,
+} from "@/lib/glue/edge-crossfade";
 import { db } from "@/db";
 import { mutationDb } from "@/db/mutation-db";
 import {
@@ -25,12 +29,13 @@ import {
   type ResolvedSongsetBoundary,
 } from "@/lib/glue/resolve";
 import { loadSongsetBoundaries } from "@/lib/glue/boundaries";
-import { hasEnabledBoundary, songsetBoundaries, withBoundaryDuration, type SongsetBoundary, type SongsetBoundarySettings } from "@/lib/glue/boundary-types";
+import { hasEnabledBoundary, songsetBoundaries, type SongsetBoundary, type SongsetBoundarySettings } from "@/lib/glue/boundary-types";
 import { buildGlueQuota } from "@/lib/glue/quota";
 import { logGlueEvent } from "@/lib/glue/log";
 import {
   deriveGlueJunction,
   deriveGlueTarget,
+  getGlueTargetItems,
   loadGlueItemRows,
   normalizeGlueBeats,
   type GlueJunctionDerivation,
@@ -445,6 +450,7 @@ export interface SongsetItemDetail {
 
 export interface SongsetDetail extends SongsetListItem {
   boundarySettings?: SongsetBoundarySettings;
+  edgeCrossfades?: EdgeCrossfades;
   items: SongsetItemDetail[];
   /** Items whose Recording is soft-deleted and therefore filtered from `items`. */
   deletedItemCount: number;
@@ -642,6 +648,7 @@ function toArrangementInput(item: {
   durationSeconds?: number | null;
   glueTakeId?: string | null;
   glueSeconds?: number | null;
+  glueEdgeMs?: ArrangementItemInput["glueEdgeMs"];
 }): ArrangementItemInput {
   return {
     arrangementSteps: item.arrangementSteps,
@@ -652,7 +659,22 @@ function toArrangementInput(item: {
     recordingDurationSeconds: item.durationSeconds ?? null,
     glueTakeId: item.glueTakeId ?? null,
     glueSeconds: item.glueSeconds ?? null,
+    glueEdgeMs: item.glueEdgeMs,
   };
+}
+
+function selectedDuration(
+  items: ArrangementItemInput[],
+  boundaries: readonly ResolvedGlueJunction[],
+  settings: EdgeCrossfades | undefined,
+): number | null {
+  const intro = boundaries.find((boundary) => boundary.target === "intro")?.selectedTake;
+  const outro = boundaries.find((boundary) => boundary.target === "outro")?.selectedTake;
+  return getSongsetDurationSeconds(items.map((item, index) => ({
+    ...item,
+    ...(index === 0 && intro ? { intro: { ...intro, edgeMs: boundaryCrossfade(settings, "intro") } } : {}),
+    ...(index === items.length - 1 && outro ? { outro: { ...outro, edgeMs: boundaryCrossfade(settings, "outro") } } : {}),
+  })));
 }
 
 function requireJunction(
@@ -827,6 +849,7 @@ export async function listSongsetSummaries(
         createdAt: songsets.createdAt,
         updatedAt: songsets.updatedAt,
         boundaryUpdatedAt: songsets.boundaryUpdatedAt,
+        edgeCrossfades: songsets.edgeCrossfades,
         latestRenderJobId: songsets.latestRenderJobId,
         lastFailedRenderJobId: songsets.lastFailedRenderJobId,
         lastCompletedRenderJobId: songsets.lastCompletedRenderJobId,
@@ -913,7 +936,7 @@ export async function listSongsetSummaries(
           lastCompletedRenderJobId: row.lastCompletedRenderJobId,
           itemCount: Number(row.itemCount ?? 0),
           durationSeconds: row.itemDurationInputs
-            ? withBoundaryDuration(getSongsetDurationSeconds(
+            ? selectedDuration(
                 row.itemDurationInputs.map((input) => {
                   const glue = glueBySongset.get(row.id)?.get(input.itemId);
                   return toArrangementInput({
@@ -925,9 +948,10 @@ export async function listSongsetSummaries(
                     durationSeconds: input.durationSeconds,
                     glueTakeId: glue?.selectedTake?.id ?? null,
                     glueSeconds: glue?.selectedTake?.seconds ?? null,
+                    glueEdgeMs: junctionCrossfades(row.edgeCrossfades, input.itemId),
                   });
-                })
-              ), [...(glueBySongset.get(row.id)?.values() ?? [])].filter((glue) => glue.target))
+                }),
+              [...(glueBySongset.get(row.id)?.values() ?? [])].filter((glue) => glue.target), row.edgeCrossfades)
             : null,
           renderState,
           renderErrorMessage:
@@ -956,6 +980,7 @@ export async function getSongsetEditorData(
         updatedAt: songsets.updatedAt,
         boundarySettings: songsets.boundarySettings,
         boundaryUpdatedAt: songsets.boundaryUpdatedAt,
+        edgeCrossfades: songsets.edgeCrossfades,
         latestRenderJobId: songsets.latestRenderJobId,
         lastFailedRenderJobId: songsets.lastFailedRenderJobId,
         lastCompletedRenderJobId: songsets.lastCompletedRenderJobId,
@@ -1133,7 +1158,8 @@ export async function getSongsetEditorData(
       lastCompletedRenderJobId: row.lastCompletedRenderJobId,
       itemCount: items.length,
       deletedItemCount: itemRows.length - visibleItemRows.length,
-      durationSeconds: withBoundaryDuration(getSongsetDurationSeconds(
+      edgeCrossfades: resolvedEdgeCrossfades(row.edgeCrossfades, items.map((item) => item.id)),
+      durationSeconds: selectedDuration(
         items.map((item) =>
           toArrangementInput({
             arrangementSteps: item.arrangementSteps,
@@ -1144,9 +1170,12 @@ export async function getSongsetEditorData(
             durationSeconds: item.recording?.durationSeconds ?? null,
             glueTakeId: item.glueTakeId,
             glueSeconds: item.glueSeconds,
+            glueEdgeMs: junctionCrossfades(row.edgeCrossfades, item.id),
           })
-        )
-      ), boundaries),
+        ),
+        boundaries,
+        row.edgeCrossfades,
+      ),
       renderState,
       latestRenderJobEstimatedTotalSeconds: row.latestJobEstimatedTotalSeconds ?? null,
       renderErrorMessage:
@@ -1172,6 +1201,7 @@ export async function getRenderPageData(
         description: songsets.description,
         boundarySettings: songsets.boundarySettings,
         boundaryUpdatedAt: songsets.boundaryUpdatedAt,
+        edgeCrossfades: songsets.edgeCrossfades,
         latestRenderJobId: songsets.latestRenderJobId,
         lastFailedRenderJobId: songsets.lastFailedRenderJobId,
         lastCompletedRenderJobId: songsets.lastCompletedRenderJobId,
@@ -1305,7 +1335,7 @@ export async function getRenderPageData(
         })),
         lastCompletedRenderJobId: row.lastCompletedRenderJobId,
         ...openingTiming(visibleItems[0], boundaries),
-        durationSeconds: withBoundaryDuration(getSongsetDurationSeconds(
+        durationSeconds: selectedDuration(
           visibleItems.map((item) => {
             const glue = glueByItemId.get(item.id);
             return toArrangementInput({
@@ -1317,9 +1347,12 @@ export async function getRenderPageData(
               durationSeconds: item.recordingDurationSeconds,
               glueTakeId: glue?.selectedTake?.id ?? null,
               glueSeconds: glue?.selectedTake?.seconds ?? null,
+              glueEdgeMs: junctionCrossfades(row.edgeCrossfades, item.id),
             });
-          })
-        ), boundaries),
+          }),
+          boundaries,
+          row.edgeCrossfades,
+        ),
       },
       userSettings: settingsRow
         ? {
@@ -1432,6 +1465,7 @@ export async function getSongset(
     name: row.name,
     description: row.description,
     boundarySettings: row.boundarySettings,
+    edgeCrossfades: resolvedEdgeCrossfades(row.edgeCrossfades, items.map((item) => item.id)),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     latestRenderJobId: row.latestRenderJobId,
@@ -1440,7 +1474,7 @@ export async function getSongset(
     itemCount: items.length,
     deletedItemCount: sortedItems.length - items.length,
     durationSeconds:
-      withBoundaryDuration(getSongsetDurationSeconds(
+      selectedDuration(
         items.map((item) =>
           toArrangementInput({
             arrangementSteps: item.arrangementSteps,
@@ -1451,9 +1485,12 @@ export async function getSongset(
             durationSeconds: item.recording?.durationSeconds ?? null,
             glueTakeId: item.glueTakeId,
             glueSeconds: item.glueSeconds,
+            glueEdgeMs: junctionCrossfades(row.edgeCrossfades, item.id),
           })
-        )
-      ), boundaries) || null,
+        ),
+        boundaries,
+        row.edgeCrossfades,
+      ) || null,
     renderState,
     renderErrorMessage: null,
     failedAt: null,
@@ -1734,6 +1771,55 @@ export async function addSongsetItem(
   );
 
   return mapRelationalSongsetItem(item, glue);
+}
+
+export async function updateSongsetEdgeCrossfade(
+  songsetId: string,
+  userId: number,
+  edit: EdgeCrossfadeEdit,
+): Promise<boolean> {
+  return mutationDb.transaction(async (tx) => {
+    // Serialize edge edits with take selection and Render submission.
+    const [owner] = await tx.select({ id: users.id }).from(users)
+      .where(eq(users.id, userId)).for("update");
+    if (!owner) return false;
+    const owned = and(eq(songsets.id, songsetId), eq(songsets.userId, userId));
+    const [row] = await tx.select({
+      settings: songsets.edgeCrossfades,
+      boundaries: songsets.boundarySettings,
+    }).from(songsets).where(owned).for("update");
+    if (!row) return false;
+
+    const items = (await loadGlueItemRows([songsetId], userId, tx)).get(songsetId) ?? [];
+    const inputs = getGlueTargetItems(items, edit.target, edit.target === "junction" ? edit.itemId : undefined);
+    if (edit.target === "junction" && !inputs?.to) return false;
+    if (crossfadeLength(row.settings, edit) === edit.milliseconds) return true;
+
+    const config = edit.target === "junction" ? undefined : row.boundaries[edit.target];
+    const candidateIds = [inputs?.from.glueActiveTakeId, ...Object.values(config?.selections ?? {})]
+      .filter((id): id is string => !!id);
+    const takes = candidateIds.length
+      ? (await tx.select().from(glueTakes).where(inArray(glueTakes.id, candidateIds))).map(takeRowFromDb)
+      : [];
+    const resolverArgs = {
+      items, takes, jobs: [],
+      quota: buildGlueQuota({ fast: [], standard: [] }),
+      cachedExcerptKeys: new Set<string>(),
+      rejectedExcerptKeys: new Set<string>(),
+    };
+    const selected = edit.target === "junction"
+      ? resolveGlueJunctions(resolverArgs).find((junction) => junction.fromItemId === edit.itemId)
+      : resolveSongsetBoundaries(resolverArgs, row.boundaries).find((boundary) => boundary.target === edit.target);
+    const now = new Date();
+    await tx.update(songsets).set({
+      edgeCrossfades: { ...row.settings, [edgeKey(edit)]: edit.milliseconds },
+      updatedAt: now,
+      // This Songset-level marker already makes boundary audio edits stale
+      // relative to submission without changing a snapshot's item timestamps.
+      ...(selected?.selectedTake ? { boundaryUpdatedAt: now } : {}),
+    }).where(owned);
+    return true;
+  });
 }
 
 export class GlueSelectionError extends Error {
@@ -2319,11 +2405,15 @@ export interface RenderGlueSnapshotEntry {
   seconds: number;
   sha256: string;
   audio_bytes: number;
+  edge_treatment_version?: 1;
+  entrance_crossfade_ms?: EdgeCrossfadeMs;
+  exit_crossfade_ms?: EdgeCrossfadeMs;
 }
 
 export interface RenderGluePlan {
   preflight: GlueRenderPreflight | null;
   snapshot: RenderGlueSnapshotEntry[];
+  durationSeconds?: number | null;
 }
 
 /** Same-bucket object operations the snapshot writer needs (spec §6). */
@@ -2520,8 +2610,12 @@ export async function createRenderGlueSnapshot(
     .select({
       id: songsetItems.id,
       position: songsetItems.position,
+      gapBeats: songsetItems.gapBeats,
+      crossfadeEnabled: songsetItems.crossfadeEnabled,
+      crossfadeDurationSeconds: songsetItems.crossfadeDurationSeconds,
       title: songs.title,
       boundarySettings: songsets.boundarySettings,
+      edgeCrossfades: songsets.edgeCrossfades,
       updatedAt: songsetItems.updatedAt,
       updatedAtPrecise: preciseTimestamp(songsetItems.updatedAt),
       glueEnabled: songsetItems.glueEnabled,
@@ -2745,7 +2839,12 @@ export async function createRenderGlueSnapshot(
         throw new Error("Glue snapshot checksum mismatch");
       }
 
+      const edges = junctionCrossfades(fromRow.edgeCrossfades, junction.fromItemId);
+      const boundary = junction.target && boundaryCrossfade(fromRow.edgeCrossfades, junction.target);
       snapshot.push({
+        edge_treatment_version: 1,
+        ...(junction.target !== "intro" ? { entrance_crossfade_ms: boundary || edges.entrance } : {}),
+        ...(junction.target !== "outro" ? { exit_crossfade_ms: boundary || edges.exit } : {}),
         ...(junction.target ? { target: junction.target } : {}),
         from_item_id: junction.fromItemId,
         from_updated_at: fromRow.updatedAtPrecise,
@@ -2782,7 +2881,24 @@ export async function createRenderGlueSnapshot(
     );
   }
 
-  return { preflight: null, snapshot };
+  if (!snapshot.length) return { preflight: null, snapshot };
+  const lengths = visible[0]?.edgeCrossfades;
+  const selectedJunctions = new Map(junctions.filter((junction) => !junction.target)
+    .map((junction) => [junction.fromItemId, junction.selectedTake]));
+  const durationSeconds = selectedDuration(
+    visible.map((row) => {
+      const take = selectedJunctions.get(row.id);
+      return toArrangementInput({
+        ...row,
+        glueTakeId: take?.id ?? null,
+        glueSeconds: take?.seconds ?? null,
+        glueEdgeMs: junctionCrossfades(lengths, row.id),
+      });
+    }),
+    junctions,
+    lengths,
+  );
+  return { preflight: null, snapshot, durationSeconds };
 }
 
 /** Throw the blocking preflight payload (logs the stable event first). */
@@ -3039,16 +3155,19 @@ export async function getSongsetRenderMetrics(
     items: items.map((row) => ({ id: row.id })),
     songCount: items.length,
     ...openingTiming(items[0], boundaries),
-    songsetDurationSeconds: withBoundaryDuration(getSongsetDurationSeconds(
+    songsetDurationSeconds: selectedDuration(
       items.map((row) => {
         const glue = glueByItemId.get(row.id);
         return toArrangementInput({
           ...row,
           glueTakeId: glue?.selectedTake?.id ?? null,
           glueSeconds: glue?.selectedTake?.seconds ?? null,
+          glueEdgeMs: junctionCrossfades(songset.edgeCrossfades, row.id),
         });
-      })
-    ), boundaries),
+      }),
+      boundaries,
+      songset.edgeCrossfades,
+    ),
   };
 }
 

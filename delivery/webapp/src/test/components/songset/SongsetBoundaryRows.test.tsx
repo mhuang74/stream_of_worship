@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { EdgeCrossfadeControls } from "@/components/songset/GlueVersionList";
 import { SongList, type SongListItem } from "@/components/songset/SongList";
 import { createSongsetAudioSession } from "@/lib/audio/songset-audio";
 import type { UseGlueSlotsResult } from "@/hooks/useGlueSlots";
@@ -98,7 +99,7 @@ function fakeGlue(): UseGlueSlotsResult {
   } as unknown as UseGlueSlotsResult;
 }
 
-function list(items: SongListItem[]) {
+function list(items: SongListItem[], edgeCrossfade?: EdgeCrossfadeControls) {
   return (
     <SongList
       items={items}
@@ -108,6 +109,7 @@ function list(items: SongListItem[]) {
         songsetId: "set",
         disabled: false,
         onSelect,
+        edgeCrossfade,
         glue: fakeGlue(),
         standardInFlight: { used: 0, limit: 6 },
       }}
@@ -140,7 +142,8 @@ describe("SongsetBoundaryRows with version slots", () => {
       destroy: vi.fn(),
     } as never);
 
-    render(list([arranged]));
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(list([arranged], { onSave, settings: {} }));
     const row = within(screen.getByTestId("songset-intro"));
     fireEvent.click(row.getByTestId("glue-toggle-intro"));
     fireEvent.click(row.getByRole("button", { name: "Use" }));
@@ -148,9 +151,22 @@ describe("SongsetBoundaryRows with version slots", () => {
 
     fireEvent.click(row.getByRole("button", { name: "Preview" }));
     expect(createSongsetAudioSession).toHaveBeenCalledWith(
-      [expect.objectContaining({ intro: take })],
-      expect.objectContaining({ endAtSeconds: 8 })
+      [expect.objectContaining({ intro: { ...take, edgeMs: 30 } })],
+      expect.objectContaining({ endAtSeconds: expect.closeTo(7.97) })
     );
     expect(startAtSeconds).toHaveBeenCalledWith(0);
+
+    const length = row.getByRole("combobox", { name: "Into the recording" });
+    expect(row.getAllByRole("combobox")).toHaveLength(1);
+    expect(length).toHaveValue("30");
+    fireEvent.change(length, { target: { value: "120" } });
+    expect(onSave).toHaveBeenCalledWith({ target: "intro", side: "exit", milliseconds: 120 });
+
+    rerender(list([arranged], { onSave, settings: { intro: 120 } }));
+    fireEvent.click(row.getByRole("button", { name: "Preview" }));
+    expect(createSongsetAudioSession).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ intro: { ...take, edgeMs: 120 } })],
+      expect.objectContaining({ endAtSeconds: expect.closeTo(7.88) })
+    );
   });
 });

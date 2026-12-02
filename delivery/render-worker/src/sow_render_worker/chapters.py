@@ -65,6 +65,7 @@ class ChaptersManifest:
     title_card_offset_seconds: float = 0.0
     songset_offset_seconds: float | None = None
     transition_windows: tuple[TransitionWindow, ...] | None = None
+    edge_treatment_version: int | None = None
 
     def to_camel_case_dict(self) -> dict:
         return dataclass_to_camel_case_dict(self)
@@ -162,6 +163,7 @@ def generate_chapters_manifest(
     offset_seconds: float = 0.0,
     songset_offset_seconds: float | None = None,
     transition_windows: tuple[TransitionWindow, ...] | None = None,
+    edge_treatment_version: int | None = None,
 ) -> ChaptersManifest:
     from .lrc_parser import parse_lrc, remap_lrc_to_clips
 
@@ -198,6 +200,7 @@ def generate_chapters_manifest(
         title_card_offset_seconds=offset_seconds,
         songset_offset_seconds=songset_offset_seconds,
         transition_windows=transition_windows,
+        edge_treatment_version=edge_treatment_version,
     )
 
 
@@ -291,6 +294,7 @@ def parse_chapters_manifest(json_str: str) -> ChaptersManifest:
         generated_at=parsed["generatedAt"],
         title_card_offset_seconds=float(parsed.get("titleCardOffsetSeconds", 0.0) or 0.0),
         songset_offset_seconds=parsed.get("songsetOffsetSeconds"),
+        edge_treatment_version=parsed.get("edgeTreatmentVersion"),
         transition_windows=tuple(
             TransitionWindow(window["startSeconds"], window["endSeconds"], window["target"])
             for window in parsed["transitionWindows"]

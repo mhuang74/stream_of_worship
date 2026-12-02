@@ -180,6 +180,9 @@ export async function POST(request: NextRequest) {
           { status: 409 }
         );
       }
+      if (err instanceof SongsetRenderValidationError && err.code === "SONGSET_TOO_LONG") {
+        return NextResponse.json({ error: err.message }, { status: 400 });
+      }
       if (
         err instanceof SongsetRenderValidationError &&
         err.code === "GLUE_SNAPSHOT_COPY_FAILED"

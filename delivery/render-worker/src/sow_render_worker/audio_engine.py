@@ -4,11 +4,15 @@ import json
 import logging
 import math
 import subprocess
+import tempfile
+import time
 import wave
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol
+
+from sow_render_worker.edge_crossfade import EdgePlan, frames, mix_edge, plan_edge, read_window, write_patch
 
 if TYPE_CHECKING:
     from sow_render_worker.arrangements import ArrangementStep
@@ -78,6 +82,8 @@ class GlueClip:
     take_id: str
     seconds: float
     checksum: str
+    entrance_ms: int | None = None
+    exit_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +106,7 @@ class ExportResult:
     glue_windows: tuple[GlueWindow, ...] = field(default_factory=tuple)
     first_lyrics_hold_start: float | None = None
     outro_start: float | None = None
+    intro_end: float | None = None
 
 
 GLUE_SECONDS_EPSILON = 0.05
@@ -226,6 +233,7 @@ def build_ffmpeg_filter_complex(
     audio_files: list[dict[str, Any]],
     normalize: bool,
     target_lufs: float = -14.0,
+    mix_rate: int | None = None,
 ) -> str:
     input_paths = _ordered_distinct_paths(audio_files)
     input_index = {path: i for i, path in enumerate(input_paths)}
@@ -259,11 +267,31 @@ def build_ffmpeg_filter_complex(
         for clip in audio_file["clips"]:
             branch = branches[clip["path"]].pop(0)
             label = f"[c{clip_index}]"
-            filter_parts.append(
-                f"{branch}atrim=start={clip['source_start_seconds']:.6f}"
-                f":end={clip['source_end_seconds']:.6f},"
-                f"asetpts=PTS-STARTPTS{label}"
+            trim = (
+                f"atrim=start={clip['source_start_seconds']:.6f}"
+                f":end={clip['source_end_seconds']:.6f}"
             )
+            if mix_rate is not None:
+                start = clip.get("source_start_frame", frames(clip["source_start_seconds"], mix_rate))
+                end = clip.get("source_end_frame", frames(clip["source_end_seconds"], mix_rate))
+                head = clip.get("mute_head", 0)
+                tail = clip.get("mute_tail", 0)
+                fmt = f"aresample={mix_rate},aformat=channel_layouts=stereo"
+                if end > start + head + tail:
+                    filters = [fmt, f"atrim=start_sample={start + head}:end_sample={end - tail}", "asetpts=PTS-STARTPTS"]
+                    if head:
+                        filters.append(f"adelay={head}S:all=1")
+                    if tail:
+                        filters.append(f"apad=pad_len={tail}")
+                    trim = ",".join(filters)
+                else:
+                    # No clean samples remain in this clip. Keep its original
+                    # length for concat and consume the corresponding input branch.
+                    filter_parts.append(f"{branch}anullsink")
+                    branch = f"anullsrc=r={mix_rate}:cl=stereo,"
+                    trim = f"atrim=end_sample={max(1, end - start)}"
+            timestamps = "N/SR/TB" if mix_rate is not None else "PTS-STARTPTS"
+            filter_parts.append(f"{branch}{trim},asetpts={timestamps}{label}")
             item_labels.append(label)
             clip_index += 1
         clip_labels.append(item_labels)
@@ -281,6 +309,8 @@ def build_ffmpeg_filter_complex(
 
         next_crossfade_ms = audio_files[i + 1]["crossfade_ms"] if i + 1 < len(audio_files) else 0
         filters: list[str] = []
+        if mix_rate is not None and len(labels) > 1:
+            filters.append("asetpts=N/SR/TB")
 
         if audio_file["crossfade_ms"] > 0:
             fade_in_dur = audio_file["crossfade_ms"] / 1000
@@ -293,7 +323,10 @@ def build_ffmpeg_filter_complex(
 
         if audio_file["start_ms"] > 0:
             delay = f"{audio_file['start_ms']:.6f}".rstrip("0").rstrip(".")
-            filters.append(f"adelay={delay}|{delay}")
+            if mix_rate is not None:
+                filters.append(f"adelay={frames(audio_file['start_ms'] / 1000, mix_rate)}S:all=1")
+            else:
+                filters.append(f"adelay={delay}|{delay}")
 
         output_label = f"a{i}"
         filter_parts.append(f"{item_label}{','.join(filters) or 'anull'}[{output_label}]")
@@ -323,7 +356,8 @@ def concatenate_audio_files(
     channels: int = 2,
     job_id: str | None = None,
 ) -> None:
-    filter_complex = build_ffmpeg_filter_complex(audio_files, normalize, target_lufs)
+    mix_rate = sample_rate if any(entry.get("edge_patch") for entry in audio_files) else None
+    filter_complex = build_ffmpeg_filter_complex(audio_files, normalize, target_lufs, mix_rate)
 
     cmd: list[str] = ["ffmpeg", "-y"]
     for path in _ordered_distinct_paths(audio_files):
@@ -344,6 +378,122 @@ def _arranged_duration_ms(item: SongsetItem) -> int | None:
     if not steps:
         return None
     return round(sum(step.duration_seconds for step in steps) * 1000)
+
+
+def _item_duration_ms(
+    item: SongsetItem, asset_fetcher: AssetFetcherProtocol, *, precise: bool,
+) -> float | None:
+    if precise and item.arrangement_steps:
+        return sum(step.duration_seconds for step in item.arrangement_steps) * 1000
+    arranged = _arranged_duration_ms(item)
+    if arranged is not None:
+        return arranged
+    if item.duration_seconds is not None:
+        duration = item.duration_seconds * 1000
+        return duration if precise else round(duration)
+    path = item.recording_hash_prefix and asset_fetcher.download_audio(item.recording_hash_prefix)
+    info = get_audio_info(path) if path else None
+    return info["duration_ms"] if info else None
+
+
+def has_edge_crossfades(
+    junctions: dict[str, GlueClip], intro: GlueClip | None, outro: GlueClip | None,
+) -> bool:
+    return any(clip and (clip.entrance_ms or clip.exit_ms) for clip in (*junctions.values(), intro, outro))
+
+
+def _edge_plans(
+    items: list[SongsetItem],
+    durations: list[float | None],
+    junctions: dict[str, GlueClip],
+    intro: GlueClip | None,
+    outro: GlueClip | None,
+) -> tuple[dict[str, tuple[EdgePlan | None, EdgePlan | None]], EdgePlan | None, EdgePlan | None]:
+    ordinary = [
+        min(get_crossfade_ms(item), durations[i] or 0) / 1000
+        if i and item.id not in junctions else 0
+        for i, item in enumerate(items)
+    ] + [0]
+
+    def capacity(i: int, *, head: bool) -> float:
+        duration = (durations[i] or 0) / 1000
+        steps = items[i].arrangement_steps
+        clip = steps[0 if head else -1].duration_seconds if steps else duration
+        return min(clip / 2, duration - ordinary[i + 1 if head else i])
+
+    plans = {
+        item.id: (
+            plan_edge(clip.entrance_ms, capacity(i - 1, head=False), clip.seconds / 2),
+            plan_edge(clip.exit_ms, clip.seconds / 2, capacity(i, head=True)),
+        )
+        for i, item in enumerate(items)
+        if i and (clip := junctions.get(item.id)) is not None
+    }
+    return (
+        plans,
+        plan_edge(intro.exit_ms, intro.seconds / 2, capacity(0, head=True)) if intro else None,
+        plan_edge(outro.entrance_ms, capacity(len(items) - 1, head=False), outro.seconds / 2)
+        if outro else None,
+    )
+
+
+def _overlap(plan: EdgePlan | None) -> float:
+    return plan.overlap_seconds if plan else 0.0
+
+
+def _replace_edges(
+    audio_files: list[dict[str, Any]],
+    edges: list[tuple[dict[str, Any], dict[str, Any], EdgePlan]],
+    directory: Path,
+    rate: int,
+) -> None:
+    if not edges:
+        return
+    started = time.monotonic()
+    # Round clip durations on the output clock. Per-source rounding would let
+    # several arranged cuts accumulate a sample gap or double up at a patch.
+    for entry in audio_files:
+        for clip in entry["clips"]:
+            start = clip["start_time_seconds"]
+            end = start + clip["source_end_seconds"] - clip["source_start_seconds"]
+            source = frames(clip["source_start_seconds"], rate)
+            clip["end_frame"] = frames(end, rate)
+            clip["source_start_frame"] = source
+            clip["source_end_frame"] = source + clip["end_frame"] - frames(start, rate)
+
+    for index, (left_file, right_file, plan) in enumerate(edges):
+        left = left_file["clips"][-1]
+        right = right_file["clips"][0]
+        left_start, left_end = left["source_start_frame"], left["source_end_frame"]
+        right_start, right_end = right["source_start_frame"], right["source_end_frame"]
+        left_count = min(frames(plan.left_seconds, rate), (left_end - left_start) // 2)
+        right_count = min(frames(plan.right_seconds, rate), (right_end - right_start) // 2)
+        if not left_count or not right_count:
+            continue
+        overlap = min(frames(plan.overlap_seconds, rate), left_count, right_count)
+        measurement = frames(0.2, rate)
+        read_left = min(left_end - left_start, max(left_count, measurement))
+        read_right = min(right_end - right_start, max(right_count, measurement))
+        left_pcm = read_window(left["path"], left_end - read_left, read_left, rate)
+        right_pcm = read_window(right["path"], right_start, read_right, rate)
+        patch = mix_edge(left_pcm, right_pcm, rate, overlap, left_count, right_count)
+        path = directory / f"edge-{index}.wav"
+        write_patch(path, patch, rate)
+        left["mute_tail"] = left_count
+        right["mute_head"] = right_count
+        # Patches have their own input branches, after the original entries,
+        # so each item's ordinary crossfade still sees the same next entry.
+        audio_files.append({
+            "edge_patch": True,
+            "start_ms": (left["end_frame"] - left_count) * 1000 / rate,
+            "duration_ms": len(patch) * 1000 / rate,
+            "crossfade_ms": 0,
+            "clips": [{"path": str(path), "source_start_seconds": 0, "source_end_seconds": len(patch) / rate}],
+        })
+    logger.info(
+        "Prepared %d Generated Transition edges in %.3fs",
+        len(edges), time.monotonic() - started,
+    )
 
 
 def generate_songset_audio(
@@ -376,6 +526,11 @@ def generate_songset_audio(
 
     audio_files: list[dict[str, Any]] = []
 
+    versioned = has_edge_crossfades(glue_clips, intro, outro)
+    durations = [_item_duration_ms(item, asset_fetcher, precise=versioned) for item in items]
+    edge_plans, intro_exit, outro_entrance = _edge_plans(items, durations, glue_clips, intro, outro)
+    edges: list[tuple[dict[str, Any], dict[str, Any], EdgePlan]] = []
+
     for i, item in enumerate(items):
         if progress_callback:
             progress_callback(current_step, total_steps)
@@ -395,29 +550,9 @@ def generate_songset_audio(
             raise ValueError(f"Could not get audio for recording {item.recording_hash_prefix}")
 
         arrangement_steps = item.arrangement_steps
-        arranged_duration_ms = _arranged_duration_ms(item)
-        if arranged_duration_ms is not None:
-            duration_ms = arranged_duration_ms
-            logger.info(
-                "[%s] Audio: song %d arranged duration - steps=%d duration=%.1fs",
-                job_id or "unknown", i + 1, len(arrangement_steps or ()),
-                duration_ms / 1000.0,
-            )
-        elif item.duration_seconds is not None:
-            duration_ms = round(item.duration_seconds * 1000)
-            logger.info(
-                "[%s] Audio: song %d duration from DB - duration=%.1fs",
-                job_id or "unknown", i + 1, item.duration_seconds,
-            )
-        else:
-            info = get_audio_info(audio_path)
-            if not info:
-                raise ValueError(f"Could not probe audio file: {audio_path}")
-            duration_ms = info["duration_ms"]
-            logger.info(
-                "[%s] Audio: song %d probed (no DB duration) - duration=%.1fs",
-                job_id or "unknown", i + 1, duration_ms / 1000.0,
-            )
+        duration_ms = durations[i]
+        if duration_ms is None:
+            raise ValueError(f"Could not probe audio file: {audio_path}")
 
         glue_clip: GlueClip | None = None
         if i > 0 and item.id in glue_clips:
@@ -435,12 +570,13 @@ def generate_songset_audio(
             job_id or "unknown", i + 1, duration_ms / 1000.0, gap_ms, crossfade_ms,
         )
 
+        entrance, exit_edge = edge_plans.get(item.id, (None, None))
         glue_start_ms: float | None = None
         if i == 0:
             start_time_ms = 0
         elif glue_clip is not None:
-            glue_start_ms = current_time_ms
-            start_time_ms = current_time_ms + glue_clip.seconds * 1000.0
+            glue_start_ms = current_time_ms - _overlap(entrance) * 1000
+            start_time_ms = glue_start_ms + (glue_clip.seconds - _overlap(exit_edge)) * 1000
         else:
             start_time_ms = max(0, current_time_ms + gap_ms - crossfade_ms)
 
@@ -480,13 +616,13 @@ def generate_songset_audio(
         segments.append(segment_info)
 
         if glue_clip is not None and glue_start_ms is not None:
-            glue_windows.append(
-                GlueWindow(
+            if start_time_ms > glue_start_ms + _overlap(entrance) * 1000:
+                glue_windows.append(GlueWindow(
                     to_item_id=item.id,
-                    start_seconds=glue_start_ms / 1000.0,
+                    start_seconds=glue_start_ms / 1000.0 + _overlap(entrance),
                     end_seconds=start_time_ms / 1000.0,
-                )
-            )
+                ))
+            outgoing = audio_files[-1]
             audio_files.append(
                 {
                     "path": glue_clip.path,
@@ -505,6 +641,9 @@ def generate_songset_audio(
                     ],
                 }
             )
+
+            if entrance:
+                edges.append((outgoing, audio_files[-1], entrance))
 
         current_time_ms = start_time_ms + duration_ms
         audio_files.append(
@@ -527,6 +666,8 @@ def generate_songset_audio(
             }
         )
 
+        if exit_edge:
+            edges.append((audio_files[-2], audio_files[-1], exit_edge))
         if progress_callback:
             progress_callback(current_step, total_steps)
         current_step += 1
@@ -534,7 +675,7 @@ def generate_songset_audio(
     lead_in_seconds = 0.0
     if lead_in_resolver is not None:
         lead_in_seconds = max(0.0, lead_in_resolver(tuple(segments)))
-    shift_seconds = lead_in_seconds + opening_silence_seconds + (intro.seconds if intro else 0)
+    shift_seconds = lead_in_seconds + opening_silence_seconds + (intro.seconds - _overlap(intro_exit) if intro else 0)
     if shift_seconds > 0:
         shift_ms = shift_seconds * 1000
         shifted_segments: list[AudioSegmentInfo] = []
@@ -568,8 +709,10 @@ def generate_songset_audio(
 
     current_time_ms = max(entry["start_ms"] + entry["duration_ms"] for entry in audio_files)
     outro_start = current_time_ms / 1000 if outro else None
+    intro_end = lead_in_seconds + intro.seconds - _overlap(intro_exit) if intro else None
     for direction, boundary, start in (
-        ("intro", intro, lead_in_seconds), ("outro", outro, outro_start)
+        ("intro", intro, lead_in_seconds),
+        ("outro", outro, outro_start - _overlap(outro_entrance) if outro_start is not None else None)
     ):
         if boundary is None or start is None:
             continue
@@ -586,10 +729,14 @@ def generate_songset_audio(
             }],
         }
         if direction == "intro":
+            if intro_exit:
+                edges.append((placement, audio_files[0], intro_exit))
             audio_files.insert(0, placement)
         else:
+            if outro_entrance:
+                edges.append((audio_files[-1], placement, outro_entrance))
             audio_files.append(placement)
-            current_time_ms += boundary.seconds * 1000
+            current_time_ms += (boundary.seconds - _overlap(outro_entrance)) * 1000
 
     output_dir = Path(output_path).parent
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -600,16 +747,18 @@ def generate_songset_audio(
         len(_ordered_distinct_paths(audio_files)), output_path,
     )
 
-    concatenate_audio_files(
-        audio_files,
-        output_path,
-        normalize=normalize,
-        target_lufs=target_lufs,
-        output_bitrate=output_bitrate,
-        sample_rate=sample_rate,
-        channels=channels,
-        job_id=job_id,
-    )
+    with tempfile.TemporaryDirectory(prefix="sow-edge-") as patch_dir:
+        _replace_edges(audio_files, edges, Path(patch_dir), sample_rate)
+        concatenate_audio_files(
+            audio_files,
+            output_path,
+            normalize=normalize,
+            target_lufs=target_lufs,
+            output_bitrate=output_bitrate,
+            sample_rate=sample_rate,
+            channels=channels,
+            job_id=job_id,
+        )
 
     logger.info(
         "[%s] Audio: concatenation complete, total duration=%.1fs, %d segments",
@@ -629,6 +778,7 @@ def generate_songset_audio(
         glue_windows=tuple(glue_windows),
         first_lyrics_hold_start=first_lyrics_hold_start,
         outro_start=outro_start,
+        intro_end=intro_end,
     )
 
 
@@ -636,6 +786,9 @@ def calculate_total_duration(
     items: list[SongsetItem],
     asset_fetcher: AssetFetcherProtocol,
     glue_clips: dict[str, GlueClip] | None = None,
+    *,
+    intro: GlueClip | None = None,
+    outro: GlueClip | None = None,
 ) -> float:
     """Total mix duration: the last item's end on the arranged timeline.
 
@@ -646,25 +799,18 @@ def calculate_total_duration(
     duration, so the total is taken from the end point the mix actually
     reaches.
     """
+    if not items:
+        return 0.0
     glue_clips = glue_clips or {}
     previous_end_ms = 0
     max_end_ms: float = 0
 
+    versioned = has_edge_crossfades(glue_clips, intro, outro)
+    durations = [_item_duration_ms(item, asset_fetcher, precise=versioned) for item in items]
+    plans, intro_exit, outro_entrance = _edge_plans(items, durations, glue_clips, intro, outro)
     for i, item in enumerate(items):
-        arranged_duration_ms = _arranged_duration_ms(item)
-        if arranged_duration_ms is not None:
-            duration_ms: int = arranged_duration_ms
-        elif item.duration_seconds is not None:
-            duration_ms = round(item.duration_seconds * 1000)
-        elif item.recording_hash_prefix:
-            audio_path = asset_fetcher.download_audio(item.recording_hash_prefix)
-            if not audio_path:
-                continue
-            info = get_audio_info(audio_path)
-            if not info:
-                continue
-            duration_ms = info["duration_ms"]
-        else:
+        duration_ms = durations[i]
+        if duration_ms is None:
             continue
 
         if i == 0:
@@ -672,7 +818,8 @@ def calculate_total_duration(
         elif item.id in glue_clips:
             glue_clip = glue_clips[item.id]
             _validate_glue_clip(glue_clip, to_item_id=item.id)
-            start_ms = previous_end_ms + glue_clip.seconds * 1000.0
+            entrance, exit_edge = plans[item.id]
+            start_ms = previous_end_ms + (glue_clip.seconds - _overlap(entrance) - _overlap(exit_edge)) * 1000
         else:
             gap_ms = calculate_gap_ms(item, item.tempo_bpm)
             crossfade_ms = min(get_crossfade_ms(item), duration_ms)
@@ -682,4 +829,4 @@ def calculate_total_duration(
         previous_end_ms = end_ms
         max_end_ms = max(max_end_ms, end_ms)
 
-    return max_end_ms / 1000.0
+    return max_end_ms / 1000.0 - _overlap(intro_exit) - _overlap(outro_entrance)

@@ -57,6 +57,7 @@ export interface ChaptersManifest {
   titleCardOffsetSeconds?: number;
   songsetOffsetSeconds?: number;
   transitionWindows?: RenderedTransitionWindow[];
+  edgeTreatmentVersion?: 1;
 }
 
 export interface RenderedTransitionWindow {
@@ -389,6 +390,7 @@ export function normalizeChaptersManifest(data: unknown): ChaptersManifest {
       (raw.title_card_offset_seconds as number) ??
       0,
     ...(typeof raw.songsetOffsetSeconds === "number" ? { songsetOffsetSeconds: raw.songsetOffsetSeconds } : {}),
+    ...(raw.edgeTreatmentVersion === 1 ? { edgeTreatmentVersion: 1 as const } : {}),
     ...(Array.isArray(raw.transitionWindows) ? {
       transitionWindows: raw.transitionWindows.filter((window): window is RenderedTransitionWindow =>
         window && typeof window.startSeconds === "number" && typeof window.endSeconds === "number" &&

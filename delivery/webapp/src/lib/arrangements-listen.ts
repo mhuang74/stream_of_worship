@@ -1,3 +1,4 @@
+import { boundaryCrossfade, junctionCrossfades, type EdgeCrossfades } from "@/lib/glue/edge-crossfade";
 // Client-safe payload mapper for the Songset audition player.
 //
 // The player only ever sees the JSON returned by `GET /api/songsets/{id}`.
@@ -38,6 +39,7 @@ export interface ListenSongsetItemPayload {
 export function toListenTimelineSources(
   items: ListenSongsetItemPayload[],
   boundaries?: readonly ResolvedSongsetBoundary[],
+  edgeCrossfades?: EdgeCrossfades,
 ): TimelineItemSource[] {
   const intro = boundaries?.find((boundary) => boundary.target === "intro")?.selectedTake;
   const outro = boundaries?.find((boundary) => boundary.target === "outro")?.selectedTake;
@@ -52,10 +54,11 @@ export function toListenTimelineSources(
     recordingDurationSeconds: item.recording?.durationSeconds ?? null,
     glueTakeId: item.glueTakeId ?? null,
     glueSeconds: item.glueSeconds ?? null,
+    ...(edgeCrossfades ? { glueEdgeMs: junctionCrossfades(edgeCrossfades, item.id) } : {}),
     recordingSections: item.recording?.sections ?? null,
     recordingBeats: item.recording?.beats ?? null,
-    ...(index === 0 && intro ? { intro: { id: intro.id, seconds: intro.seconds } } : {}),
-    ...(index === items.length - 1 && outro ? { outro: { id: outro.id, seconds: outro.seconds } } : {}),
+    ...(index === 0 && intro ? { intro: { id: intro.id, seconds: intro.seconds, ...(edgeCrossfades ? { edgeMs: boundaryCrossfade(edgeCrossfades, "intro") } : {}) } } : {}),
+    ...(index === items.length - 1 && outro ? { outro: { id: outro.id, seconds: outro.seconds, ...(edgeCrossfades ? { edgeMs: boundaryCrossfade(edgeCrossfades, "outro") } : {}) } } : {}),
   }));
 }
 

@@ -29,6 +29,20 @@ describe("buildGluePreviewWindow", () => {
     expect(clip?.leadInSeconds).toBe(2);
   });
 
+  it("keeps the Recording context fixed as the overlap length changes", () => {
+    const outgoing = { startSeconds: 40, endSeconds: 100, tempoBpm: 120 };
+    for (const overlap of [0.03, 0.12]) {
+      const incoming = { startSeconds: 104 - 2 * overlap, endSeconds: 200, tempoBpm: 120 };
+      const clip = buildGluePreviewWindow({
+        glue: { startSeconds: 100 - overlap, endSeconds: 104 - overlap },
+        outgoing,
+        incoming,
+      });
+      expect(clip?.startSeconds).toBe(98);
+      expect(clip!.endSeconds - incoming.startSeconds).toBe(2);
+    }
+  });
+
   it("clamps to the two songs that own the junction", () => {
     const clip = buildGluePreviewWindow({
       glue: { startSeconds: 45, endSeconds: 49 },

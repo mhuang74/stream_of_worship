@@ -1,3 +1,4 @@
+import type { EdgeCrossfades } from "@/lib/glue/edge-crossfade";
 import {
   pgTable,
   text,
@@ -193,6 +194,7 @@ export const songsets = pgTable("songsets", {
   name: text("name").notNull(),
   description: text("description"),
   boundarySettings: jsonb("boundary_settings").$type<SongsetBoundarySettings>().default({}).notNull(),
+  edgeCrossfades: jsonb("edge_crossfades").$type<EdgeCrossfades>().default({}).notNull(),
   boundaryUpdatedAt: timestamp("boundary_updated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),

@@ -1,3 +1,5 @@
+import { planEdge, type EdgeCrossfadeMs, type EdgePlan } from "./glue/edge-crossfade";
+
 // Canonical arrangement/timing vocabulary for the Song Arrangement Editor
 // (issue #282, spec: specs/song_arrangement_editor.md §1).
 //
@@ -69,6 +71,8 @@ export interface TimelineGlueWindow {
   startSeconds: number;
   endSeconds: number;
   target?: "intro" | "outro";
+  entrance?: EdgePlan;
+  exit?: EdgePlan;
 }
 
 export interface ArrangementTimeline {
@@ -89,11 +93,12 @@ export interface ArrangementItemInput {
   glueTakeId?: string | null;
   /** Effective staged Glue seconds for the outgoing junction. */
   glueSeconds?: number | null;
+  glueEdgeMs?: { entrance: EdgeCrossfadeMs; exit: EdgeCrossfadeMs };
+  intro?: { id: string; seconds: number; edgeMs?: EdgeCrossfadeMs };
+  outro?: { id: string; seconds: number; edgeMs?: EdgeCrossfadeMs };
 }
 
 export interface TimelineItemSource extends ArrangementItemInput {
-  intro?: { id: string; seconds: number };
-  outro?: { id: string; seconds: number };
   itemId: string;
   recordingHashPrefix: string | null;
   /** Current parsed analysis (recordings.sections); undefined = caller has none. */
@@ -487,52 +492,63 @@ interface ItemLayout {
   gapBeforeSeconds: number;
   crossfadeSeconds: number;
   /** Take and window of the Glue played into this item; null = no Glue. */
-  glueWindowBefore: { takeId: string; startSeconds: number; endSeconds: number } | null;
+  glueWindowBefore: TimelineGlueWindow | null;
 }
 
-// Single layout definition shared by durations and the preview timeline.
-// Mirrors audio_engine.generate_songset_audio: item zero starts at 0 with no
-// gap/crossfade; later items start at max(0, previousEnd + gap - crossfade)
-// with the incoming item owning the fade and the crossfade clamped by its own
-// arranged duration.
-//
-// A Glue at the preceding Junction replaces that Junction's ordinary
-// transition entirely: gap and crossfade become zero, the Glue occupies
-// [previousEnd, previousEnd + glueSeconds], and this item starts after the
-// staged seconds. Every later start, Lyric, Section Label, chapter, and
-// duration therefore shifts by exactly the staged audio. Whole-Songset
-// duration = the last item's end time.
-function layoutSongsetItems(
-  items: ArrangementItemInput[],
-): { layouts: ItemLayout[]; totalSeconds: number | null } {
-  let previousEnd = 0;
-  let allDurationsKnown = true;
+// Reserve half of each adjacent clip for each edge. Shorten that reservation
+// if an ordinary crossfade at the opposite end of the item reaches into it.
+function edgeCapacity(item: ArrangementItemInput, duration: number, head: boolean, ordinaryFade: number) {
+  const parsed = parseSongArrangement(item.arrangementSteps ?? null);
+  const steps = parsed.present && !("invalid" in parsed) ? parsed.arrangement.steps : undefined;
+  const step = head ? steps?.[0] : steps?.at(-1);
+  const clip = step ? step.endSeconds - step.startSeconds : duration;
+  return Math.min(clip / 2, duration - ordinaryFade);
+}
+
+function layoutSongsetItems(items: ArrangementItemInput[]) {
+  const durations = items.map(getItemDurationSeconds);
+  const ordinaryFades = items.map((item, i) => i === 0 || effectiveGlueOutgoing(items[i - 1])
+    ? 0 : crossfadeSecondsFor(item, durations[i] ?? 0));
+  const intro = items[0]?.intro;
+  const outro = items.at(-1)?.outro;
+  const introExit = intro && planEdge(intro.edgeMs, intro.seconds / 2,
+    edgeCapacity(items[0], durations[0] ?? 0, true, ordinaryFades[1] ?? 0));
+  const firstStart = (intro?.seconds ?? 0) - (introExit?.overlapSeconds ?? 0);
+  let previousEnd = firstStart;
   const layouts: ItemLayout[] = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    const itemDurationSeconds = getItemDurationSeconds(item);
-    if (itemDurationSeconds === null) allDurationsKnown = false;
-    const glueBefore = i === 0 ? null : effectiveGlueOutgoing(items[i - 1]);
-    const glueWindowBefore =
-      glueBefore === null
-        ? null
-        : {
-            takeId: glueBefore.takeId,
-            startSeconds: previousEnd,
-            endSeconds: previousEnd + glueBefore.seconds,
-          };
+    const itemDurationSeconds = durations[i];
+    const previous = items[i - 1];
+    const glueBefore = effectiveGlueOutgoing(previous);
+    let glueWindowBefore: TimelineGlueWindow | null = i === 0 && intro
+      ? { takeId: intro.id, startSeconds: 0, endSeconds: intro.seconds, target: "intro",
+          ...(introExit ? { exit: introExit } : {}) }
+      : null;
+    if (glueBefore) {
+      const entrance = planEdge(previous.glueEdgeMs?.entrance,
+        edgeCapacity(previous, durations[i - 1] ?? 0, false, ordinaryFades[i - 1]),
+        glueBefore.seconds / 2);
+      const exit = planEdge(previous.glueEdgeMs?.exit, glueBefore.seconds / 2,
+        edgeCapacity(item, itemDurationSeconds ?? 0, true, ordinaryFades[i + 1] ?? 0));
+      const startSeconds = previousEnd - (entrance?.overlapSeconds ?? 0);
+      glueWindowBefore = {
+        takeId: glueBefore.takeId,
+        startSeconds,
+        endSeconds: startSeconds + glueBefore.seconds,
+        ...(entrance ? { entrance } : {}),
+        ...(exit ? { exit } : {}),
+      };
+    }
     const gapBeforeSeconds =
       i === 0 || glueWindowBefore !== null ? 0 : calculateGapSeconds(item);
-    const crossfadeSeconds =
-      i === 0 || glueWindowBefore !== null
-        ? 0
-        : crossfadeSecondsFor(item, itemDurationSeconds ?? 0);
+    const crossfadeSeconds = ordinaryFades[i];
     const startSeconds =
       i === 0
-        ? 0
+        ? previousEnd
         : glueWindowBefore !== null
-          ? glueWindowBefore.endSeconds
-          : Math.max(0, previousEnd + gapBeforeSeconds - crossfadeSeconds);
+          ? glueWindowBefore.endSeconds - (glueWindowBefore.exit?.overlapSeconds ?? 0)
+          : Math.max(firstStart, previousEnd + gapBeforeSeconds - crossfadeSeconds);
     previousEnd = startSeconds + (itemDurationSeconds ?? 0);
     layouts.push({
       itemDurationSeconds,
@@ -542,7 +558,18 @@ function layoutSongsetItems(
       glueWindowBefore,
     });
   }
-  return { layouts, totalSeconds: allDurationsKnown ? previousEnd : null };
+  const arrangedEnd = layouts.reduce((end, item) => Math.max(end,
+    item.startSeconds + (item.itemDurationSeconds ?? 0)), 0);
+  const last = items.length - 1;
+  const outroEntrance = outro && Math.abs(arrangedEnd - previousEnd) < 1e-9 ? planEdge(outro.edgeMs,
+    edgeCapacity(items[last], durations[last] ?? 0, false, ordinaryFades[last]), outro.seconds / 2) : undefined;
+  const outroStart = Math.max(arrangedEnd, previousEnd) - (outroEntrance?.overlapSeconds ?? 0);
+  const outroWindow: TimelineGlueWindow | undefined = outro && {
+    takeId: outro.id, startSeconds: outroStart, endSeconds: outroStart + outro.seconds, target: "outro",
+    ...(outroEntrance ? { entrance: outroEntrance } : {}),
+  };
+  return { layouts, outroWindow, totalSeconds: outroWindow?.endSeconds ?? arrangedEnd,
+    allDurationsKnown: durations.every((duration) => duration !== null) };
 }
 
 // Whole-Songset selected-audio total = last item's end time (the single
@@ -551,7 +578,8 @@ function layoutSongsetItems(
 export function getSongsetDurationSeconds(
   items: ArrangementItemInput[],
 ): number | null {
-  return layoutSongsetItems(items).totalSeconds;
+  const layout = layoutSongsetItems(items);
+  return layout.allDurationsKnown ? layout.totalSeconds : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -561,13 +589,10 @@ export function getSongsetDurationSeconds(
 export function buildArrangementTimeline(
   items: TimelineItemSource[],
 ): ArrangementTimeline {
-  const { layouts } = layoutSongsetItems(items);
-  const intro = items[0]?.intro;
-  const outro = items.at(-1)?.outro;
-  const introSeconds = intro?.seconds ?? 0;
+  const { layouts, outroWindow, totalSeconds } = layoutSongsetItems(items);
   const timelineItems: ArrangementTimelineItem[] = items.map((item, index) => {
     const layout = layouts[index];
-    const startSeconds = layout.startSeconds + introSeconds;
+    const startSeconds = layout.startSeconds;
     const durationSeconds = layout.itemDurationSeconds ?? 0;
     const parsed = parseSongArrangement(item.arrangementSteps ?? null);
     const arrangement =
@@ -604,13 +629,7 @@ export function buildArrangementTimeline(
       }
     }
 
-    const glueWindowBefore: TimelineGlueWindow | null = index === 0 && intro
-      ? { takeId: intro.id, startSeconds: 0, endSeconds: introSeconds, target: "intro" }
-      : layout.glueWindowBefore && {
-          ...layout.glueWindowBefore,
-          startSeconds: layout.glueWindowBefore.startSeconds + introSeconds,
-          endSeconds: layout.glueWindowBefore.endSeconds + introSeconds,
-        };
+    const { glueWindowBefore } = layout;
     return {
       itemId: item.itemId,
       recordingHashPrefix: item.recordingHashPrefix,
@@ -628,18 +647,14 @@ export function buildArrangementTimeline(
   });
 
   const last = timelineItems.at(-1);
-  const arrangedEnd = timelineItems.reduce(
-    (end, item) => Math.max(end, item.startSeconds + item.durationSeconds), 0
-  );
-  if (last && outro) last.glueWindowAfter = {
-    takeId: outro.id,
-    startSeconds: arrangedEnd,
-    endSeconds: arrangedEnd + outro.seconds,
-    target: "outro",
-  };
+  if (last && outroWindow) last.glueWindowAfter = outroWindow;
+  return { items: timelineItems, totalSeconds };
+}
+
+export function glueVisualWindow(window: TimelineGlueWindow) {
   return {
-    items: timelineItems,
-    totalSeconds: arrangedEnd + (outro?.seconds ?? 0),
+    startSeconds: window.startSeconds + (window.entrance?.overlapSeconds ?? 0),
+    endSeconds: window.endSeconds - (window.exit?.overlapSeconds ?? 0),
   };
 }
 

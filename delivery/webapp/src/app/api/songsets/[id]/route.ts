@@ -1,13 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { getSongsetEditorData, updateSongset } from "@/lib/db/songsets";
+import { getSongsetEditorData, updateSongset, updateSongsetEdgeCrossfade } from "@/lib/db/songsets";
 import { deleteSongsetWithGlue } from "@/lib/glue/cleanup";
 import { GlueJobRequestError } from "@/lib/glue/errors";
 import { z } from "zod";
 
+const milliseconds = z.union([z.literal(30), z.literal(120)]);
+const edgeCrossfade = z.discriminatedUnion("target", [
+  z.object({ target: z.literal("intro"), side: z.literal("exit"), milliseconds }).strict(),
+  z.object({ target: z.literal("outro"), side: z.literal("entrance"), milliseconds }).strict(),
+  z.object({
+    target: z.literal("junction"),
+    itemId: z.string().min(1).max(255),
+    side: z.enum(["entrance", "exit"]),
+    milliseconds,
+  }).strict(),
+]);
+
 const updateSongsetSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   description: z.string().max(1000).optional(),
+  edgeCrossfade: edgeCrossfade.optional(),
   boundary: z
     .object({
       target: z.enum(["intro", "outro"]),
@@ -15,7 +28,10 @@ const updateSongsetSchema = z.object({
     })
     .strict()
     .optional(),
-});
+}).refine(({ edgeCrossfade, boundary, name, description }) =>
+  !edgeCrossfade || (boundary === undefined && name === undefined && description === undefined),
+  "Send an Edge Crossfade edit on its own",
+);
 
 export async function GET(
   request: NextRequest,
@@ -77,6 +93,15 @@ export async function PATCH(
     }
 
     const { id } = await params;
+    if (parsed.data.edgeCrossfade) {
+      const userId = Number(session.user.id);
+      if (!(await updateSongsetEdgeCrossfade(id, userId, parsed.data.edgeCrossfade))) {
+        return NextResponse.json({ error: "Generated Transition location not found" }, { status: 404 });
+      }
+      return NextResponse.json(await getSongsetEditorData(id, userId), {
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
     if (parsed.data.boundary) {
       const { target, ...patch } = parsed.data.boundary;
       if (

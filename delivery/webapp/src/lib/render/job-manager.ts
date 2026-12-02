@@ -3,12 +3,14 @@ import { mutationDb } from "@/db/mutation-db";
 import { renderJobs, songsets } from "@/db/schema";
 import { eq, and, lt, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { normalizeFontFamily } from "@/lib/constants";
+import { arrangedVideoLeadIn } from "@/lib/render/opening-timing";
+import { normalizeFontFamily, SONGSET_MAX_DURATION_SECONDS } from "@/lib/constants";
 import { createR2ClientFromEnv } from "@/lib/r2/client";
 import {
   createRenderGlueSnapshot,
   getSongsetRenderMetrics,
   requireGlueRenderReady,
+  SongsetRenderValidationError,
 } from "@/lib/db/songsets";
 
 export type RenderPhase =
@@ -139,19 +141,9 @@ export async function createRenderJob(
 ): Promise<RenderJob> {
   await recoverOrphanedJobs();
 
-  // Owner-scoped items + arranged selected-audio duration, with full analysis
-  // validation for every non-NULL arrangement (spec §2.7). Missing Songsets
-  // throw the same "Songset not found or access denied" message as before.
   const metrics = await getSongsetRenderMetrics(input.songsetId, userId);
 
-  const songCount = metrics.songCount;
-  const songsetDurationSeconds =
-    metrics.songsetDurationSeconds == null
-      ? null
-      : Math.round(metrics.songsetDurationSeconds) || null;
-
   const id = nanoid();
-  const now = new Date();
 
   // Revalidate the selected Glue takes and freeze their snapshot inside the
   // same transaction that writes the job: a later take selection can never
@@ -161,6 +153,17 @@ export async function createRenderJob(
     const gluePlan = await createRenderGlueSnapshot(tx, input.songsetId, userId, id);
     requireGlueRenderReady(input.songsetId, userId, gluePlan.preflight, "create");
     snapshotCopied = gluePlan.snapshot.length > 0;
+    const duration = gluePlan.durationSeconds === undefined
+      ? metrics.songsetDurationSeconds
+      : gluePlan.durationSeconds;
+    if (duration != null && duration + arrangedVideoLeadIn(metrics, input) > SONGSET_MAX_DURATION_SECONDS) {
+      throw new SongsetRenderValidationError(
+        "SONGSET_TOO_LONG",
+        `Songset exceeds maximum duration of ${Math.floor(SONGSET_MAX_DURATION_SECONDS / 60)} minutes`,
+      );
+    }
+    const songsetDurationSeconds = duration == null ? null : Math.round(duration) || null;
+    const now = new Date();
 
     const [inserted] = await tx
       .insert(renderJobs)
@@ -191,7 +194,7 @@ export async function createRenderJob(
             : null,
         glueTransitions:
           gluePlan.snapshot.length > 0 ? JSON.stringify(gluePlan.snapshot) : null,
-        songCount,
+        songCount: metrics.songCount,
         songsetDurationSeconds,
         createdAt: now,
         updatedAt: now,

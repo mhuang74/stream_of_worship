@@ -23,6 +23,7 @@ import {
   type TimelineItemSource,
   type TimelineGlueWindow,
 } from "@/lib/arrangements";
+import { mixEdge, type EdgePlan, type Stereo } from "@/lib/glue/edge-crossfade";
 import { getAudioContext } from "@/lib/audio/audio-context";
 import {
   fetchAudioBytes,
@@ -243,6 +244,35 @@ export function createSongsetAudioSession(
   // Decoded Glue buffers keyed by immutable take id. `failedGlueTakes` stops
   // repeated fetches for a take that already failed locally; the hook rebuilds
   // the timeline without those takes.
+  interface Edge {
+    window: TimelineGlueWindow;
+    plan: EdgePlan;
+    side: "entrance" | "exit";
+    at: number;
+  }
+  const glueOwner = new Map<TimelineGlueWindow, number>();
+  const glueByItem = timeline.items.map(() => [] as TimelineGlueWindow[]);
+  const edgesByItem = timeline.items.map(() => [] as Edge[]);
+  for (const [index, item] of timeline.items.entries()) {
+    for (const window of [item.glueWindowBefore, item.glueWindowAfter]) {
+      if (!window) continue;
+      const outgoing = window.target === "outro" ? index : index - 1;
+      glueOwner.set(window, index);
+      glueByItem[window.entrance ? outgoing : index].push(window);
+      if (window.entrance) edgesByItem[outgoing].push({
+        window, plan: window.entrance, side: "entrance",
+        at: window.startSeconds + window.entrance.overlapSeconds,
+      });
+      if (window.exit) edgesByItem[index].push({
+        window, plan: window.exit, side: "exit", at: window.endSeconds,
+      });
+    }
+  }
+  const patches = new Map<Edge, AudioBuffer>();
+  function patchStart(edge: Edge) {
+    return edge.at - edge.plan.leftSeconds;
+  }
+
   const preparedGlue = new Map<string, AudioBuffer>();
   const glueInFlight = new Map<string, Promise<void>>();
   const failedGlueTakes = new Set<string>();
@@ -287,10 +317,9 @@ export function createSongsetAudioSession(
     if (!playing || startedAtContextTime === null || context === null) {
       return clamp(position, 0, totalSeconds);
     }
-    return clamp(
-      startPosition + (context.currentTime - startedAtContextTime),
-      0,
-      totalSeconds,
+    return Math.min(
+      clamp(startPosition + (context.currentTime - startedAtContextTime), 0, totalSeconds),
+      nextUnpreparedEdge(),
     );
   }
 
@@ -386,13 +415,12 @@ export function createSongsetAudioSession(
       if (candidate === index || candidate === currentIndex) continue;
       const candidateItem = timeline.items[candidate];
       if (!candidateItem) continue;
-      if (
-        candidateItem.startSeconds + candidateItem.durationSeconds > atSeconds
-      ) {
+      if (audibleEnd(candidate) > atSeconds) {
         continue;
       }
       retained -= storedSeconds(candidate);
       prepared.delete(candidate);
+      for (const edge of edgesByItem[candidate]) patches.delete(edge);
       const graph = scheduledGraphs.get(candidate);
       if (graph) {
         teardownItemGraph(graph);
@@ -433,60 +461,57 @@ export function createSongsetAudioSession(
     const graph: ScheduledGraph = { sources: [], gains: [gainIn, gainOut] };
     scheduledGraphs.set(index, graph);
 
-    // The Glue plays on a neutral gain: its 20 ms fades and gain staging were
-    // baked into the staged WAV, so no extra envelope is applied. A seek that
-    // lands inside the window keeps the correct buffer offset.
-    for (const glueWindow of [item.glueWindowBefore, item.glueWindowAfter]) {
-      if (!glueWindow || glueWindow.endSeconds <= atSeconds) continue;
-      const glueBuffer = preparedGlue.get(glueWindow.takeId);
-      if (glueBuffer) {
-        const glueGain = ctx.createGain();
-        glueGain.gain.setValueAtTime(1, originContextTime);
-        glueGain.connect(ctx.destination);
-        const source = ctx.createBufferSource();
-        source.buffer = glueBuffer;
-        source.connect(glueGain);
-        const windowStart = Math.max(atSeconds, glueWindow.startSeconds);
-        const duration = Math.min(glueWindow.endSeconds, totalSeconds) - windowStart;
-        if (duration > 0) {
-          source.start(
-            originContextTime +
-              Math.max(0, glueWindow.startSeconds - atSeconds),
-            clamp(atSeconds - glueWindow.startSeconds, 0, glueBuffer.duration),
-            duration,
-          );
-          graph.sources.push(source);
-          graph.gains.push(glueGain);
-        } else {
-          source.disconnect();
-          glueGain.disconnect();
-        }
-      }
-    }
-
-    for (let clipIndex = 0; clipIndex < storedClips.length; clipIndex++) {
-      const clip = item.clips[clipIndex];
-      const stored = storedClips[clipIndex];
-      if (!clip || !stored) continue;
-      if (clip.endSeconds <= atSeconds) continue;
-      const duration = Math.min(clip.endSeconds, totalSeconds) - Math.max(atSeconds, clip.startSeconds);
-      if (duration <= 0) continue;
-
+    function schedule(
+      buffer: AudioBuffer, start: number, end: number, bufferStart: number, destination: AudioNode,
+    ) {
+      const from = Math.max(atSeconds, start);
+      const offset = clamp(bufferStart + (from - start), 0, buffer.duration);
+      const duration = Math.min(end, totalSeconds) - from;
+      if (duration <= 0) return;
       const source = ctx.createBufferSource();
-      source.buffer = stored.buffer;
-      source.connect(gainIn);
-      const when =
-        originContextTime + Math.max(0, clip.startSeconds - atSeconds);
-      // `stored.buffer` is a copy of this clip alone, so the start offset is
-      // relative to the clip, not to the source Recording.
-      const offset = clamp(
-        Math.max(0, atSeconds - clip.startSeconds),
-        0,
-        stored.buffer.duration,
-      );
-      source.start(when, offset, duration);
+      source.buffer = buffer;
+      source.connect(destination);
+      source.start(originContextTime + (from - atSeconds), offset, duration);
       graph.sources.push(source);
     }
+
+    for (const window of glueByItem[index]) {
+      const buffer = preparedGlue.get(window.takeId);
+      if (!buffer) continue;
+      const head = window.entrance?.rightSeconds ?? 0;
+      const tail = window.exit?.leftSeconds ?? 0;
+      schedule(buffer, window.startSeconds + head, window.endSeconds - tail, head, ctx.destination);
+    }
+
+    const { head, tail } = edgeTrims(index);
+    for (const [clipIndex, clip] of storedClips.entries()) {
+      const trimHead = clipIndex === 0 ? head : 0;
+      const trimTail = clipIndex === storedClips.length - 1 ? tail : 0;
+      schedule(clip.buffer, clip.startSeconds + trimHead, clip.endSeconds - trimTail, trimHead, gainIn);
+    }
+    for (const edge of edgesByItem[index]) {
+      const patch = patches.get(edge);
+      if (!patch) continue;
+      const start = patchStart(edge);
+      schedule(patch, start, start + patch.duration, 0, ctx.destination);
+    }
+  }
+
+  function edgeTrims(index: number) {
+    let head = 0;
+    let tail = 0;
+    for (const edge of edgesByItem[index]) {
+      if (!patches.has(edge)) continue;
+      if (edge.side === "entrance") tail = edge.plan.leftSeconds;
+      else head = edge.plan.rightSeconds;
+    }
+    return { head, tail };
+  }
+
+  function audibleEnd(index: number): number {
+    const item = timeline.items[index];
+    return Math.max(item.startSeconds + item.durationSeconds,
+      ...glueByItem[index].map((window) => window.endSeconds));
   }
 
   function fullRebuild(atSeconds: number): void {
@@ -494,10 +519,7 @@ export function createSongsetAudioSession(
     const ctx = getContext();
     const originContextTime = ctx.currentTime;
     for (let index = 0; index < itemCount; index++) {
-      const item = timeline.items[index]!;
-      const itemEnd = item.startSeconds + item.durationSeconds;
-      const glueEnd = item.glueWindowAfter?.endSeconds ?? item.glueWindowBefore?.endSeconds ?? itemEnd;
-      if (Math.max(itemEnd, glueEnd) <= atSeconds) continue;
+      if (audibleEnd(index) <= atSeconds) continue;
       if (!prepared.has(index)) continue;
       scheduleItem(index, atSeconds, originContextTime, ctx);
     }
@@ -509,7 +531,7 @@ export function createSongsetAudioSession(
     const item = timeline.items[index];
     if (!item) return;
     const atSeconds = clockPosition();
-    if ((item.glueWindowAfter?.endSeconds ?? item.startSeconds + item.durationSeconds) <= atSeconds) return;
+    if (audibleEnd(index) <= atSeconds) return;
     const ctx = getContext();
     scheduleItem(index, atSeconds, ctx.currentTime, ctx);
   }
@@ -523,16 +545,36 @@ export function createSongsetAudioSession(
     playing = true;
   }
 
+  function onItemPrepared(index: number): void {
+    if (!playing || awaitingDecode || !context || startedAtContextTime === null) return;
+    const unboundedPosition = startPosition + (context.currentTime - startedAtContextTime);
+    const deadline = Math.min(...edgesByItem[index].map(patchStart).filter((start) => start >= position));
+    if (deadline <= unboundedPosition) {
+      // The transport stopped advancing at this patch while its input decoded.
+      // Rebase the audio and visual clocks there so a late patch starts in full.
+      fullRebuild(deadline);
+      startClock(deadline);
+    } else {
+      scheduleNewlyDecoded(index);
+    }
+  }
+
   function startBackgroundPrepare(index: number): void {
-    void prepare(index).then(
-      () => {
-        scheduleNewlyDecoded(index);
-        notify();
-      },
-      () => {
-        // reportError has already stopped playback and notified.
-      },
-    );
+    void prepare(index).then(notify, () => {
+      // reportError has already stopped playback and notified.
+    });
+  }
+
+  function nextUnpreparedEdge(): number {
+    let limit = Infinity;
+    for (const [index, edges] of edgesByItem.entries()) {
+      if (scheduledGraphs.has(index)) continue;
+      for (const edge of edges) {
+        const start = patchStart(edge);
+        if (start >= position) limit = Math.min(limit, start);
+      }
+    }
+    return limit;
   }
 
   function tick(): void {
@@ -557,19 +599,22 @@ export function createSongsetAudioSession(
       return;
     }
 
+    const blocked = edgesByItem.findIndex((edges, index) => !scheduledGraphs.has(index) &&
+      edges.some((edge) => patchStart(edge) === atSeconds));
     const currentIndex = itemIndexAt(atSeconds);
-    if (!prepared.has(currentIndex) && activePrepare === null) {
-      startBackgroundPrepare(currentIndex);
-    } else if (activePrepare === null) {
-      const nextIndex = currentIndex + 1;
-      if (nextIndex < itemCount && !prepared.has(nextIndex)) {
-        startBackgroundPrepare(nextIndex);
+    for (const index of [blocked, currentIndex, currentIndex + 1]) {
+      if (index < 0 || index >= itemCount || scheduledGraphs.has(index)) continue;
+      if (prepared.has(index)) {
+        onItemPrepared(index);
+      } else if (activePrepare === null) {
+        startBackgroundPrepare(index);
       }
     }
     notifyProgressThrottled();
   }
 
   async function runPrepare(index: number): Promise<void> {
+    const generation = playbackGeneration;
     const item = timeline.items[index];
     if (!item) return;
     if (item.recordingHashPrefix == null) {
@@ -650,12 +695,47 @@ export function createSongsetAudioSession(
           endSeconds: clip.endSeconds,
         };
       });
-      prepared.set(index, storedClips);
-      // The Glue belongs to the incoming item's junction, so it is decoded
-      // before the item becomes playable. Failure stays local.
-      for (const window of [item.glueWindowBefore, item.glueWindowAfter]) {
-        if (window) await prepareGlueFor(index, window);
+      for (const window of new Set([...glueByItem[index], ...edgesByItem[index].map((edge) => edge.window)])) {
+        await prepareGlueFor(glueOwner.get(window)!, window);
       }
+      if (inert) return;
+      for (const edge of edgesByItem[index]) {
+        const glue = preparedGlue.get(edge.window.takeId);
+        if (!glue) continue;
+        const entrance = edge.side === "entrance";
+        const recording = entrance ? storedClips.at(-1) : storedClips[0];
+        if (!recording) continue;
+        const rate = glue.sampleRate; // decodeAudioData resamples to the AudioContext rate.
+        function pcm(buffer: AudioBuffer, seconds: number, tail: boolean): Stereo {
+          // Browser decoding and catalog durations occasionally differ by a few
+          // frames. Pad the missing portion at the end of the source range.
+          const expected = buffer === glue
+            ? Math.round((edge.window.endSeconds - edge.window.startSeconds) * rate)
+            : Math.round((recording!.endSeconds - recording!.startSeconds) * rate);
+          const count = Math.min(expected, Math.round(Math.max(seconds, 0.2) * rate));
+          const start = tail ? expected - count : 0;
+          function channel(index: number) {
+            const samples = new Float32Array(count);
+            const data = buffer.getChannelData(Math.min(index, buffer.numberOfChannels - 1));
+            samples.set(data.subarray(start, start + count));
+            return samples;
+          }
+          return [channel(0), channel(1)];
+        }
+        const overlap = Math.round(edge.plan.overlapSeconds * rate);
+        const left = pcm(entrance ? recording.buffer : glue, edge.plan.leftSeconds, true);
+        const right = pcm(entrance ? glue : recording.buffer, edge.plan.rightSeconds, false);
+        const leftFrames = Math.round(edge.plan.leftSeconds * rate);
+        const rightFrames = Math.round(edge.plan.rightSeconds * rate);
+        if (!leftFrames || !rightFrames) continue;
+        const samples = mixEdge(left, right, rate, overlap, leftFrames, rightFrames);
+        const buffer = ctx.createBuffer(2, samples[0].length, rate);
+        buffer.getChannelData(0).set(samples[0]);
+        buffer.getChannelData(1).set(samples[1]);
+        patches.set(edge, buffer);
+      }
+      prepared.set(index, storedClips);
+      if (generation === playbackGeneration) onItemPrepared(index);
 
       const readyProgress = getProgress();
       if (readyProgress !== null) {
@@ -747,6 +827,24 @@ export function createSongsetAudioSession(
     return promise;
   }
 
+  function requiredItems(seconds: number): number[] {
+    const index = itemIndexAt(seconds);
+    const previous = index - 1;
+    const following = index + 1;
+    const indices = [index];
+    if (previous >= 0 && glueByItem[previous].some((window) =>
+      window.entrance && window.endSeconds - (window.exit?.leftSeconds ?? 0) > seconds
+    )) indices.unshift(previous);
+    if (edgesByItem[following]?.some((edge) => patchStart(edge) <= seconds && edge.at > seconds)) {
+      indices.push(following);
+    }
+    return indices;
+  }
+
+  async function preparePosition(seconds: number): Promise<void> {
+    for (const index of requiredItems(seconds)) await prepare(index);
+  }
+
   async function doPlay(): Promise<void> {
     if (inert) return;
 
@@ -774,12 +872,7 @@ export function createSongsetAudioSession(
     error = null;
     playbackGeneration += 1;
     const generation = playbackGeneration;
-    const index = itemIndexAt(position);
-    try {
-      await prepare(index);
-    } catch (cause) {
-      throw cause;
-    }
+    await preparePosition(position);
     if (inert || generation !== playbackGeneration) return;
     const recordedError = getError();
     if (recordedError !== null) throw new Error(recordedError.message);
@@ -827,19 +920,18 @@ export function createSongsetAudioSession(
     playbackGeneration += 1;
     const generation = playbackGeneration;
     const target = clamp(seconds, 0, totalSeconds);
-    const index = itemIndexAt(target);
     position = target;
     awaitingDecode = false;
 
     if (!wasPlaying) {
       notify();
-      void prepare(index).catch(() => {
+      void preparePosition(target).catch(() => {
         // reportError has already stopped playback and notified.
       });
       return;
     }
 
-    if (prepared.has(index)) {
+    if (requiredItems(target).every((index) => prepared.has(index))) {
       startClock(target);
       fullRebuild(target);
       notify();
@@ -853,7 +945,7 @@ export function createSongsetAudioSession(
     playing = true;
     startedAtContextTime = null;
     teardownGraph();
-    void prepare(index).then(
+    void preparePosition(target).then(
       () => {
         if (
           inert ||
@@ -903,6 +995,7 @@ export function createSongsetAudioSession(
     stopTicker();
     prepared.clear();
     preparedGlue.clear();
+    patches.clear();
     glueInFlight.clear();
     failedGlueTakes.clear();
     progress = null;
@@ -921,7 +1014,7 @@ export function createSongsetAudioSession(
   async function prepareAt(seconds: number): Promise<void> {
     if (inert) return;
     const index = itemIndexAt(clamp(seconds, 0, totalSeconds));
-    await prepare(index);
+    await preparePosition(clamp(seconds, 0, totalSeconds));
     // `runPrepare(index + 1)` is what decodes the AI take of the junction
     // between the two items, so a lead-in never plays into a silent junction.
     if (index + 1 < itemCount) await prepare(index + 1);

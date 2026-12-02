@@ -10,6 +10,7 @@ import type { Chapter, RenderedTransitionWindow } from "@/lib/render/chapters";
 import { normalizeChaptersManifest } from "@/lib/render/chapters";
 import { chapterLineHeadings } from "@/lib/render/chapter-sections";
 import { toListenTimelineSources, type ListenSongsetItemPayload } from "@/lib/arrangements-listen";
+import { junctionCrossfades, type EdgeCrossfades } from "@/lib/glue/edge-crossfade";
 import { buildArrangementTimeline, type TimelineItemSource } from "@/lib/arrangements";
 import {
   resolveOfflinePlayback,
@@ -23,6 +24,7 @@ interface SongsetData {
   name: string;
   renderState: "unrendered" | "rendering" | "fresh" | "stale" | "failed";
   latestRenderJobId: string | null;
+  edgeCrossfades?: EdgeCrossfades;
   items?: (ListenSongsetItemPayload & { position: number })[];
 }
 
@@ -40,7 +42,8 @@ async function loadChapters(
   setChapters: (chapters: Chapter[]) => void,
   setChapterHeadings: (headings: (string | null)[][] | null) => void,
   setMediaGlueWindows: (windows: RenderedTransitionWindow[]) => void,
-  headingSources: TimelineItemSource[] | null
+  headingSources: TimelineItemSource[] | null,
+  edgeCrossfades?: EdgeCrossfades,
 ): Promise<void> {
   try {
     const response = await fetch(`/api/r2/artifact/${renderJobId}/chapters.json`);
@@ -65,7 +68,10 @@ async function loadChapters(
       headingSources
         ? chapterLineHeadings(
             manifest.chapters,
-            headingSources,
+            manifest.edgeTreatmentVersion === 1 ? headingSources.map((source) => ({
+              ...source,
+              glueEdgeMs: junctionCrossfades(edgeCrossfades, source.itemId),
+            })) : headingSources,
             offset
           )
         : null
@@ -224,7 +230,8 @@ export default function ControllerPage() {
           setChapters,
           setChapterHeadings,
           setMediaGlueWindows,
-          headingSources
+          headingSources,
+          songsetData.edgeCrossfades,
         );
       }
     },
