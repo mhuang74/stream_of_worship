@@ -14,6 +14,9 @@ _Avoid_: language, display language, translation
 An email address captured on the marketing site before signup, existing only in Brevo until converted to a User by signing up. A Lead is not an account — conversion is the act of signup. Whether an email belongs to a Lead or a registered User is never distinguishable from the client.
 _Avoid_: contact, subscriber, prospect
 
+**Changelog Entry**:
+A reviewed bilingual update about a feature, fix, or catalog improvement available to Stream of Worship users, grouped by the month it became available.
+
 ### Catalog
 
 **Song**:

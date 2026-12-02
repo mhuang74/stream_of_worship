@@ -1,0 +1,90 @@
+name: Draft changelog
+
+on:
+  schedule:
+    - cron: "17 1 * * 1" # Monday 09:17 Asia/Taipei
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate a draft without opening a PR
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: changelog-draft
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Look for an open review PR
+        id: existing
+        run: |
+          open_pr=$(gh pr list --base main --state open --limit 100 \
+            --json headRefName,isCrossRepository,url \
+            --jq 'first(.[] | select((.isCrossRepository | not) and (.headRefName | startswith("automation/changelog/"))) | .url) // empty')
+          if [[ -n "$open_pr" ]]; then
+            echo "Changelog review remains open: $open_pr"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.existing.outputs.skip != 'true'
+        with:
+          node-version: 24
+
+      - name: Draft and validate bilingual entries
+        if: steps.existing.outputs.skip != 'true'
+        id: draft
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SOW_LLM_API_KEY: ${{ secrets.SOW_CHANGELOG_LLM_API_KEY }}
+          SOW_LLM_BASE_URL: ${{ vars.SOW_CHANGELOG_LLM_BASE_URL }}
+          SOW_LLM_MODEL: ${{ vars.SOW_CHANGELOG_LLM_MODEL }}
+        run: |
+          args=()
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          node delivery/changelog/scripts/draft.mjs "${args[@]}"
+
+      - uses: actions/create-github-app-token@v2
+        if: steps.draft.outputs.ready == 'true'
+        id: app
+        with:
+          app-id: ${{ vars.SOW_CHANGELOG_APP_ID }}
+          private-key: ${{ secrets.SOW_CHANGELOG_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open review PR
+        if: steps.draft.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          branch="automation/changelog/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bot="$APP_SLUG[bot]"
+          bot_id=$(gh api "users/$bot" --jq .id)
+          git config user.name "$bot"
+          git config user.email "$bot_id+$bot@users.noreply.github.com"
+          git switch -c "$branch"
+          git add CHANGELOG.md delivery/changelog/content.json delivery/changelog/review-state.json
+          git commit -m "Draft customer changelog"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --draft --base main --head "$branch" --title "Review customer changelog updates" \
+            --body-file "$RUNNER_TEMP/sow-changelog-review.md"

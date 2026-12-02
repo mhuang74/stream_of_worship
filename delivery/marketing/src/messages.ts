@@ -14,6 +14,7 @@ export const MESSAGES = {
     "nav.signIn": "Sign in",
     "nav.register": "Create account",
     "nav.about": "About",
+    "nav.changelog": "Changelog",
 
     "home.signedOut.heroTag": "For small group worship leaders",
     "home.signedOut.heroTitleLead": "Let one song lead into the next.",
@@ -127,6 +128,7 @@ export const MESSAGES = {
     "brand.name": "Stream of Worship",
     "nav.main.ariaLabel": "主要導覽",
     "nav.about": "關於",
+    "nav.changelog": "更新紀錄",
     "nav.language.ariaLabel": "切換語言",
     "nav.language.en": "English",
     "nav.language.zhHant": "繁體中文",

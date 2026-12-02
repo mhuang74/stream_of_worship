@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -29,6 +30,7 @@ const ShareDialog = dynamic(
 
 interface HomePageClientProps {
   locale: Locale;
+  changelogHighlight?: ReactNode;
   userName: string;
   stats: DashboardStats;
   recentSongsets: DashboardSongset[];
@@ -39,6 +41,7 @@ interface HomePageClientProps {
 
 export function HomePageClient({
   locale,
+  changelogHighlight,
   userName,
   stats,
   recentSongsets,
@@ -168,6 +171,8 @@ export function HomePageClient({
       </section>
 
       {/* Recent songsets */}
+      {changelogHighlight}
+
       <section>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-lg font-semibold">{t(locale, "home.section.recentSongsets")}</h2>

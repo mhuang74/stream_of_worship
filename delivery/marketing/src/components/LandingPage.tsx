@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ChangelogHighlight } from "@sow/changelog";
 import { t, type Locale } from "@/messages";
 import { APP_URL } from "@/lib/urls";
 import { SiteHeader } from "@/components/SiteHeader";
@@ -155,6 +156,10 @@ export function LandingPage({ locale }: { locale: Locale }) {
           </div>
         </div>
       </section>
+
+      <div className="mx-auto w-full max-w-3xl px-4 pt-10">
+        <ChangelogHighlight locale={locale} href={locale === "en" ? "/changelog" : "/zh-Hant/changelog"} />
+      </div>
 
       {/* Bottom CTA */}
       <section className="mx-auto w-full max-w-6xl px-4 py-16 text-center">

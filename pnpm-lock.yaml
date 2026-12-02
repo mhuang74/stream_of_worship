@@ -6,8 +6,21 @@ settings:
 
 importers:
 
+  delivery/changelog:
+    dependencies:
+      react:
+        specifier: 19.2.4
+        version: 19.2.4
+    devDependencies:
+      '@types/react':
+        specifier: ^19
+        version: 19.2.14
+
   delivery/marketing:
     dependencies:
+      '@sow/changelog':
+        specifier: workspace:*
+        version: link:../changelog
       '@fontsource-variable/geist':
         specifier: ^5.3.0
         version: 5.3.0
@@ -90,6 +103,9 @@ importers:
 
   delivery/webapp:
     dependencies:
+      '@sow/changelog':
+        specifier: workspace:*
+        version: link:../changelog
       '@aws-sdk/client-s3':
         specifier: ^3.1047.0
         version: 3.1048.0
