@@ -102,3 +102,26 @@ class TestSettings:
         with patch.dict(os.environ, {"SOW_ANALYZE_MAX_CONCURRENT": "3"}, clear=True):
             settings = Settings()
             assert settings.SOW_ANALYZE_MAX_CONCURRENT == 3
+
+    def test_r2_and_stem_concurrency_defaults(self):
+        """Pool, transfer threads and stem gate default to the deployed values."""
+        with patch.dict(os.environ, {}, clear=True):
+            settings = Settings()
+
+            assert settings.SOW_R2_MAX_POOL_CONNECTIONS == 64
+            assert settings.SOW_R2_TRANSFER_MAX_CONCURRENCY == 4
+            assert settings.SOW_STEM_SEPARATION_MAX_CONCURRENT == 4
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "SOW_R2_MAX_POOL_CONNECTIONS",
+            "SOW_R2_TRANSFER_MAX_CONCURRENCY",
+            "SOW_STEM_SEPARATION_MAX_CONCURRENT",
+        ],
+    )
+    def test_r2_and_stem_concurrency_must_be_positive(self, name):
+        """A non-positive value would deadlock or starve the client; reject at startup."""
+        with patch.dict(os.environ, {name: "0"}, clear=True):
+            with pytest.raises(ValueError):
+                Settings()

@@ -78,6 +78,8 @@ _CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
         "SOW_R2_ENDPOINT_URL",
         "SOW_R2_ACCESS_KEY_ID",
         "SOW_R2_SECRET_ACCESS_KEY",
+        "SOW_R2_MAX_POOL_CONNECTIONS",
+        "SOW_R2_TRANSFER_MAX_CONCURRENCY",
     ),
     "API Security": ("SOW_ANALYSIS_API_KEY", "SOW_ADMIN_API_KEY"),
     "Cache": (
@@ -96,6 +98,7 @@ _CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
         "SOW_BEAT_GRID_MAX_CONCURRENT",
         "SOW_ANALYZE_MAX_CONCURRENT",
         "SOW_LRC_MAX_CONCURRENT",
+        "SOW_STEM_SEPARATION_MAX_CONCURRENT",
         "SOW_QUEUE_START_DELAY_SECONDS",
         "SOW_STEP_HEARTBEAT_INTERVAL_SECONDS",
     ),

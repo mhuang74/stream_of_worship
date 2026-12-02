@@ -357,6 +357,8 @@ docker compose down -v
 | `SOW_R2_SECRET_ACCESS_KEY` | Yes | - | R2 secret key |
 | `SOW_R2_ENDPOINT_URL` | Yes | - | R2 endpoint |
 | `SOW_R2_BUCKET` | Yes | - | R2 bucket name |
+| `SOW_R2_MAX_POOL_CONNECTIONS` | Optional | 64 | boto3/urllib3 pool size for the one client shared by all jobs |
+| `SOW_R2_TRANSFER_MAX_CONCURRENCY` | Optional | 4 | S3Transfer threads per uploaded/downloaded file |
 | `SOW_ANALYSIS_API_KEY` | Yes | - | API auth key |
 | `SOW_LLM_API_KEY` | For LRC | - | LLM API key |
 | `SOW_LLM_BASE_URL` | For LRC | - | LLM base URL |
@@ -392,5 +394,6 @@ docker compose down -v
 | `SOW_MODAL_ANALYZER_MAX_AUDIO_BYTES` | Optional | 150000000 | Cap on the uploaded WAV payload |
 | `SOW_ANALYSIS_CACHE_VERSION` | Optional | 2 | Version prefix for full-analysis cache entries |
 | `SOW_ANALYZE_MAX_CONCURRENT` | Optional | 2 | Max concurrent full-analyze jobs (client side) |
+| `SOW_STEM_SEPARATION_MAX_CONCURRENT` | Optional | 4 | Max stem-separation jobs executing per queue slot |
 | `SOW_VOCAL_SEPARATION_MODEL` | Optional | model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt | Stage 1 model filename (Modal class parameter) |
 | `SOW_DEREVERB_MODEL` | Optional | UVR-De-Echo-Normal.pth | Stage 2 model filename (Modal class parameter) |

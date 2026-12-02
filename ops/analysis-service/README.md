@@ -18,6 +18,8 @@ This service is designed to run as a long-lived container with async job process
 - **Job Queue**: In-memory queue with separate concurrency controls
   - Analysis jobs: capped at `SOW_ANALYZE_MAX_CONCURRENT` (default 2); the GPU work (allin1 + Demucs) runs on Modal (`sow-analyzer`, max_containers=2), beat/downbeat grids on `sow-downbeats`
   - LRC jobs: Configurable concurrency (default: 2); Whisper transcription runs on Modal
+  - Stem separation jobs: capped at `SOW_STEM_SEPARATION_MAX_CONCURRENT` (default 4, matching `sow-stems` max_containers=4); the GPU work runs on Modal, MVSEP is the fallback
+  - R2 transfers: every job shares one `R2Client`, sized by `SOW_R2_MAX_POOL_CONNECTIONS` (default 64) with `SOW_R2_TRANSFER_MAX_CONCURRENCY` (default 4) threads per file
 - **Workers**: Background tasks for analysis, stem separation, and LRC generation
 - **Cache**: Local filesystem cache for expensive operations
 

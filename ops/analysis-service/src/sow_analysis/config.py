@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     SOW_R2_ENDPOINT_URL: str = ""
     SOW_R2_ACCESS_KEY_ID: str = ""
     SOW_R2_SECRET_ACCESS_KEY: str = ""
+    # boto3/urllib3 connection pool shared by every job through one R2Client.
+    # Must cover concurrent multipart transfer threads plus HEAD/list requests.
+    SOW_R2_MAX_POOL_CONNECTIONS: int = 64
+    # S3Transfer threads per upload/download. Peak stem-separation demand is
+    # SOW_STEM_SEPARATION_MAX_CONCURRENT jobs × 1 transfer × this many threads.
+    SOW_R2_TRANSFER_MAX_CONCURRENCY: int = 4
 
     # API Security
     SOW_ANALYSIS_API_KEY: str = ""
@@ -135,6 +141,30 @@ class Settings(BaseSettings):
         """Ensure LRC concurrency is at least 1 to prevent deadlock."""
         if v < 1:
             raise ValueError("SOW_LRC_MAX_CONCURRENT must be at least 1")
+        return v
+
+    @field_validator("SOW_R2_MAX_POOL_CONNECTIONS")
+    @classmethod
+    def _validate_r2_max_pool_connections(cls, v: int) -> int:
+        """Ensure the R2 connection pool is at least 1 socket."""
+        if v < 1:
+            raise ValueError("SOW_R2_MAX_POOL_CONNECTIONS must be at least 1")
+        return v
+
+    @field_validator("SOW_R2_TRANSFER_MAX_CONCURRENCY")
+    @classmethod
+    def _validate_r2_transfer_max_concurrency(cls, v: int) -> int:
+        """Ensure every transfer gets at least one thread."""
+        if v < 1:
+            raise ValueError("SOW_R2_TRANSFER_MAX_CONCURRENCY must be at least 1")
+        return v
+
+    @field_validator("SOW_STEM_SEPARATION_MAX_CONCURRENT")
+    @classmethod
+    def _validate_stem_separation_max_concurrent(cls, v: int) -> int:
+        """Ensure stem-separation concurrency is at least 1 to prevent deadlock."""
+        if v < 1:
+            raise ValueError("SOW_STEM_SEPARATION_MAX_CONCURRENT must be at least 1")
         return v
 
     @field_validator("BPM_ALGORITHM_VERSION")
@@ -373,6 +403,10 @@ class Settings(BaseSettings):
     # as class parameters; they select the models the GPU container loads.
     SOW_VOCAL_SEPARATION_MODEL: str = "model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt"
     SOW_DEREVERB_MODEL: str = "UVR-De-Echo-Normal.pth"
+    # Caps concurrently *executing* stem-separation jobs. Each job uploads three
+    # FLACs through the shared R2 client; unbounded fan-out exhausted its pool.
+    # 4 matches sow-stems max_containers=4, so no Modal GPU throughput is lost.
+    SOW_STEM_SEPARATION_MAX_CONCURRENT: int = 4
 
     # MVSEP Cloud API Configuration
     SOW_MVSEP_API_KEY: str = ""

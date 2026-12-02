@@ -20,8 +20,11 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 import boto3
+from boto3.s3.transfer import TransferConfig
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from ..config import settings
 from .cache import BEAT_GRID_SCHEMA_VERSION, COMPONENT_SCHEMA_VERSION
 
 # Legacy stem name mappings for backward compatibility
@@ -37,6 +40,13 @@ logger = logging.getLogger(__name__)
 # MAX_BACKUPS_PER_PREFIX in
 # ops/admin-cli/src/stream_of_worship/admin/services/r2.py.
 MAX_BACKUPS_PER_PREFIX = 5
+
+# Total attempts per S3 request (initial + 2 retries). Standard mode replaces
+# botocore's legacy 5-attempt ladder, which stretched failed stem uploads into
+# tens of silent minutes after pool churn.
+R2_RETRY_MAX_ATTEMPTS = 3
+R2_CONNECT_TIMEOUT_SECONDS = 10
+R2_READ_TIMEOUT_SECONDS = 300
 
 
 def select_backups_to_delete(
@@ -133,7 +143,27 @@ class R2Client:
             endpoint_url=endpoint_url,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
+            config=Config(
+                connect_timeout=R2_CONNECT_TIMEOUT_SECONDS,
+                read_timeout=R2_READ_TIMEOUT_SECONDS,
+                retries={"mode": "standard", "total_max_attempts": R2_RETRY_MAX_ATTEMPTS},
+                max_pool_connections=settings.SOW_R2_MAX_POOL_CONNECTIONS,
+            ),
         )
+        self._transfer_config = TransferConfig(
+            max_concurrency=settings.SOW_R2_TRANSFER_MAX_CONCURRENCY
+        )
+
+    def _upload_file(self, local_path: str, bucket: str, key: str) -> None:
+        """Upload through the shared bounded-thread transfer config.
+
+        ``run_in_executor`` passes no kwargs, so the transfer config is bound here.
+        """
+        self.s3.upload_file(local_path, bucket, key, Config=self._transfer_config)
+
+    def _download_file(self, bucket: str, key: str, local_path: str) -> None:
+        """Download through the shared bounded-thread transfer config."""
+        self.s3.download_file(bucket, key, local_path, Config=self._transfer_config)
 
     async def download_audio(self, s3_url: str, local_path: Path) -> None:
         """Download audio from R2 to local path.
@@ -148,7 +178,7 @@ class R2Client:
         # Ensure parent directory exists
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
-        await loop.run_in_executor(None, self.s3.download_file, bucket, key, str(local_path))
+        await loop.run_in_executor(None, self._download_file, bucket, key, str(local_path))
 
     async def upload_stems(self, hash_prefix: str, stems_dir: Path) -> str:
         """Upload stem files to R2.
@@ -170,7 +200,7 @@ class R2Client:
             if stem_path.exists():
                 await loop.run_in_executor(
                     None,
-                    self.s3.upload_file,
+                    self._upload_file,
                     str(stem_path),
                     self.bucket,
                     key,
@@ -196,7 +226,7 @@ class R2Client:
             tmp = f.name
 
         try:
-            await loop.run_in_executor(None, self.s3.upload_file, tmp, self.bucket, key)
+            await loop.run_in_executor(None, self._upload_file, tmp, self.bucket, key)
         finally:
             os.unlink(tmp)
 
@@ -221,7 +251,7 @@ class R2Client:
         key = f"{hash_prefix}/{object_name}"
         loop = asyncio.get_event_loop()
 
-        await loop.run_in_executor(None, self.s3.upload_file, str(lrc_path), self.bucket, key)
+        await loop.run_in_executor(None, self._upload_file, str(lrc_path), self.bucket, key)
 
         return f"s3://{self.bucket}/{key}"
 
@@ -300,7 +330,7 @@ class R2Client:
             dry_key = f"{hash_prefix}/stems/vocals_dry.flac"
             await loop.run_in_executor(
                 None,
-                self.s3.upload_file,
+                self._upload_file,
                 str(vocals_dry),
                 self.bucket,
                 dry_key,
@@ -313,7 +343,7 @@ class R2Client:
             vocals_key = f"{hash_prefix}/stems/vocals.flac"
             await loop.run_in_executor(
                 None,
-                self.s3.upload_file,
+                self._upload_file,
                 str(vocals),
                 self.bucket,
                 vocals_key,
@@ -326,7 +356,7 @@ class R2Client:
             instrumental_key = f"{hash_prefix}/stems/instrumental.flac"
             await loop.run_in_executor(
                 None,
-                self.s3.upload_file,
+                self._upload_file,
                 str(instrumental),
                 self.bucket,
                 instrumental_key,
@@ -493,7 +523,7 @@ class R2Client:
         # 4. Upload new lyrics.lrc
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(
-            None, self.s3.upload_file, str(lrc_path), self.bucket, official_key
+            None, self._upload_file, str(lrc_path), self.bucket, official_key
         )
 
         # 5. Prune old backups by LastModified, oldest first
@@ -551,7 +581,7 @@ class R2Client:
             tmp = f.name
 
         try:
-            await loop.run_in_executor(None, self.s3.upload_file, tmp, self.bucket, key)
+            await loop.run_in_executor(None, self._upload_file, tmp, self.bucket, key)
         finally:
             os.unlink(tmp)
 
@@ -583,7 +613,7 @@ class R2Client:
 
         try:
             await loop.run_in_executor(
-                None, self.s3.download_file, self.bucket, key, str(tmp_path)
+                None, self._download_file, self.bucket, key, str(tmp_path)
             )
             try:
                 payload = json.loads(tmp_path.read_text())
@@ -626,7 +656,7 @@ class R2Client:
 
         try:
             await loop.run_in_executor(
-                None, self.s3.download_file, self.bucket, key, str(tmp_path)
+                None, self._download_file, self.bucket, key, str(tmp_path)
             )
             return tmp_path.read_text(encoding="utf-8")
         finally:
@@ -655,7 +685,7 @@ class R2Client:
             tmp = f.name
 
         try:
-            await loop.run_in_executor(None, self.s3.upload_file, tmp, self.bucket, key)
+            await loop.run_in_executor(None, self._upload_file, tmp, self.bucket, key)
         finally:
             os.unlink(tmp)
 
@@ -687,7 +717,7 @@ class R2Client:
 
         try:
             await loop.run_in_executor(
-                None, self.s3.download_file, self.bucket, key, str(tmp_path)
+                None, self._download_file, self.bucket, key, str(tmp_path)
             )
             try:
                 payload = json.loads(tmp_path.read_text())

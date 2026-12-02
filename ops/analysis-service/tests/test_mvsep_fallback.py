@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 import pytest
@@ -24,6 +25,7 @@ from sow_analysis.services.modal_stem_separator_client import ModalStemSeparator
 from sow_analysis.workers.stem_separation import (
     StemSeparationWorkerError,
     _separate_stems_with_fallback,
+    _separate_via_mvsep,
     process_stem_separation,
 )
 from sow_analysis.workers import stem_separation as _ss
@@ -977,3 +979,209 @@ async def test_mvsep_stage1_classification_failure_propagates(
             stem_separator=mock_stem_separator,
         )
     mock_stem_separator.separate_stems.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_quota_wait_releases_stem_gate_slot(
+    mock_job, mock_mvsep_client, mock_stem_separator
+):
+    """A job parked on MVSEP quota must not hoard a stem-separation slot.
+
+    MVSEP quota resets at UTC midnight, so the wait can last hours while the job
+    performs no R2 transfers. Holding a slot there would starve stem jobs that Modal
+    could still serve, so the gate is released for the wait and reacquired after.
+    """
+    import asyncio
+
+    _modal_unavailable(mock_stem_separator)
+    mock_mvsep_client._quota_exhausted = True
+    mock_mvsep_client.is_quota_exhausted = True
+
+    # Stage 1 trips quota exhaustion once, so the wait loop runs before the retry.
+    call_count = 0
+
+    async def separate_vocals(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise MvsepNonRetriableError("Daily quota exhausted")
+        return (Path("/tmp/mvsep_vocals.flac"), Path("/tmp/mvsep_instrumental.flac"))
+
+    mock_mvsep_client.separate_vocals.side_effect = separate_vocals
+
+    from sow_analysis.workers.quota_waiter import QuotaWaiter
+
+    probe_calls = [False, True]
+
+    def probe_fn():
+        return probe_calls.pop(0)
+
+    qw = QuotaWaiter("mvsep_test", probe_fn, poll_interval=3600)
+
+    # Gate sized 1 and already held by this job, as _process_job_with_semaphore does.
+    gate = asyncio.Semaphore(1)
+    await gate.acquire()
+    observed_free_slots: list[int] = []
+
+    async def wait_sees_released_gate(job, cancel_fn, max_wait_seconds=60):
+        # The whole point: while parked here the slot is available to other jobs.
+        observed_free_slots.append(gate._value)
+        return await QuotaWaiter.wait(qw, job, cancel_fn, max_wait_seconds)
+
+    with patch.object(qw, "wait", side_effect=wait_sees_released_gate):
+        result = await _separate_stems_with_fallback(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            stem_separator=mock_stem_separator,
+            mvsep_quota_waiter=qw,
+            quota_wait_semaphore=gate,
+        )
+
+    assert observed_free_slots and observed_free_slots[0] == 1, "slot not released while waiting"
+    assert gate._value == 0, "slot must be reacquired before the job continues"
+    assert result[1] == Path("/tmp/mvsep_vocals.flac")
+    await qw.stop()
+
+
+class _FrozenClock:
+    """Deterministic monotonic clock for MVSEP budget tests."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _SlowGate:
+    """Stem gate whose reacquisition waits behind other jobs."""
+
+    def __init__(self, clock: _FrozenClock, acquire_seconds: float) -> None:
+        self._clock = clock
+        self._acquire_seconds = acquire_seconds
+        self.held = True
+
+    def release(self) -> None:
+        self.held = False
+
+    async def acquire(self) -> None:
+        self._clock.advance(self._acquire_seconds)
+        self.held = True
+
+
+@pytest.mark.asyncio
+async def test_gate_reacquire_wait_not_charged_to_mvsep_budget(
+    monkeypatch, mock_job, mock_mvsep_client
+):
+    """Gate contention after a quota wait must not consume the MVSEP retry budget.
+
+    A job parked on MVSEP quota releases the stem gate; when it reacquires the gate it
+    may wait behind other stem jobs for far longer than the MVSEP budget. That wait is
+    local capacity contention, not MVSEP execution, so the resumed stage must still get
+    its retry budget.
+    """
+    clock = _FrozenClock()
+    gate = _SlowGate(clock, acquire_seconds=1800.0)
+    monkeypatch.setattr(_ss, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(_ss.settings, "SOW_MVSEP_TOTAL_TIMEOUT", 100)
+    monkeypatch.setattr(mock_mvsep_client, "stage2_sep_type", None)
+
+    from sow_analysis.workers.quota_waiter import QuotaWaiter
+
+    qw = QuotaWaiter("mvsep_test", lambda: True, poll_interval=3600)
+    calls: list[int] = []
+
+    async def separate_vocals(*args, **kwargs):
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise MvsepNonRetriableError("Daily quota exhausted")
+        if len(calls) == 2:
+            raise MvsepClientError("transient TLS reset")
+        return (Path("/tmp/mvsep_vocals.flac"), Path("/tmp/mvsep_instrumental.flac"))
+
+    mock_mvsep_client.separate_vocals.side_effect = separate_vocals
+    mock_mvsep_client.is_quota_exhausted = True
+
+    async def wait_advances_clock(job, cancel_fn, max_wait_seconds=60):
+        clock.advance(120.0)
+        mock_mvsep_client.is_quota_exhausted = False
+        return True
+
+    with patch.object(qw, "wait", side_effect=wait_advances_clock), patch.object(
+        _ss, "_compute_mvsep_backoff", return_value=0.0
+    ):
+        result = await _separate_via_mvsep(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            mvsep_quota_waiter=qw,
+            quota_wait_semaphore=gate,
+        )
+
+    assert len(calls) == 3, "retry after gate reacquisition must still run"
+    assert result == (
+        None,
+        Path("/tmp/mvsep_vocals.flac"),
+        Path("/tmp/mvsep_instrumental.flac"),
+    )
+    await qw.stop()
+
+
+@pytest.mark.asyncio
+async def test_gate_reacquire_wait_not_charged_to_stage2_budget(
+    monkeypatch, mock_job, mock_mvsep_client
+):
+    """Stage 2's shorter budget must also exclude gate contention after a quota wait."""
+    clock = _FrozenClock()
+    gate = _SlowGate(clock, acquire_seconds=1800.0)
+    monkeypatch.setattr(_ss, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(_ss.settings, "SOW_MVSEP_TOTAL_TIMEOUT", 5000)
+    monkeypatch.setattr(_ss.settings, "SOW_MVSEP_STAGE2_TIMEOUT", 100)
+    monkeypatch.setattr(mock_mvsep_client, "stage2_sep_type", 22)
+
+    from sow_analysis.workers.quota_waiter import QuotaWaiter
+
+    qw = QuotaWaiter("mvsep_test", lambda: True, poll_interval=3600)
+    calls: list[int] = []
+
+    async def remove_reverb(*args, **kwargs):
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise MvsepNonRetriableError("Daily quota exhausted")
+        if len(calls) == 2:
+            raise MvsepClientError("transient TLS reset")
+        return (Path("/tmp/mvsep_dry.flac"), Path("/tmp/mvsep_reverb.flac"))
+
+    mock_mvsep_client.remove_reverb.side_effect = remove_reverb
+    mock_mvsep_client.is_quota_exhausted = True
+
+    async def wait_advances_clock(job, cancel_fn, max_wait_seconds=60):
+        clock.advance(120.0)
+        mock_mvsep_client.is_quota_exhausted = False
+        return True
+
+    with patch.object(qw, "wait", side_effect=wait_advances_clock), patch.object(
+        _ss, "_compute_mvsep_backoff", return_value=0.0
+    ):
+        result = await _separate_via_mvsep(
+            input_path=Path("/tmp/input.mp3"),
+            output_dir=Path("/tmp/output"),
+            job=mock_job,
+            mvsep_client=mock_mvsep_client,
+            mvsep_quota_waiter=qw,
+            quota_wait_semaphore=gate,
+        )
+
+    assert len(calls) == 3, "Stage 2 retry after gate reacquisition must still run"
+    assert result == (
+        Path("/tmp/mvsep_dry.flac"),
+        Path("/tmp/mvsep_vocals.flac"),
+        Path("/tmp/mvsep_instrumental.flac"),
+    )
+    await qw.stop()

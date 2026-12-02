@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from botocore.exceptions import ClientError
 
+from sow_analysis.config import settings
 from sow_analysis.storage.cache import BEAT_GRID_SCHEMA_VERSION
 from sow_analysis.storage.r2 import R2Client, parse_s3_url
 
@@ -130,7 +131,7 @@ class TestR2Client:
             local_path = Path(tmp) / "audio.mp3"
 
             # Create the file that the mock would have downloaded
-            def mock_download(bucket, key, filepath):
+            def mock_download(bucket, key, filepath, **kwargs):
                 Path(filepath).write_text("fake audio data")
 
             mock_boto3.download_file.side_effect = mock_download
@@ -451,7 +452,7 @@ class TestBeatGridR2:
         # Capture the temp file content by intercepting upload_file.
         uploaded_content = {}
 
-        def capture_upload(local_path, bucket, key):
+        def capture_upload(local_path, bucket, key, **kwargs):
             with open(local_path) as f:
                 uploaded_content["json"] = f.read()
 
@@ -464,7 +465,7 @@ class TestBeatGridR2:
         mock_boto3.head_object.return_value = {"ETag": '"etag"'}
         mock_boto3.upload_file.side_effect = None
 
-        def mock_download(bucket, key, filepath):
+        def mock_download(bucket, key, filepath, **kwargs):
             Path(filepath).write_text(uploaded_content["json"])
 
         mock_boto3.download_file.side_effect = mock_download
@@ -484,7 +485,7 @@ class TestBeatGridR2:
 
         stale_payload = json.dumps({"schema_version": 99, "source": "madmom"})
 
-        def mock_download(bucket, key, filepath):
+        def mock_download(bucket, key, filepath, **kwargs):
             Path(filepath).write_text(stale_payload)
 
         mock_boto3.download_file.side_effect = mock_download
@@ -502,3 +503,58 @@ class TestBeatGridR2:
 
         result = await client.download_beat_grid("abc123def456")
         assert result is None
+
+
+class TestR2ClientTransport:
+    """boto3 transport settings: one shared pool, bounded transfers, capped retries.
+
+    Every job shares one R2Client. Unbounded stem-separation fan-out with default
+    urllib3 pooling (10 sockets/host) and 10-thread S3Transfer per upload exhausted
+    the pool, so these settings are pinned here.
+    """
+
+    @pytest.fixture(autouse=True)
+    def mock_env(self):
+        """Set up mock environment variables."""
+        with patch.dict(
+            os.environ,
+            {
+                "SOW_R2_ACCESS_KEY_ID": "test-access-key",
+                "SOW_R2_SECRET_ACCESS_KEY": "test-secret-key",
+            },
+        ):
+            yield
+
+    @pytest.fixture
+    def mock_boto3(self):
+        """Patch the boto3 module used by R2Client and yield the fake module."""
+        with patch("sow_analysis.storage.r2.boto3") as mock:
+            mock.client.return_value = MagicMock()
+            yield mock
+
+    def test_client_configures_pool_timeouts_and_retries(self, mock_boto3):
+        R2Client("my-bucket", "https://r2.example.com")
+
+        config = mock_boto3.client.call_args.kwargs["config"]
+
+        assert config.max_pool_connections == settings.SOW_R2_MAX_POOL_CONNECTIONS
+        assert config.connect_timeout == 10
+        assert config.read_timeout == 300
+        assert config.retries == {"mode": "standard", "total_max_attempts": 3}
+
+    @pytest.mark.asyncio
+    async def test_upload_and_download_bound_transfer_threads(self, mock_boto3):
+        client = R2Client("my-bucket", "https://r2.example.com")
+        mock_client = mock_boto3.client.return_value
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lrc_path = Path(tmp) / "lyrics.lrc"
+            lrc_path.write_text("[00:00.00]Line 1")
+            await client.upload_lrc("abc123", lrc_path)
+
+            await client.download_audio("s3://my-bucket/hash/audio.mp3", Path(tmp) / "audio.mp3")
+
+        upload_config = mock_client.upload_file.call_args.kwargs["Config"]
+        download_config = mock_client.download_file.call_args.kwargs["Config"]
+        assert upload_config is download_config
+        assert upload_config.max_concurrency == settings.SOW_R2_TRANSFER_MAX_CONCURRENCY

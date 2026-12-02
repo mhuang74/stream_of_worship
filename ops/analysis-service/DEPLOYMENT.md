@@ -227,6 +227,19 @@ SOW_FAST_ANALYZE_MAX_CONCURRENT=0
 # Full analysis concurrency (default: 2; Modal sow-analyzer runs max_containers=2)
 SOW_ANALYZE_MAX_CONCURRENT=2
 
+# Stem-separation jobs executing per queue slot (default: 4; matches sow-stems
+# max_containers=4). Each job uploads three FLACs through the shared R2 client.
+SOW_STEM_SEPARATION_MAX_CONCURRENT=4
+
+# boto3/urllib3 pool size for the one R2 client shared by every job (default: 64).
+# Keep it >= SOW_STEM_SEPARATION_MAX_CONCURRENT × SOW_R2_TRANSFER_MAX_CONCURRENCY
+# (4×4=16) plus headroom for HEAD/list requests.
+SOW_R2_MAX_POOL_CONNECTIONS=64
+
+# S3Transfer threads per uploaded/downloaded file (default: 4). The boto3 default
+# of 10 starved the shared pool during stem batches.
+SOW_R2_TRANSFER_MAX_CONCURRENCY=4
+
 # Tempo detection algorithm for Fast Analysis jobs
 # Allowed: v4_octave_guard (default) or v5_cps_prior
 BPM_ALGORITHM_VERSION=v4_octave_guard
