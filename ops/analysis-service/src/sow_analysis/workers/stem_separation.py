@@ -285,7 +285,9 @@ async def _separate_via_mvsep(
         The caller's stem-separation slot is released for the duration of the wait:
         quota resets at UTC midnight, so a parked job can hold the slot for hours
         while performing no R2 transfers, starving stem jobs that Modal could still
-        serve. ``_separate_via_mvsep`` reacquires the slot before returning.
+        serve. ``_separate_via_mvsep`` reacquires the slot before returning. The time
+        spent reacquiring the slot is attributed to the same suspended counters, so
+        waiting behind other jobs does not consume the MVSEP execution budgets.
         """
         if mvsep_quota_waiter is None:
             return False
@@ -318,7 +320,15 @@ async def _separate_via_mvsep(
                 # False), so this acquire is not interrupted; a hard task cancel landing
                 # inside this await with every slot taken would leak one, which the
                 # service never does (it cancels jobs by status, not by task.cancel).
+                acquire_start = time.monotonic()
                 await gate.acquire()
+                acquire_duration = time.monotonic() - acquire_start
+                # Time blocked behind other stem jobs is local capacity contention,
+                # not MVSEP work: exclude it from the MVSEP execution budgets so a
+                # resumed job keeps its full retry budget after a long gate wait.
+                total_wait_seconds[0] += acquire_duration
+                if stage2_start is not None:
+                    stage2_wait_seconds[0] += acquire_duration
 
     def _quota_exhausted() -> bool:
         return mvsep_client.is_quota_exhausted
