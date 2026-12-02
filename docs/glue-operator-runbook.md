@@ -610,7 +610,12 @@ object; `sow-admin audio analyze --analysis-tier full` writes the allin1 Demucs
    counted as present. `stems backfill` targets recordings missing either
    canonical stem, auto-forces one re-separation when a job result contains a
    legacy filename, and writes all stem URL columns. A backfill submission
-   first copies any existing canonical stem to `{prefix}/stems/backup/`.
+   first copies any existing canonical stem to `{prefix}/stems/backup/`. A row
+   is written only when the canonical objects exist in the CLI's configured
+   bucket, so a job that reports success while the analysis service's
+   `SOW_R2_BUCKET` points elsewhere fails with
+   `job completed without <stems> in s3://<bucket>` and leaves the row
+   untouched; fix the bucket mismatch rather than re-running the paid job.
 
    After any backfill run — including `--no-wait`, an abort, and failures — run
    the free `sow-admin audio stems sync-urls` to reconcile the stem URL
