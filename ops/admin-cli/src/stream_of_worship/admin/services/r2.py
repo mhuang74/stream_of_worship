@@ -734,6 +734,21 @@ class R2Client:
             raise ValueError(f"Invalid S3 URL format: {s3_url}")
         return parts[0], parts[1]
 
+    def copy_object(self, source_s3_url: str, dest_s3_url: str) -> None:
+        """Copy an object within R2.
+
+        Args:
+            source_s3_url: Source s3://bucket/key URL
+            dest_s3_url: Destination s3://bucket/key URL
+        """
+        src_bucket, src_key = self.parse_s3_url(source_s3_url)
+        dest_bucket, dest_key = self.parse_s3_url(dest_s3_url)
+        self._client.copy_object(
+            CopySource={"Bucket": src_bucket, "Key": src_key},
+            Bucket=dest_bucket,
+            Key=dest_key,
+        )
+
     def delete_file(self, s3_key: str) -> None:
         """Delete a file from R2 by its S3 key.
 

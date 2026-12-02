@@ -652,7 +652,7 @@ class DatabaseClient:
                 file_size_bytes = EXCLUDED.file_size_bytes,
                 imported_at = EXCLUDED.imported_at,
                 r2_audio_url = EXCLUDED.r2_audio_url,
-                r2_stems_url = EXCLUDED.r2_stems_url,
+                r2_stems_url = COALESCE(EXCLUDED.r2_stems_url, recordings.r2_stems_url),
                 r2_lrc_url = EXCLUDED.r2_lrc_url,
                 duration_seconds = COALESCE(EXCLUDED.duration_seconds, recordings.duration_seconds),
                 tempo_bpm = EXCLUDED.tempo_bpm,
@@ -674,9 +674,13 @@ class DatabaseClient:
                 youtube_url = EXCLUDED.youtube_url,
                 structured_lyrics_raw = EXCLUDED.structured_lyrics_raw,
                 structured_lyrics = EXCLUDED.structured_lyrics,
-                r2_vocals_url = EXCLUDED.r2_vocals_url,
-                r2_vocals_dry_url = EXCLUDED.r2_vocals_dry_url,
-                r2_instrumental_url = EXCLUDED.r2_instrumental_url,
+                r2_vocals_url = COALESCE(EXCLUDED.r2_vocals_url, recordings.r2_vocals_url),
+                r2_vocals_dry_url = COALESCE(
+                    EXCLUDED.r2_vocals_dry_url, recordings.r2_vocals_dry_url
+                ),
+                r2_instrumental_url = COALESCE(
+                    EXCLUDED.r2_instrumental_url, recordings.r2_instrumental_url
+                ),
                 deleted_at = NULL
             """,
             (
