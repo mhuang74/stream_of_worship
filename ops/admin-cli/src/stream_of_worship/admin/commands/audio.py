@@ -10366,9 +10366,20 @@ def _result_stem_filenames(result: AnalysisResult, hash_prefix: str) -> Dict[str
 
 
 def _unsatisfied_stems(
-    result: AnalysisResult, hash_prefix: str, missing: Sequence[str]
+    result: AnalysisResult,
+    hash_prefix: str,
+    missing: Sequence[str],
+    exists: Callable[[str], bool],
 ) -> List[str]:
-    """Required stems whose canonical file the result does not report."""
+    """Required stems whose canonical file the result does not deliver.
+
+    The reported filename must be canonical *and* the object must exist under
+    the CLI's configured bucket. The worker uploads to its own
+    ``SOW_R2_BUCKET`` while it downloads the audio from the URL this CLI
+    passes, so a bucket mismatch still completes a job whose outputs are absent
+    from ``r2.bucket``; persisting a URL for a missing object would hide the gap
+    from every later reader.
+    """
     filenames = _result_stem_filenames(result, hash_prefix)
     unsatisfied: List[str] = []
     for stem in _required_stems(missing):
@@ -10383,6 +10394,8 @@ def _unsatisfied_stems(
                 filenames["vocals"] == "vocals.flac"
                 or filenames["vocals_dry"] == "vocals_dry.flac"
             )
+        if ok and not _stem_present(hash_prefix, stem, exists):
+            ok = False
         if not ok:
             unsatisfied.append(stem)
     return unsatisfied
@@ -10769,12 +10782,14 @@ def stems_backfill(
     never retry.
 
     Rows are written only when the instrumental and every targeted stem are
-    canonical:
+    canonical and present in the configured bucket:
     ``r2_stems_url = s3://{bucket}/{hash_prefix}/stems/``, ``r2_vocals_url``,
     ``r2_vocals_dry_url`` and ``r2_instrumental_url`` are rebuilt from the
     CLI's configured bucket, so a legacy or foreign-bucket result URL is never
-    persisted. ``stems sync-urls`` remains the only command that may write
-    legacy URLs.
+    persisted. The worker uploads to its own ``SOW_R2_BUCKET``, so a completion
+    whose canonical objects are missing from ``r2.bucket`` counts as a failure
+    with the row untouched rather than persisting a URL to an absent object.
+    ``stems sync-urls`` remains the only command that may write legacy URLs.
 
     Each submission is a paid GPU separation, so a bulk run (more than one
     target) asks for confirmation unless ``--yes`` is given. A named hash
@@ -11003,11 +11018,14 @@ def stems_backfill(
                 completion_failures += 1
                 continue
             stem_result = retry_result
-        unsatisfied = _unsatisfied_stems(stem_result, recording.hash_prefix, missing)
+        unsatisfied = _unsatisfied_stems(
+            stem_result, recording.hash_prefix, missing, r2_client.file_exists
+        )
         if unsatisfied:
             console.print(
                 f"  [red]{recording.hash_prefix}: job completed without "
-                f"{', '.join(unsatisfied)}; recording row not updated.[/red]"
+                f"{', '.join(unsatisfied)} in s3://{config.r2_bucket}; "
+                "recording row not updated.[/red]"
             )
             completion_failures += 1
             continue

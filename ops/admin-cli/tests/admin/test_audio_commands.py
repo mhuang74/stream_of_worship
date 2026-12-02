@@ -6846,6 +6846,34 @@ class TestStemsBackfill:
             visibility_status=visibility,
         )
 
+    CANONICAL_FILES = ("instrumental.flac", "vocals.flac", "vocals_dry.flac")
+
+    @staticmethod
+    def _worker_uploads(objects: set, hash_prefix: str, *filenames: str):
+        """``submit_stem_separation`` side effect: the worker writes canonical stems.
+
+        The completion check HEADs the configured bucket, so a stub must model
+        the post-job state rather than the pre-job one.
+        """
+        def _submit(*_args, **_kwargs) -> JobInfo:
+            objects.update(f"{hash_prefix}/stems/{name}" for name in filenames)
+            return JobInfo(job_id="job-1", status="queued", job_type="stem_separation")
+
+        return _submit
+
+    @staticmethod
+    def _first_submission_rejected(then):
+        """Side effect: raise ``AnalysisServiceError`` once, then delegate to ``then``."""
+        state = {"rejected": False}
+
+        def _submit(*args, **kwargs):
+            if not state["rejected"]:
+                state["rejected"] = True
+                raise AnalysisServiceError("rejected")
+            return then(*args, **kwargs)
+
+        return _submit
+
     def test_bulk_run_asks_before_submitting(self):
         from stream_of_worship.admin.commands import audio as audio_commands
 
@@ -6953,11 +6981,12 @@ class TestStemsBackfill:
         config.r2_bucket = "bucket"
         db_client = MagicMock()
         db_client.list_recordings.return_value = [self._recording()]
+        objects = {"bbb/audio.mp3"}
         r2_client = MagicMock()
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, "bbb", *self.CANONICAL_FILES
         )
         client.wait_for_completion.return_value = JobInfo(
             job_id="job-1",
@@ -6998,11 +7027,12 @@ class TestStemsBackfill:
         config.r2_bucket = "bucket"
         db_client = MagicMock()
         db_client.list_recordings.return_value = [self._recording()]
+        objects = {"bbb/audio.mp3"}
         r2_client = MagicMock()
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, "bbb", *self.CANONICAL_FILES
         )
         client.wait_for_completion.return_value = JobInfo(
             job_id="job-1", status="failed", job_type="stem_separation", error_message="boom"
@@ -7026,11 +7056,12 @@ class TestStemsBackfill:
         config.r2_bucket = "bucket"
         db_client = MagicMock()
         db_client.list_recordings.return_value = [self._recording()]
+        objects = {"bbb/audio.mp3"}
         r2_client = MagicMock()
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, "bbb", *self.CANONICAL_FILES
         )
         client.wait_for_completion.return_value = JobInfo(
             job_id="job-1",
@@ -7059,11 +7090,12 @@ class TestStemsBackfill:
         db_client = MagicMock()
         db_client.list_recordings.return_value = [self._recording()]
         db_client.update_recording_stem_urls.side_effect = RuntimeError("db down")
+        objects = {"bbb/audio.mp3"}
         r2_client = MagicMock()
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, "bbb", *self.CANONICAL_FILES
         )
         client.wait_for_completion.return_value = JobInfo(
             job_id="job-1",
@@ -7094,11 +7126,12 @@ class TestStemsBackfill:
         config.r2_bucket = "bucket"
         db_client = MagicMock()
         db_client.list_recordings.return_value = [self._recording()]
+        objects = {"bbb/audio.mp3"}
         r2_client = MagicMock()
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, "bbb", *self.CANONICAL_FILES
         )
 
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
@@ -7134,13 +7167,13 @@ class TestStemsBackfill:
         )
         db_client = MagicMock()
         db_client.list_recordings.return_value = [self._recording(), second]
+        objects = {"bbb/audio.mp3", "ccc/audio.mp3"}
         r2_client = MagicMock()
-        r2_client.file_exists.side_effect = lambda key: key.endswith("audio.mp3")
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.side_effect = [
-            AnalysisServiceError("rejected"),
-            JobInfo(job_id="job-1", status="queued", job_type="stem_separation"),
-        ]
+        client.submit_stem_separation.side_effect = self._first_submission_rejected(
+            self._worker_uploads(objects, "ccc", *self.CANONICAL_FILES)
+        )
         return audio_commands, config, db_client, r2_client, client
 
     def test_partial_submission_failure_exits_one(self):
@@ -7195,7 +7228,7 @@ class TestStemsBackfill:
         client.wait_for_completion.assert_not_called()
 
     def _stdin_setup(self, recording: Recording):
-        """Stub config/DB/R2/client for a stdin batch run."""
+        """Stub config/DB/R2/client for a stdin batch run over one uploaded audio."""
         from stream_of_worship.admin.commands import audio as audio_commands
 
         config = MagicMock()
@@ -7203,10 +7236,12 @@ class TestStemsBackfill:
         config.r2_bucket = "bucket"
         db_client = MagicMock()
         db_client.get_recording_by_hash.return_value = None
+        objects = {f"{recording.hash_prefix}/audio.mp3"}
         r2_client = MagicMock()
+        r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, recording.hash_prefix, *self.CANONICAL_FILES
         )
         client.wait_for_completion.return_value = JobInfo(
             job_id="job-1",
@@ -7228,7 +7263,6 @@ class TestStemsBackfill:
         db_client.list_active_recordings_by_song.side_effect = lambda song_id: (
             [recording] if song_id == "song_001" else []
         )
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
 
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
             audio_commands, "get_db_client", return_value=db_client
@@ -7261,7 +7295,6 @@ class TestStemsBackfill:
         db_client.get_recording_by_hash.side_effect = lambda token: (
             recording if token == "deadbeef1234" else None
         )
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
 
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
             audio_commands, "get_db_client", return_value=db_client
@@ -7283,7 +7316,6 @@ class TestStemsBackfill:
         )
         recording = self._recording()
         db_client.list_active_recordings_by_song.return_value = [recording]
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
 
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
             audio_commands, "get_db_client", return_value=db_client
@@ -7307,7 +7339,6 @@ class TestStemsBackfill:
         )
         recording = self._recording(visibility="review")
         db_client.list_active_recordings_by_song.return_value = [recording]
-        r2_client.file_exists.side_effect = lambda key: key == "bbb/audio.mp3"
 
         with patch.object(audio_commands.AdminConfig, "load", return_value=config), patch.object(
             audio_commands, "get_db_client", return_value=db_client
@@ -7364,8 +7395,13 @@ class TestStemsBackfill:
         assert "No song IDs provided via stdin" in result.stdout
         assert client.submit_stem_separation.call_count == 0
 
-    def _setup(self, objects: set):
-        """Stub config/DB/R2/client for one recording at ``bbb`` against ``objects``."""
+    def _setup(self, objects: set, upload: Optional[tuple] = None):
+        """Stub config/DB/R2/client for one ``bbb`` recording against ``objects``.
+
+        ``upload`` simulates the worker's post-job writes into the configured
+        bucket; pass ``()`` to model a job whose outputs landed in another
+        bucket (or were never uploaded).
+        """
         config = MagicMock()
         config.analysis_url = "http://localhost:8000"
         config.r2_bucket = "bucket"
@@ -7376,8 +7412,8 @@ class TestStemsBackfill:
         r2_client = MagicMock()
         r2_client.file_exists.side_effect = objects.__contains__
         client = MagicMock()
-        client.submit_stem_separation.return_value = JobInfo(
-            job_id="job-1", status="queued", job_type="stem_separation"
+        client.submit_stem_separation.side_effect = self._worker_uploads(
+            objects, "bbb", *(self.CANONICAL_FILES if upload is None else upload)
         )
         return config, db_client, r2_client, client
 
@@ -7604,6 +7640,19 @@ class TestStemsBackfill:
             r2_vocals_dry_url="s3://bucket/bbb/stems/vocals_dry.flac",
             r2_instrumental_url="s3://bucket/bbb/stems/instrumental.flac",
         )
+
+    def test_canonical_result_absent_from_configured_bucket_exits_one(self):
+        """A worker uploading to its own SOW_R2_BUCKET must not write phantom URLs."""
+        config, db_client, r2_client, client = self._setup({"bbb/audio.mp3"}, upload=())
+        client.wait_for_completion.return_value = self._completed(**self.CANONICAL)
+
+        result = self._run(config, db_client, r2_client, client)
+
+        assert result.exit_code == 1
+        assert "without instrumental, vocals in s3://bucket" in result.stdout
+        # A canonical filename is not a cache artifact, so no paid retry.
+        assert client.submit_stem_separation.call_count == 1
+        db_client.update_recording_stem_urls.assert_not_called()
 
 
 class TestStemsSyncUrls:
