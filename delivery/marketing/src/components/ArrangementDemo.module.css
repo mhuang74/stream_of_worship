@@ -1,0 +1,249 @@
+.demo {
+  --outgoing-bg: #39345b;
+  --outgoing-text: #f2eaff;
+  --incoming-bg: #153e42;
+  --incoming-text: #c6fff0;
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: clamp(0.875rem, 3vw, 1.25rem);
+  border: 1px solid #343d58;
+  border-radius: 1.25rem;
+  background: #141a2b;
+  color: #f6f6fc;
+  box-shadow: 0 18px 42px -24px #141a2b;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+}
+
+.label {
+  color: #c3cce1;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-width: 7rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid #8996bb;
+  border-radius: 0.5rem;
+  background: #27324e;
+  color: #f6f6fc;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.play:hover:not([aria-disabled="true"]) {
+  background: #384768;
+}
+
+.play:focus-visible {
+  outline: 2px solid #e1d4ff;
+  outline-offset: 3px;
+}
+
+.play[aria-disabled="true"] {
+  cursor: default;
+}
+
+.source {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.sourceRow {
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.625rem;
+  background: #20283d;
+}
+
+.song {
+  margin-bottom: 0.375rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.cut {
+  display: contents;
+  text-decoration: none;
+}
+
+.section {
+  display: inline-block;
+  width: fit-content;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  background: var(--outgoing-bg);
+  color: var(--outgoing-text);
+  font-size: 0.875rem;
+  line-height: 1.25;
+}
+
+.cut .section {
+  border: 1px dashed #76819a;
+  background: transparent;
+  color: #b9c3d7;
+  text-decoration: line-through;
+}
+
+.incoming {
+  background: var(--incoming-bg);
+  color: var(--incoming-text);
+}
+
+.arranged {
+  padding: 0.75rem;
+  border: 1px solid #53617e;
+  border-radius: 0.625rem;
+  background: #1a2235;
+}
+
+.handoff {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(0.375rem, 2vw, 0.75rem);
+  margin-top: 0.5rem;
+}
+
+.arrow {
+  width: 1.25rem;
+  height: 1.25rem;
+  color: #a3edda;
+}
+
+.caption {
+  color: #c3cce1;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .demo[data-playing="true"] .cut .section,
+  .demo[data-playing="true"] :is(.repeat, .arrow, .entry) {
+    animation-duration: var(--playback-duration);
+    animation-timing-function: ease-in-out;
+    animation-fill-mode: both;
+  }
+
+  .demo[data-playing="true"] .cut .section {
+    animation-name: trim-ending;
+  }
+
+  .demo[data-playing="true"] .openingCut .section {
+    --outgoing-bg: var(--incoming-bg);
+    --outgoing-text: var(--incoming-text);
+    animation-name: trim-opening;
+  }
+
+  .demo[data-playing="true"] .repeat {
+    animation-name: repeat-bridge;
+  }
+
+  .demo[data-playing="true"] .arrow {
+    animation-name: cross-handoff;
+  }
+
+  .demo[data-playing="true"] .entry {
+    animation-name: enter-pre-chorus;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .play {
+    display: none;
+  }
+}
+
+@keyframes trim-ending {
+  0%, 12% {
+    border-color: transparent;
+    background: var(--outgoing-bg);
+    color: var(--outgoing-text);
+    text-decoration-color: transparent;
+  }
+
+  26%, 100% {
+    border-color: #76819a;
+    background: transparent;
+    color: #b9c3d7;
+    text-decoration-color: currentColor;
+  }
+}
+
+@keyframes trim-opening {
+  0%, 26% {
+    border-color: transparent;
+    background: var(--outgoing-bg);
+    color: var(--outgoing-text);
+    text-decoration-color: transparent;
+  }
+
+  42%, 100% {
+    border-color: #76819a;
+    background: transparent;
+    color: #b9c3d7;
+    text-decoration-color: currentColor;
+  }
+}
+
+@keyframes repeat-bridge {
+  0%, 43% {
+    opacity: 0;
+    transform: translateX(-0.5rem);
+  }
+
+  58%, 100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes cross-handoff {
+  0%, 63% {
+    opacity: 0;
+    transform: translateX(-0.375rem);
+  }
+
+  78%, 100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes enter-pre-chorus {
+  0%, 77% {
+    opacity: 0;
+    transform: translateX(-0.375rem);
+  }
+
+  88% {
+    background: #a3edda;
+    color: #153e42;
+  }
+
+  88%, 100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
