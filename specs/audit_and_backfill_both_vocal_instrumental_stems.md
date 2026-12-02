@@ -89,7 +89,14 @@ def _unsatisfied_stems(
         if stem == "instrumental":
             ok = filenames["instrumental"] == "instrumental.flac"
         else:
-            ok = "vocals.flac" in (filenames["vocals"], filenames["vocals_dry"])
+            # Either canonical vocal file satisfies the gap, matching
+            # STEM_PRESENCE_FILES: the worker can upload vocals_dry.flac with
+            # vocals_url=None when Stage 1 generates no vocals file
+            # (stem_separation.py:650-654), and the audit calls that present.
+            ok = (
+                filenames["vocals"] == "vocals.flac"
+                or filenames["vocals_dry"] == "vocals_dry.flac"
+            )
         if not ok:
             unsatisfied.append(stem)
     return unsatisfied
@@ -291,7 +298,7 @@ Accepted residual: a first attempt on a full-gap recording has nothing to back u
    where `legacy_urls` is the subset of the three result URLs satisfying `_is_legacy_stem_url`. If the retry submit/wait/completion fails, count one completion failure and do not write the row.
 3. Recompute `unsatisfied` on the (possibly retried) result. If non-empty, print
    `f"  [red]{recording.hash_prefix}: job completed without {', '.join(unsatisfied)}; recording row not updated.[/red]"`
-   and count one completion failure. `--no-wait` submissions and `force=True` submissions never retry; they fail this check instead. A required stem whose result URL is `None` never triggers a retry — that is a job failure, not a cache artifact — and a legacy `vocals_dry`/`vocals_clean` returned next to an existing canonical vocal is not a gap and does not spend a retry.
+   and count one completion failure. `--no-wait` submissions and `force=True` submissions never retry; they fail this check instead. A required stem whose result URL is `None` never triggers a retry — that is a job failure, not a cache artifact — and a legacy `vocals_dry`/`vocals_clean` returned next to an existing canonical vocal is not a gap and does not spend a retry. A dry-only canonical vocal (`vocals_url=None` with canonical `vocals_dry.flac`) satisfies a vocal gap, exactly as `STEM_PRESENCE_FILES` treats it in the audit; `_unsatisfied_stems` therefore accepts either canonical vocal filename.
 4. Only satisfied results reach the DB. Persist canonical columns only, rebuilt from the CLI bucket:
    - `r2_stems_url=f"s3://{config.r2_bucket}/{recording.hash_prefix}/stems/"`
    - `r2_instrumental_url=_canonical_stem_url(prefix, config.r2_bucket, "instrumental.flac")` when `_result_stem_filename(result.instrumental_url, prefix) == "instrumental.flac"`, else `None`
@@ -349,6 +356,7 @@ Add backfill tests in `TestStemsBackfill`:
 8. `test_explicit_hash_prefix_without_audio_exits_one`: no `bbb/audio.mp3` in R2; exit 1, zero submissions.
 9. `test_backs_up_existing_stem_before_submitting`: R2 has `bbb/audio.mp3` + `bbb/stems/instrumental.flac`, vocals missing; assert `r2_client.copy_object` called with `s3://bucket/bbb/stems/instrumental.flac` → `s3://bucket/bbb/stems/backup/instrumental.flac`, and the job still submits.
 10. `test_existing_backup_is_not_overwritten`: backup key `bbb/stems/backup/instrumental.flac` already present; no `copy_object` call for it.
+11. `test_dry_only_canonical_vocals_satisfies_the_gap`: vocals gap; completed result has canonical instrumental, `vocals_url=None`, canonical `vocals_dry_url`; exit 0, exactly one submission, no forced retry, and `update_recording_stem_urls` receives `r2_vocals_url=None`, the canonical `r2_vocals_dry_url`, and the canonical `r2_instrumental_url`.
 
 Add sync test in `TestStemsSyncUrls`:
 
