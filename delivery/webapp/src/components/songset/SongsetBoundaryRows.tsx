@@ -120,17 +120,23 @@ export function SongsetBoundaryRows({
   const rows: Partial<Record<SongsetBoundary, ReactNode>> = {};
   for (const target of songsetBoundaries) {
     const edge = edges[target];
-    if (!edge || edge.arrangementSteps == null) continue;
+    if (!edge) continue;
     const slot = glue.targetFor(target, edge.id);
-    if (!slot || slot.fromItemId !== edge.id) continue;
+    if (!slot) continue;
+    const refreshPending = slot.fromItemId !== edge.id;
+    // Settled and ineligible means the song at this edge has no arrangement.
+    // While the version payload is stale, keep the previous row mounted with
+    // its expanded state instead of unmounting it and losing the panel.
+    if (!refreshPending && edge.arrangementSteps == null) continue;
     const rowKey = `${target}:${slot.fromItemId}`;
     rows[target] = (
       <BoundaryRow
-        key={rowKey}
+        key={target}
         reveal={revealTarget?.target === target ? revealTarget.request : false}
         songsetId={songsetId}
         target={target}
         slot={slot}
+        refreshPending={refreshPending}
         disabled={disabled}
         glue={glue}
         standardInFlight={standardInFlight}
@@ -150,6 +156,7 @@ export function BoundaryRow({
   songsetId,
   target,
   slot,
+  refreshPending = false,
   disabled,
   glue,
   standardInFlight,
@@ -167,6 +174,8 @@ export function BoundaryRow({
   songsetId: string;
   target: SongsetBoundary;
   slot: ResolvedGlueTargetSlots;
+  /** The slot's boundary item no longer matches; versions are being re-read. */
+  refreshPending?: boolean;
   disabled: boolean;
   reveal?: boolean | number;
   rowId?: string;
@@ -213,6 +222,9 @@ export function BoundaryRow({
           headingId={headingId}
           title={label}
           reveal={reveal}
+          refreshPending={refreshPending}
+          refreshFailed={refreshPending && glue.error !== null}
+          onRefresh={() => void glue.refresh()}
           arrangementActionsDisabled={arrangementActionsDisabled}
           quota={glue.quota}
           standardInFlight={standardInFlight}

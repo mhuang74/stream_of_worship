@@ -483,6 +483,7 @@ export function SongsetEditorClient({
     enabled: enableGlueVersions,
     songsetName: songset?.name ?? initialData.name,
   });
+  const refreshGlueSlots = glueSlots.refresh;
   const standardInFlight = glueSlots.standardInFlight;
   const [shareDialogOpen, setShareDialogOpen] = useState(searchParams.get("share") === "true");
   const autoOpenDoneRef = useRef(false);
@@ -791,8 +792,12 @@ export function SongsetEditorClient({
           },
         },
       });
-    await readItemLayout().catch(reportRefreshFailure);
-  }, [readItemLayout, runItemMutation, t]);
+    // Song order and arrangement edits can change which take is in use.
+    await Promise.all([
+      readItemLayout().catch(reportRefreshFailure),
+      refreshGlueSlots(),
+    ]);
+  }, [readItemLayout, refreshGlueSlots, runItemMutation, t]);
 
   const updateBoundary = useCallback(
     (target: SongsetBoundary, takeId: string | null): Promise<GlueApiError | null> =>
@@ -899,10 +904,10 @@ export function SongsetEditorClient({
           clearTimeout(timeoutId);
         }
         markStale();
-        if (enableSongsetBoundaries || previousItems.some((item) => item.glueEnabled)) await refreshItemLayout();
+        if (enableGlueVersions || enableSongsetBoundaries || previousItems.some((item) => item.glueEnabled)) await refreshItemLayout();
       });
     },
-    [commitItemLayout, enableSongsetBoundaries, runItemMutation, songsetId, markStale, refreshItemLayout, t]
+    [commitItemLayout, enableGlueVersions, enableSongsetBoundaries, runItemMutation, songsetId, markStale, refreshItemLayout, t]
   );
 
   // Handle item removal
@@ -945,7 +950,7 @@ export function SongsetEditorClient({
           }
 
           touchUpdatedAt();
-          if (enableSongsetBoundaries || currentItems.some((item) => item.glueEnabled)) await refreshItemLayout();
+          if (enableGlueVersions || enableSongsetBoundaries || currentItems.some((item) => item.glueEnabled)) await refreshItemLayout();
         } catch {
           if (hadItem) {
             commitItemLayout(currentItems);
@@ -969,6 +974,7 @@ export function SongsetEditorClient({
     [
       commitItemLayout,
       refreshItemLayout,
+      enableGlueVersions,
       enableSongsetBoundaries,
       runItemMutation,
       songsetId,
@@ -1110,11 +1116,10 @@ export function SongsetEditorClient({
       });
       if (result === null) {
         await refreshItemLayout();
-        await glueSlots.refresh();
       }
       return result;
     },
-    [commitItemLayout, glueSlots, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   // Save the sheet's draft as this item's arrangement (one PUT; no autosave,
@@ -1205,8 +1210,8 @@ export function SongsetEditorClient({
         commitItemLayout(applyItemWriteDetail(nextItems, savedItemId, detail));
         markStale();
         if (needsGlueRefresh || (enableSongsetBoundaries && arrangementChanged)) await refreshItemLayout();
+        else await refreshGlueSlots();
       });
-      if (enableGlueVersions) await glueSlots.refresh();
       toast.success(
         arrangement === null
           ? t("arrangement.toast.reset")
@@ -1214,7 +1219,7 @@ export function SongsetEditorClient({
       );
       return savedSteps;
     },
-    [commitItemLayout, editingArrangementItemId, enableSongsetBoundaries, enableGlueVersions, glueSlots, markStale, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, editingArrangementItemId, enableSongsetBoundaries, markStale, refreshGlueSlots, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   // Handle render
@@ -1408,10 +1413,10 @@ export function SongsetEditorClient({
         const nextItems = [...itemsRef.current, toSongListItem(item)];
         commitItemLayout(nextItems);
         markStale();
-        if (enableSongsetBoundaries || nextItems.some((entry) => entry.glueEnabled)) await refreshItemLayout();
+        if (enableGlueVersions || enableSongsetBoundaries || nextItems.some((entry) => entry.glueEnabled)) await refreshItemLayout();
       });
     },
-    [commitItemLayout, enableSongsetBoundaries, isSongsetFull, markStale, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, enableGlueVersions, enableSongsetBoundaries, isSongsetFull, markStale, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   const editingArrangementItem = editingArrangementItemId
