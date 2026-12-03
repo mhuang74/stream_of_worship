@@ -1,0 +1,548 @@
+{
+  "highlightId": "smoother-generated-transitions",
+  "entries": [
+    {
+      "id": "smoother-generated-transitions",
+      "month": "2026-12",
+      "category": "feature",
+      "en": {
+        "title": "Smoother Generated Transitions",
+        "summary": "Choose a 30 ms or 120 ms crossfade wherever a Generated Transition meets a song. Between songs, you can set the entrance and exit separately. Audition, transition previews, and new renders use the same fades and level matching."
+      },
+      "zh-Hant": {
+        "title": "更順暢的生成轉場",
+        "summary": "生成轉場與歌曲交接時，可選擇 30 或 120 毫秒的交叉淡化。兩首歌之間的轉場可分別調整進入與離開時的淡化長度。試聽、轉場預覽和新輸出的成品會使用相同的淡化與音量匹配設定。"
+      },
+      "sources": [
+        "pr:385"
+      ]
+    },
+    {
+      "id": "restored-instrumental-and-vocal-audio",
+      "month": "2026-12",
+      "category": "content",
+      "en": {
+        "title": "Restored instrumental and vocal audio",
+        "summary": "Restored missing instrumental or vocal audio for 16 verified recordings and 182 recordings under review. The instrumental audio supports Standard Generated Transitions."
+      },
+      "zh-Hant": {
+        "title": "補齊伴奏與人聲音訊",
+        "summary": "補齊了 16 筆已驗證及 182 筆審核中的錄音所缺少的伴奏或人聲音訊。補齊的伴奏可用於標準生成轉場。"
+      },
+      "sources": [
+        "pr:382",
+        "pr:370"
+      ]
+    },
+    {
+      "id": "arrange-songs-section-by-section",
+      "month": "2026-11",
+      "category": "feature",
+      "en": {
+        "title": "Arrange songs section by section",
+        "summary": "Use **Arrange** to add, trim, reorder, or repeat verses, choruses, and other sections. Preview your cuts and the handoff to neighboring songs before rendering. You can also add the same song more than once or duplicate an item with its arrangement."
+      },
+      "zh-Hant": {
+        "title": "逐段編排歌曲",
+        "summary": "使用「編排」加入、裁切、重新排列或重複主歌、副歌等段落。輸出前可以先試聽裁切位置，以及和前後歌曲的銜接。也可以多次加入同一首歌，或連同編排一起複製該項目。"
+      },
+      "sources": [
+        "pr:289",
+        "pr:291",
+        "pr:324"
+      ]
+    },
+    {
+      "id": "hear-the-whole-songset-before-rendering",
+      "month": "2026-11",
+      "category": "feature",
+      "en": {
+        "title": "Hear the whole songset before rendering",
+        "summary": "Open **Listen** to audition your arrangements and transitions in the browser. Seek by song and follow lyrics grouped by section. Open **Worship** to play a completed render."
+      },
+      "zh-Hant": {
+        "title": "輸出前試聽整份歌單",
+        "summary": "開啟「試聽」，直接在瀏覽器聆聽歌單的編排和轉場。可以跳到指定歌曲，跟著按段落分組的歌詞聆聽。開啟「敬拜」即可播放已完成的輸出成品。"
+      },
+      "sources": [
+        "pr:301"
+      ]
+    },
+    {
+      "id": "generated-transitions",
+      "month": "2026-11",
+      "category": "feature",
+      "en": {
+        "title": "Generated Transitions",
+        "summary": "Add a short instrumental passage between the sections you’ve arranged, so the music keeps flowing when you trim one song’s outro and skip the next song’s intro. You can also add a **Songset Intro** or **Songset Outro** where enabled. Pick a length in beats, preview versions with nearby audio, and choose which version to use. Generation can run in the background, and the Inbox tells you when a version is ready or a request fails."
+      },
+      "zh-Hant": {
+        "title": "生成轉場",
+        "summary": "在編排好的段落之間加入一小段器樂，剪掉上一首歌的尾奏、跳過下一首歌的前奏時，也能自然銜接。功能開放時，也可加入「歌單前奏」或「歌單尾奏」。以拍數設定長度，搭配前後音訊試聽不同版本，再選擇要使用的版本。轉場可在背景生成，完成或失敗時會收到通知。"
+      },
+      "sources": [
+        "pr:325",
+        "pr:348",
+        "pr:356",
+        "pr:363"
+      ]
+    },
+    {
+      "id": "more-options-for-lyrics-videos",
+      "month": "2026-11",
+      "category": "feature",
+      "en": {
+        "title": "More options for lyrics videos",
+        "summary": "Choose from Midnight, Sanctuary, Still Waters, and Daylight. Title cards support multiple lines and 5-, 10-, or 15-second durations. Videos leave the lower third clear for projection and fade to a blank screen at the end. An arranged opening can show the first lyric during the generated intro or a four-beat silent lead-in."
+      },
+      "zh-Hant": {
+        "title": "更多歌詞影片選項",
+        "summary": "可選擇Midnight、Sanctuary、Still Waters 或 Daylight 風格。標題卡支援多行文字，可顯示 5、10 或 15 秒。影片下方三分之一留白，方便投影，結尾會淡出至空白畫面。編排過的開頭可在生成前奏或四拍無聲預備拍期間顯示第一句歌詞。"
+      },
+      "sources": [
+        "pr:326",
+        "pr:356",
+        "pr:357"
+      ]
+    },
+    {
+      "id": "arrangement-fixes-on-mobile",
+      "month": "2026-11",
+      "category": "fix",
+      "en": {
+        "title": "Arrangement fixes on mobile",
+        "summary": "Kept arrangement controls reachable on phones, stopped the lyrics from pulling the editor away from where you were reading, and fixed missing pickup lines at some section starts."
+      },
+      "zh-Hant": {
+        "title": "改善手機上的編排體驗",
+        "summary": "手機上更容易操作編排控制項。閱讀歌詞時，編輯器不會因歌詞更新而跳到別處，也補回了部分段落開頭遺漏的起唱歌詞。"
+      },
+      "sources": [
+        "pr:310"
+      ]
+    },
+    {
+      "id": "lyrics-video-timing-fixes",
+      "month": "2026-11",
+      "category": "fix",
+      "en": {
+        "title": "Lyrics video timing fixes",
+        "summary": "Fixed transition markers drifting out of sync when a render begins with a title card. Restored the upcoming lyric in rendered videos and added an ellipsis when title-card text is cut short."
+      },
+      "zh-Hant": {
+        "title": "修正歌詞影片的時間與顯示",
+        "summary": "修正影片以標題卡開場時轉場標記逐漸偏移的問題，恢復顯示下一句歌詞，並在標題卡文字被截斷時加上省略號。"
+      },
+      "sources": [
+        "pr:330",
+        "pr:358",
+        "pr:362"
+      ]
+    },
+    {
+      "id": "transition-retries-and-inbox-fixes",
+      "month": "2026-11",
+      "category": "fix",
+      "en": {
+        "title": "Transition retries and Inbox fixes",
+        "summary": "Made failed transition requests easier to retry and kept the arrangement editor open while changing transition settings. Fixed Inbox navigation so notices open the right part of the songset, and added individual dismissal."
+      },
+      "zh-Hant": {
+        "title": "更容易重試轉場並處理通知",
+        "summary": "轉場請求失敗後更容易重試，更改轉場設定時會保留編排編輯器。通知現在會開啟歌單的正確位置，也可以逐則關閉。"
+      },
+      "sources": [
+        "pr:331",
+        "pr:365",
+        "pr:366",
+        "pr:372"
+      ]
+    },
+    {
+      "id": "arrangement-for-26-more-recordings",
+      "month": "2026-11",
+      "category": "content",
+      "en": {
+        "title": "Arrangement for 26 more recordings",
+        "summary": "Repaired timed section data so **Arrange** became available for 26 more existing recordings, including 這是耶和華所定日子 and 愛的約定."
+      },
+      "zh-Hant": {
+        "title": "再新增 26 筆可編排的錄音",
+        "summary": "修復段落時間資料，讓 26 筆既有錄音可以使用「編排」，包括「這是耶和華所定日子」和「愛的約定」。"
+      },
+      "sources": [
+        "pr:292"
+      ]
+    },
+    {
+      "id": "discover-songs-from-listen",
+      "month": "2026-10",
+      "category": "feature",
+      "en": {
+        "title": "Discover songs from Listen",
+        "summary": "Search the catalog and load more keyword results, revisit **Songs in My Songsets**, or browse **Discovery** for songs the community is using. Select several Favorites at once to start a new songset."
+      },
+      "zh-Hant": {
+        "title": "從「收聽」探索歌曲",
+        "summary": "可以搜尋曲庫、載入更多關鍵字結果、回顧「我的歌單中的歌曲」，也可以在「探索」看看其他人常用哪些歌曲。現在也能從收藏一次選取多首歌，建立新歌單。"
+      },
+      "sources": [
+        "pr:257"
+      ]
+    },
+    {
+      "id": "clearer-lyrics-and-feedback",
+      "month": "2026-10",
+      "category": "feature",
+      "en": {
+        "title": "Clearer lyrics and feedback",
+        "summary": "Add an optional note when reporting a lyrics problem. Long Chinese lyrics now wrap at phrase boundaries where possible, keeping the text size consistent across typical lines."
+      },
+      "zh-Hant": {
+        "title": "歌詞更好讀，也更容易回報問題",
+        "summary": "回報歌詞問題時可以加上備註。較長的中文歌詞會盡量在詞句交界處換行，讓一般歌詞行維持一致的字體大小。"
+      },
+      "sources": [
+        "pr:262",
+        "pr:274"
+      ]
+    },
+    {
+      "id": "lyrics-panel-fixes",
+      "month": "2026-10",
+      "category": "fix",
+      "en": {
+        "title": "Lyrics panel fixes",
+        "summary": "Kept the lyrics panel open while you interact with other controls or open the feedback dialog. Resolved reports clear from the lyrics view."
+      },
+      "zh-Hant": {
+        "title": "修正歌詞面板",
+        "summary": "操作其他控制項或開啟回報視窗時，歌詞面板會保持開啟。已處理的回報也會從歌詞畫面移除。"
+      },
+      "sources": [
+        "pr:256",
+        "pr:263"
+      ]
+    },
+    {
+      "id": "more-lyrics-organized-by-section",
+      "month": "2026-10",
+      "category": "content",
+      "en": {
+        "title": "More lyrics organized by section",
+        "summary": "Added section-organized lyric text for 128 catalog recordings under review and rebuilt it for 212 more. Newly generated lyrics remain playable during review and earn the **Verified** badge after approval."
+      },
+      "zh-Hant": {
+        "title": "更多歌詞依段落整理",
+        "summary": "為 128 筆審核中的曲庫錄音加入按段落整理的歌詞，並為另外 212 筆重建歌詞。新生成的歌詞在審核期間仍可播放，通過審核後會顯示「已驗證」標記。"
+      },
+      "sources": [
+        "pr:241",
+        "pr:270"
+      ]
+    },
+    {
+      "id": "worship-offline",
+      "month": "2026-09",
+      "category": "feature",
+      "en": {
+        "title": "Worship offline",
+        "summary": "Find songsets on the **Worship** page and download completed audio or video renders for offline playback. Shared songsets also gained support for audio-only playback and offline downloads."
+      },
+      "zh-Hant": {
+        "title": "離線敬拜",
+        "summary": "在「敬拜」頁面找到歌單，即可下載已完成的音訊或影片，供離線播放。收到分享連結的人也能只播放音訊，或下載成品離線使用。"
+      },
+      "sources": [
+        "pr:209",
+        "pr:216",
+        "pr:217"
+      ]
+    },
+    {
+      "id": "follow-lyrics-and-manage-songsets",
+      "month": "2026-09",
+      "category": "feature",
+      "en": {
+        "title": "Follow lyrics and manage songsets",
+        "summary": "Follow the active line in the lyrics panel or report missing, mistimed, or incorrect lyrics from the player. Rename a songset directly in its editor and see worship themes beneath its name."
+      },
+      "zh-Hant": {
+        "title": "跟讀歌詞並管理歌單",
+        "summary": "歌詞面板會標出目前播放的歌詞，也可直接在播放器回報缺漏、時間不準或內容有誤。可以在歌單編輯器中直接重新命名，並在歌單名稱下方查看敬拜主題。"
+      },
+      "sources": [
+        "pr:189",
+        "pr:196",
+        "pr:200",
+        "pr:201"
+      ]
+    },
+    {
+      "id": "better-fullscreen-playback-on-phones",
+      "month": "2026-09",
+      "category": "fix",
+      "en": {
+        "title": "Better fullscreen playback on phones",
+        "summary": "Improved fullscreen playback on phones with tap-to-show controls and a rotation hint. Lyrics scroll a page at a time when the active line leaves the visible area."
+      },
+      "zh-Hant": {
+        "title": "改善手機全螢幕播放",
+        "summary": "點一下就能顯示播放控制項，也會提示何時可旋轉手機。當目前播放的歌詞離開可見範圍時，歌詞會按頁捲動。"
+      },
+      "sources": [
+        "pr:191",
+        "pr:225"
+      ]
+    },
+    {
+      "id": "taiwanese-wording-and-timed-lyrics",
+      "month": "2026-09",
+      "category": "content",
+      "en": {
+        "title": "Taiwanese wording and timed lyrics",
+        "summary": "Refreshed Traditional Chinese wording throughout the app for readers in Taiwan. New timed lyrics can clear the screen during long instrumental breaks."
+      },
+      "zh-Hant": {
+        "title": "更新臺灣用語與歌詞時間",
+        "summary": "調整整個應用程式的繁體中文用詞，使其更符合臺灣讀者的習慣。新的同步歌詞也能在較長的器樂段落清空畫面。"
+      },
+      "sources": [
+        "pr:192",
+        "pr:199"
+      ]
+    },
+    {
+      "id": "favorites-and-faster-songset-lookup",
+      "month": "2026-08",
+      "category": "feature",
+      "en": {
+        "title": "Favorites and faster songset lookup",
+        "summary": "Save familiar songs to **Favorites** and find them at the top of the song picker. Open lyrics from the player, find which songsets already contain the current song, or search your songset list directly."
+      },
+      "zh-Hant": {
+        "title": "收藏歌曲並快速找到歌單",
+        "summary": "把熟悉的歌曲加入收藏，就能在選歌器頂端找到。也可從播放器開啟歌詞、查看目前歌曲已加入哪些歌單，或直接搜尋自己的歌單。"
+      },
+      "sources": [
+        "pr:136",
+        "pr:137",
+        "pr:141"
+      ]
+    },
+    {
+      "id": "language-dashboard-and-account-updates",
+      "month": "2026-08",
+      "category": "feature",
+      "en": {
+        "title": "Language, dashboard, and account updates",
+        "summary": "Switch the webapp between English and Traditional Chinese. The dashboard brings your recent songsets, favorites, and community songs together. Account settings gained email verification and password reset."
+      },
+      "zh-Hant": {
+        "title": "語言、首頁及帳號功能更新",
+        "summary": "網頁版可切換英文與繁體中文。首頁集中顯示近期歌單、收藏及社群常用歌曲。帳號設定也新增電子郵件驗證與密碼重設。"
+      },
+      "sources": [
+        "pr:144",
+        "pr:146",
+        "pr:165"
+      ]
+    },
+    {
+      "id": "search-and-playback-fixes",
+      "month": "2026-08",
+      "category": "fix",
+      "en": {
+        "title": "Search and playback fixes",
+        "summary": "Returning from a songset restores your previous search and page. Opening the worship controller stops the song already playing in the player bar."
+      },
+      "zh-Hant": {
+        "title": "修正搜尋與播放",
+        "summary": "從歌單返回時會保留原本的搜尋條件及頁碼。開啟敬拜控制器時，播放列原本正在播放的歌曲會停止。"
+      },
+      "sources": [
+        "pr:145",
+        "pr:147"
+      ]
+    },
+    {
+      "id": "worship-themes-and-album-names",
+      "month": "2026-08",
+      "category": "content",
+      "en": {
+        "title": "Worship themes and album names",
+        "summary": "Added worship-theme labels to songs and songsets, with a multi-select **Theme** filter in the song picker. The songset editor also shows album names."
+      },
+      "zh-Hant": {
+        "title": "敬拜主題及專輯名稱",
+        "summary": "歌曲與歌單新增敬拜主題標籤，選歌時可用「主題」同時篩選多個選項。歌單編輯器也會顯示專輯名稱。"
+      },
+      "sources": [
+        "pr:148",
+        "pr:159",
+        "pr:161"
+      ]
+    },
+    {
+      "id": "search-by-musical-key-and-tempo",
+      "month": "2026-07",
+      "category": "feature",
+      "en": {
+        "title": "Search by musical key and tempo",
+        "summary": "Filter song searches by multiple musical keys and tempo ranges. Album series sort numerically, making related albums easier to find."
+      },
+      "zh-Hant": {
+        "title": "依調性與速度搜尋歌曲",
+        "summary": "可以用多個調性與速度範圍篩選歌曲。同系列專輯依編號排序，相關專輯更容易找到。"
+      },
+      "sources": [
+        "pr:125",
+        "pr:128",
+        "pr:131"
+      ]
+    },
+    {
+      "id": "more-playable-recordings-and-clearer-keys",
+      "month": "2026-07",
+      "category": "content",
+      "en": {
+        "title": "More playable recordings and clearer keys",
+        "summary": "Opened browsing and playback to recordings with lyrics still under review and marked reviewed recordings **Verified**. Improved the musical key shown for songs and flagged cases where the catalog and recording analysis disagree."
+      },
+      "zh-Hant": {
+        "title": "更多錄音可播放，調性資訊更清楚",
+        "summary": "歌詞仍在審核中的錄音也可瀏覽和播放，通過審核的錄音會標示「已驗證」。調整歌曲顯示的調性，並標示曲庫資料與錄音分析結果不一致的情況。"
+      },
+      "sources": [
+        "pr:124",
+        "pr:126"
+      ]
+    },
+    {
+      "id": "share-a-live-songset-link",
+      "month": "2026-06",
+      "category": "feature",
+      "en": {
+        "title": "Share a live songset link",
+        "summary": "Share a live, read-only link to a songset. People with the link can open the current songset and play its latest completed render."
+      },
+      "zh-Hant": {
+        "title": "分享會同步更新的歌單連結",
+        "summary": "可以分享唯讀連結。收到連結的人可開啟目前版本的歌單，播放最新完成的輸出成品。"
+      },
+      "sources": [
+        "pr:91",
+        "pr:93"
+      ]
+    },
+    {
+      "id": "chromecast-and-more-render-options",
+      "month": "2026-06",
+      "category": "feature",
+      "en": {
+        "title": "Chromecast and more render options",
+        "summary": "Project lyrics videos through Chromecast and control playback from your device. Re-render a songset with new settings, compare them with the previous render, and choose from four video font styles."
+      },
+      "zh-Hant": {
+        "title": "Chromecast 投放及更多輸出選項",
+        "summary": "透過 Chromecast 投放歌詞影片，並使用自己的裝置控制播放。可以變更設定後重新輸出歌單、與上次輸出的設定比較，也有四種影片字體可選。"
+      },
+      "sources": [
+        "pr:84",
+        "pr:85",
+        "pr:95",
+        "pr:117"
+      ]
+    },
+    {
+      "id": "search-and-projection-fixes",
+      "month": "2026-06",
+      "category": "fix",
+      "en": {
+        "title": "Search and projection fixes",
+        "summary": "Improved Chinese keyword matches and the order of **Describe** search results. Fixed shared playback and kept seeking in sync between the controller and the projection screen."
+      },
+      "zh-Hant": {
+        "title": "修正搜尋與投影",
+        "summary": "改善中文關鍵字比對與「描述」搜尋結果的排序。修正分享連結的播放問題，並讓控制器和投影畫面在跳轉播放位置時保持同步。"
+      },
+      "sources": [
+        "pr:87",
+        "pr:92",
+        "pr:100",
+        "pr:119",
+        "pr:121"
+      ]
+    },
+    {
+      "id": "better-lyric-timing-and-render-errors",
+      "month": "2026-06",
+      "category": "fix",
+      "en": {
+        "title": "Better lyric timing and render errors",
+        "summary": "Preserved timed gaps between lyrics, smoothed lyric fades, and showed the reason when a render failed."
+      },
+      "zh-Hant": {
+        "title": "改善歌詞時間與輸出錯誤提示",
+        "summary": "保留歌詞之間的時間空白，讓歌詞淡入淡出更順暢，並在輸出失敗時顯示原因。"
+      },
+      "sources": [
+        "pr:106",
+        "pr:107",
+        "pr:111"
+      ]
+    },
+    {
+      "id": "first-webapp-version",
+      "month": "2026-05",
+      "category": "feature",
+      "en": {
+        "title": "First webapp version",
+        "summary": "Build a songset in your browser, drag songs into order, adjust and preview transitions, and render a continuous MP3 or synced lyrics video. Control projection from your phone and save completed renders for offline use."
+      },
+      "zh-Hant": {
+        "title": "網頁版首次推出",
+        "summary": "在瀏覽器建立歌單，拖曳歌曲調整順序、設定及試聽轉場，並輸出連續播放的 MP3 或同步歌詞影片。可以用手機控制投影，也能儲存輸出成品供離線使用。"
+      },
+      "sources": [
+        "pr:65",
+        "pr:66"
+      ]
+    },
+    {
+      "id": "downloads-title-cards-and-song-discovery",
+      "month": "2026-05",
+      "category": "feature",
+      "en": {
+        "title": "Downloads, title cards, and song discovery",
+        "summary": "Download audio or video from the songset menu, add custom title-card lines, and use **Describe** to find songs by theme or idea with matching lyric excerpts."
+      },
+      "zh-Hant": {
+        "title": "下載成品、自訂標題卡及找歌",
+        "summary": "從歌單選單下載音訊或影片並自訂多行標題卡。使用「描述」依主題或想法找歌，並查看相符的歌詞片段。"
+      },
+      "sources": [
+        "pr:70",
+        "pr:76"
+      ]
+    },
+    {
+      "id": "early-playback-and-render-fixes",
+      "month": "2026-05",
+      "category": "fix",
+      "en": {
+        "title": "Early playback and render fixes",
+        "summary": "Fixed title-card and lyric timing, restored offline downloads, and prevented duplicate render requests from repeated taps."
+      },
+      "zh-Hant": {
+        "title": "修正播放與輸出問題",
+        "summary": "修正標題卡與歌詞的顯示時間、恢復離線下載，並避免重複點擊造成多筆輸出請求。"
+      },
+      "sources": [
+        "pr:69",
+        "pr:72",
+        "pr:80"
+      ]
+    }
+  ]
+}

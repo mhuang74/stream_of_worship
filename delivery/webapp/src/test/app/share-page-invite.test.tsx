@@ -70,7 +70,24 @@ describe("SharePage invite footer", () => {
     expect(
       screen.getByText("Create your own seamless worship sets with Stream of Worship.")
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Learn more" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Learn more" })).toHaveAttribute(
+      "href",
+      "https://streamofworship.com"
+    );
+  });
+
+  it("links the invite footer to the zh-Hant marketing site for zh-Hant viewers", async () => {
+    mockUseSession.mockReturnValue({ data: null, isPending: false });
+
+    render(<SharePage />, "zh-Hant");
+
+    await waitFor(() => {
+      expect(screen.getByText("很喜歡這個敬拜歌單嗎？")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("link", { name: "了解更多" })).toHaveAttribute(
+      "href",
+      "https://streamofworship.com/zh-Hant"
+    );
   });
 
   it("hides the invite footer from logged-in viewers", async () => {

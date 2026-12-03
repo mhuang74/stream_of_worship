@@ -19,7 +19,7 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button";
 import { LanguageSwitcher } from "@/components/layout/LanguageSwitcher";
 import { GlueNotificationsBell } from "@/components/layout/GlueNotificationsBell";
-import { LogOut, Settings, User, Home } from "lucide-react";
+import { LogOut, Settings, User, Home, Newspaper } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getMarketingUrl } from "@/lib/marketing-url";
 import { cacheWorshipListDocument } from "@/lib/offline/document-cache";
@@ -150,6 +150,10 @@ export function Header({ enableGlueVersions = false }: { enableGlueVersions?: bo
                 <DropdownMenuItem onClick={() => router.push("/settings")}>
                   <Settings className="size-4 mr-2" />
                   {t("nav.settings")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => router.push("/changelog")}>
+                  <Newspaper className="size-4 mr-2" />
+                  {t("nav.changelog")}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={signOutAndRedirect}>
                   <LogOut className="size-4 mr-2" />
