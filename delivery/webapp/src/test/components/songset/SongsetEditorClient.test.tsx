@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithLocale as render } from "@/test/render";
 import type { SongListItem } from "@/components/songset/SongList";
 import type { TransitionSettings } from "@/components/songset/TransitionPanel";
 import type { SongCardData } from "@/components/songset/SongCard";
-import type { ResolvedGlueJunction } from "@/lib/glue/resolve";
+import type { ResolvedGlueJunction, ResolvedGlueSlot } from "@/lib/glue/resolve";
+import { fetchGlueSlots } from "@/lib/glue/client";
+import { SongsetBoundaryRows, type SongsetBoundaryRowsProps } from "@/components/songset/SongsetBoundaryRows";
 import { SongsetEditorClient } from "@/app/songsets/[id]/SongsetEditorClient";
 import { toast } from "sonner";
 
@@ -86,7 +88,7 @@ vi.mock("@/lib/audio/audio-context", () => ({
 
 vi.mock("@/contexts/SongsetListenContext", () => ({
   // The editor starts the audition; the arrangement sheet pauses it.
-  useSongsetListen: () => ({ open: shell.open, audio: { pause: shell.pauseAudition } }),
+  useSongsetListen: () => ({ open: shell.open, close: vi.fn(), audio: { pause: shell.pauseAudition } }),
 }));
 
 /**
@@ -114,6 +116,7 @@ vi.mock("@/components/songset/SongsetEditor", () => ({
     onRemoveItem: (itemId: string) => Promise<void>;
     onUpdateItems: (items: SongListItem[]) => void;
     isItemMutationPending?: boolean;
+    boundaryRows?: SongsetBoundaryRowsProps;
   }) => {
     const item = props.items[0];
     return (
@@ -122,6 +125,11 @@ vi.mock("@/components/songset/SongsetEditor", () => ({
         <span data-testid="shell-render-state">{props.songset.renderState}</span>
         <span data-testid="shell-duration">{props.songset.durationSeconds}</span>
         <span data-testid="shell-item-count">{props.songset.itemCount}</span>
+        {props.boundaryRows && (
+          <SongsetBoundaryRows {...props.boundaryRows} items={props.items}>
+            {(rows) => <>{rows.intro}{rows.outro}</>}
+          </SongsetBoundaryRows>
+        )}
         <span data-testid="shell-pending">{String(props.isItemMutationPending ?? false)}</span>
         <span data-testid="shell-gap">{item?.gapBeats}</span>
         <span data-testid="shell-arrangement">{item?.arrangementSteps}</span>
@@ -294,6 +302,84 @@ async function openArrangementSheet() {
   fireEvent.click(screen.getByTestId("shell-edit-arrangement"));
   await screen.findByTestId("arrangement-sheet", undefined, { timeout: 5000 });
 }
+
+it("refreshes the Intro version controls after reversing the song order", async () => {
+  const data = initialData();
+  const first = {
+    ...data.items[0],
+    arrangementSteps: JSON.stringify({ steps: [{ sectionIndex: 0, startSeconds: 0, endSeconds: 10 }] }),
+  };
+  const second = { ...first, id: "item-2", position: 1 };
+  const reordered = [{ ...second, position: 0 }, { ...first, position: 1 }];
+  const candidate: ResolvedGlueSlot = {
+    jobId: "intro-job", mode: "fast", beats: 8, phase: "ready", active: false,
+    elapsedSeconds: 0, createdAt: data.createdAt, errorCode: null, errorDetail: null,
+    take: { id: "take-1", seconds: 4, createdAt: data.createdAt, status: "ready", stale: true },
+    inUse: false,
+  };
+  const previousSelection: ResolvedGlueSlot = {
+    ...candidate,
+    jobId: "previous-intro-job",
+    take: { ...candidate.take!, id: "take-2", stale: false },
+    inUse: true,
+  };
+  const slots = vi.mocked(fetchGlueSlots);
+  const originalSlots = slots.getMockImplementation()!;
+  let reversed = false;
+  slots.mockImplementation(async (songsetId, signal) => {
+    const result = await originalSlots(songsetId, signal);
+    if (!result.ok) return result;
+    return {
+      ...result,
+      data: {
+        ...result.data,
+        targets: [{
+          target: "intro",
+          fromItemId: reversed ? second.id : first.id,
+          toItemId: null,
+          inUseTakeId: reversed ? "take-1" : "take-2",
+          versions: reversed
+            ? [{ ...candidate, inUse: true }, { ...previousSelection, inUse: false, take: { ...previousSelection.take!, stale: true } }]
+            : [previousSelection, candidate],
+          history: null,
+          unavailableReason: null,
+        }],
+      },
+    };
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/items/reorder")) {
+      reversed = true;
+      return jsonResponse({});
+    }
+    return jsonResponse({ ...data, itemCount: 2, items: reordered });
+  }));
+
+  try {
+    render(<SongsetEditorClient
+      songsetId={data.id}
+      initialData={{ ...data, itemCount: 2, items: [first, second] }}
+      enableGlueVersions
+      enableSongsetBoundaries
+    />);
+    fireEvent.click(await screen.findByTestId("glue-toggle-intro"));
+    const introVersion = () => within(screen.getByTestId("glue-version-intro-job"));
+    expect(introVersion().getByTestId("glue-version-delete")).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId("shell-reverse"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("shell-glue")).toHaveTextContent(/^item-2:/);
+      expect(screen.getByTestId("shell-pending")).toHaveTextContent("false");
+    });
+    fireEvent.click(await screen.findByTestId("glue-toggle-intro"));
+    expect(introVersion().getByTestId("glue-version-turn-off")).toBeEnabled();
+    expect(introVersion().getByTestId("glue-version-delete")).toBeDisabled();
+    expect(introVersion().getByTestId("glue-version-listen")).toBeEnabled();
+  } finally {
+    slots.mockImplementation(originalSlots);
+  }
+});
 
 describe("SongsetEditorClient duplicate item", () => {
   beforeEach(() => {
