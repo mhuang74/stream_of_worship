@@ -11,6 +11,7 @@ migration step, and no deploy hook. A `git push` to `main` is the entire deploym
 | Action | Result |
 |---|---|
 | Push to `main` with changes under `delivery/marketing/` | Production deploy to `https://streamofworship.com` |
+| Push to `main` with changes under `delivery/changelog/` (the site's `@sow/changelog` dependency) | Production deploy to `https://streamofworship.com` |
 | Push to any other branch | Preview deploy (unique URL, also posted on the PR) |
 | Push to `main` with no changes under `delivery/marketing/` | No-op deploy (no diff to build, no domain change) |
 
@@ -49,6 +50,14 @@ the dashboard under **Settings → General → Root Directory**). Linking create
 **Dashboard alternative:** Vercel dashboard → **Add New → Project** → import the repo
 → set **Root Directory** to `delivery/marketing/` → the project is created with the
 settings below.
+
+The project must also enable **Settings → General → Root Directory → Include source
+files outside of the Root Directory in the Build Step**. The site imports
+`@sow/changelog` from `delivery/changelog/`, which is outside the marketing root; the
+build fails to resolve the package without that setting. Because `@sow/changelog` is a
+declared `workspace:*` dependency in `package.json`, Vercel's monorepo dependency
+detection treats changelog-only commits as changes to this project, so **Skip
+deployment** can stay enabled and the site still rebuilds on changelog updates.
 
 `delivery/marketing/vercel.json` configures the project:
 
@@ -110,8 +119,8 @@ Post-deploy checks (replace `https://<project>.vercel.app` with your domain once
 assigned):
 
 1. `https://<project>.vercel.app/` renders the landing page.
-2. `/about` and `/docs` resolve.
-3. `/zh-Hant`, `/zh-Hant/about`, and `/zh-Hant/docs` serve the 繁體中文 mirror.
+2. `/about`, `/docs`, and `/changelog` resolve.
+3. `/zh-Hant`, `/zh-Hant/about`, `/zh-Hant/docs`, and `/zh-Hant/changelog` serve the 繁體中文 mirror.
    Note: `/zh-Hant/` 308-redirects to `/zh-Hant` (trailing-slash normalization) —
    test with `curl -sL` to follow the redirect.
 4. `robots.txt` and `sitemap.xml` are served.
@@ -135,6 +144,7 @@ preview URL — useful for reviewing marketing copy before it goes live.
 | Symptom | Cause & Fix |
 |---|---|
 | Push to `main` doesn't deploy | Root Directory not set to `delivery/marketing/` (monorepo path filtering at project setup) |
+| Changelog change doesn't redeploy | Confirm **Include source files outside of the Root Directory in the Build Step** is enabled, that `@sow/changelog` is listed in `delivery/marketing/package.json`, and that Vercel's monorepo dependency graph includes it |
 | Build runs the webapp instead of marketing | Project linked to the wrong root — re-run `vercel link --cwd delivery/marketing` and confirm Root Directory |
 | Env var change has no effect | `NEXT_PUBLIC_*` is baked at build time — any push to the branch triggers a rebuild, or redeploy manually from the dashboard |
 | 404 on `/zh-Hant/about` via `curl` | Expected: `/zh-Hant/` 308-redirects to `/zh-Hant`. Use `curl -sL` to follow the redirect |

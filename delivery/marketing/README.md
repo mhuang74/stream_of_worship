@@ -1,6 +1,6 @@
 # Marketing Site (`sow-marketing`)
 
-The public marketing site for Stream of Worship: landing, about, and docs pages. It owns `https://streamofworship.com`; the webapp lives at `https://app.streamofworship.com` and is login-first — unauthenticated visits redirect to `/login` (issue #213).
+The public marketing site for Stream of Worship: landing, about, docs, and changelog pages. It owns `https://streamofworship.com`; the webapp lives at `https://app.streamofworship.com` and is login-first — unauthenticated visits redirect to `/login` (issue #213).
 
 ## Pages
 
@@ -9,9 +9,15 @@ The public marketing site for Stream of Worship: landing, about, and docs pages.
 | `/` | Landing page |
 | `/about` | About |
 | `/docs` | Docs (includes `#airplay` anchor targeted by the webapp ControllerPlayer) |
-| `/zh-Hant/...` | 繁體中文 mirror of all three pages |
+| `/changelog` | English changelog archive |
+| `/zh-Hant/changelog` | 繁體中文 changelog archive |
+| `/zh-Hant/...` | 繁體中文 mirror of all four pages |
 
 The language toggle uses plain links (no client-side locale state).
+
+`/changelog`, `/zh-Hant/changelog`, and the landing-page highlight come from the
+workspace package `@sow/changelog`. Edit that content through the changelog review
+PR, not here — see [`../changelog/README.md`](../changelog/README.md).
 
 ## Prerequisites
 
@@ -52,7 +58,7 @@ No other env vars, no database, no secrets.
 ## SEO
 
 - `public/robots.txt` allows all crawlers and points at the sitemap.
-- `src/app/sitemap.ts` emits 6 URLs (`force-static` is required by the static export).
+- `src/app/sitemap.ts` emits 8 URLs (`force-static` is required by the static export) — four English pages and their four `/zh-Hant` counterparts.
 - `/zh-Hant/` 308-redirects to `/zh-Hant` (trailing-slash normalization) — use `curl -sL` when testing.
 
 ## Deployment
@@ -60,8 +66,9 @@ No other env vars, no database, no secrets.
 The site auto-deploys on Vercel via Git integration (see `vercel.json`):
 
 - **Project:** `stream-of-worship-marketing` — Root Directory `delivery/marketing/`
-- Push to `main` (with changes under `delivery/marketing/`) → production deploy to `https://streamofworship.com`
+- Push to `main` that changes `delivery/marketing/` or its workspace dependency `delivery/changelog/` → production deploy to `https://streamofworship.com`
 - Push to any other branch → preview deploy
+- The project needs **Settings → General → Root Directory → Include source files outside of the Root Directory in the Build Step** because it imports `@sow/changelog` from outside the root. Since `@sow/changelog` is a declared `workspace:*` dependency, **Skip deployment** can stay enabled: Vercel's monorepo dependency detection still rebuilds on changelog-only commits.
 - No environment variables or secrets required; optionally set `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_SITE_URL` in Vercel **Settings → Environment Variables** (baked in at build time — push any commit to the branch or redeploy manually to rebuild with the new values)
 
 Full setup steps (project creation, custom domain) are in

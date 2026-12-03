@@ -10,12 +10,13 @@ This document contains technical details for developers and contributors. For us
 2. [Architecture Overview](#architecture-overview)
 3. [Backend Services](#backend-services)
 4. [Deployment Topology](#deployment-topology)
-5. [POC Analysis Setup](#poc-analysis-setup)
-6. [Project Structure](#project-structure)
-7. [Development Roadmap](#development-roadmap)
-8. [Advanced Configuration](#advanced-configuration)
-9. [Troubleshooting](#troubleshooting)
-10. [Agent Skills](#agent-skills)
+5. [Product Changelog](#product-changelog)
+6. [POC Analysis Setup](#poc-analysis-setup)
+7. [Project Structure](#project-structure)
+8. [Development Roadmap](#development-roadmap)
+9. [Advanced Configuration](#advanced-configuration)
+10. [Troubleshooting](#troubleshooting)
+11. [Agent Skills](#agent-skills)
 
 ---
 
@@ -36,6 +37,8 @@ This document contains technical details for developers and contributors. For us
 | **Marketing Site** | ✅ Production-ready (infra pending) | `delivery/marketing/` | Public marketing pages, bilingual (en / zh-Hant), static export |
 | **Android App** | ✅ Available | `delivery/android/` | Native mobile client (Kotlin/Jetpack Compose) |
 | **Render Worker** | ✅ Production | `delivery/render-worker/` | AWS Lambda render processing |
+
+`delivery/changelog/` is a shared workspace package consumed by the Web App and Marketing Site, not a ninth runtime component.
 
 ---
 
@@ -95,6 +98,7 @@ The project consists of **eight architecturally separate components**:
   - Built-in playback controller with synchronized lyrics
   - Second-screen projection via W3C Presentation API or Google Cast
   - LRC lyrics review and editing
+  - Bilingual `/changelog` page and dashboard highlight from `@sow/changelog`
   - Shareable public player links
 
 ### 6. 📱 Android App (Native Mobile Client)
@@ -216,9 +220,9 @@ Use this flow when testing the native Android app on a physical device.
 
 ### 7. 🌐 Marketing Site (Public Web)
 - **Location:** `delivery/marketing/` (pnpm workspace package `sow-marketing`)
-- **Purpose:** Public marketing surface: landing `/`, `/about`, `/docs` (incl. AirPlay docs anchor `/docs#airplay` linked from the webapp ControllerPlayer)
+- **Purpose:** Public marketing surface: landing `/`, `/about`, `/docs` (incl. AirPlay docs anchor `/docs#airplay` linked from the webapp ControllerPlayer), and the changelog at `/changelog` and `/zh-Hant/changelog`
 - **Users:** Prospective users / public visitors; no auth, no database
-- **Runtime:** Static Next.js export (`output: "export"`), served from `https://streamofworship.com`; deploy target is any static host serving `delivery/marketing/out/`
+- **Runtime:** Static Next.js export (`output: "export"`); Vercel serves it at `https://streamofworship.com`, and the export stays portable to any static host serving `delivery/marketing/out/`
 - **Technologies:** Next.js 16, React 19, Tailwind v4; bilingual via locale-parameterized page components, en at root and 繁體中文 under `/zh-Hant`
 - **Database:** None. CTAs point at the webapp (`NEXT_PUBLIC_APP_URL`, default `https://app.streamofworship.com`)
 - **Commands:** `pnpm --filter sow-marketing dev|build|lint|typecheck`
@@ -397,6 +401,115 @@ Where each container image is built, stored, and run. Only Lambda consumes an AW
 
 **ECS is not used.** No ECS cluster, service, or task definition exists in `.github/workflows/`, `delivery/`, or `ops/`; nothing calls `aws ecs`. Production render/Glue compute is Lambda, and Glue/SimDPS GPU compute is Modal plus RunPod. `docs/deployment-plan-webapp.md` (EC2 Spot, "Docker + ECS support" AMI note) is superseded by v2, and the AWS Fargate block in `docs/deployment-plan-webapp-v2.md` is an unimplemented fallback if 1080p renders outgrow Lambda's 15-minute limit.
 
+**Changelog content is not a deployed service.** `delivery/changelog/` is a workspace package resolved at build time: `.github/workflows/deploy.yml` treats `delivery/changelog/**` as a webapp change (migrations, then the deploy hook), and the marketing site rebuilds through its `@sow/changelog` workspace dependency. The reviewed draft PR is the only publication path, so a deployment alone never adds an entry.
+
+---
+
+## Product Changelog
+
+The [changelog](https://streamofworship.com/changelog) is a reviewed, bilingual record of user-visible features, fixes, and catalog changes — not a commit log. A GitHub Actions workflow drafts candidate entries from merged work; a human edits them in a pull request; merging that PR publishes `delivery/changelog/content.json` to both sites.
+
+### Publication boundary
+
+The draft PR is the boundary. Code on `main`, feature availability, and catalog availability are three different events, so neither a merged feature PR nor a deployment publishes an entry. The decision is recorded in [docs/adr/0023-shared-reviewed-changelog.md](docs/adr/0023-shared-reviewed-changelog.md).
+
+### Draft pipeline
+
+```text
+main commits after review-state.checkpoint
+        |
+        v
+Draft changelog workflow (Monday 09:17 Asia/Taipei or manual)
+        |  collect first-parent commits + associated merged PRs
+        v
+eligible sources --> LLM (batches of 24, JSON object mode) --> validation
+        |
+        v
+draft PR automation/changelog/<run-id>-<attempt>
+        |  edit content.json, highlightId, deferred; regenerate CHANGELOG.md
+        v
+merge to main --> CI Changelog Validation --> webapp deploy hook + marketing Vercel deploy
+```
+
+`.github/workflows/changelog.yml` runs on `main` only. The schedule is `17 1 * * 1`, Monday 09:17 Asia/Taipei (GitHub cron can start late). `workflow_dispatch` defaults `dry_run` to true, so a manual run validates the draft and writes nothing — no content changes and no PR; turn dry-run off to draft for real. A scheduled run has no `dry_run` input and proceeds. If any open, non-fork PR has a head branch starting with `automation/changelog/`, the run exits without drafting until that PR is closed or merged.
+
+### Source collection and eligibility
+
+`delivery/changelog/scripts/sources.mjs` reads `checkpoint` from `delivery/changelog/review-state.json`, walks `main`'s first-parent commits from the tip back to the checkpoint, and maps each commit to its merged PR when GitHub reports one; otherwise the commit is its own source. A PR source unions the files and signals of all commits belonging to it.
+
+| Signal | PR | Direct commit |
+|---|---|---|
+| Include | `changelog:include` label | `Changelog: include` trailer |
+| Skip | `changelog:skip` label | `Changelog: skip` trailer |
+
+A source is eligible only when all three hold:
+
+1. Not already cited by an entry in `content.json`.
+2. No skip signal.
+3. Has an include signal, is listed in `review-state.json`'s `deferred` array, or changed a product path.
+
+Skip wins when both signals are present. Product paths are `delivery/webapp/`, `delivery/render-worker/`, `delivery/simdps-worker/`, `ops/admin-cli/`, `ops/analysis-service/`, `reports/`, and `docs/reports/`. `delivery/marketing/`, `delivery/android/`, and internal-only paths are deliberately excluded; the prompt also tells the model to skip marketing and Android work. A deferred source is reconsidered on later runs after the checkpoint advances, and it must be merged into `main` when it is re-fetched.
+
+### Model call
+
+`delivery/changelog/scripts/draft.mjs` sends candidates in batches of 24 to an OpenAI-compatible Chat Completions endpoint. The call requires HTTPS, `response_format: {type: "json_object"}`, a 120-second timeout, `redirect: "error"`, and `finish_reason: "stop"`. `SOW_CHANGELOG_LLM_MODEL` may carry a reasoning suffix from `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (for example `model:low`), which becomes `reasoning_effort`. The prompt asks for customer-visible features, fixes, and catalog changes, using the app's UI terms (Songset/歌單, Generated Transition/生成轉場, Listen/收聽, Audition/試聽, Worship/敬拜), natural Taiwanese Traditional Chinese, and plain text with no links or markdown.
+
+### Validation rules
+
+A draft is rejected for an unknown or duplicate source, an invalid category, an omitted explicitly included source, or invalid copy. Copy must be one line; title ≤120 characters; summary ≤900 characters; no `<`, `>`, `[`, or `]`; and the `zh-Hant` summary must contain Han characters. Each new entry's month is the latest source month in Asia/Taipei; its ID is derived from its first source (`change-pr-<n>` or `change-commit-<sha>`); the first feature entry (or the first new entry) becomes `highlightId`. If the model returns no entries, no PR opens and the checkpoint does not advance.
+
+### Review and publication
+
+The workflow writes `content.json`, `review-state.json`, and the generated `CHANGELOG.md`, then pushes a draft PR containing only those three files. Reviewers:
+
+- confirm production availability, including feature flags and catalog updates;
+- confirm the availability month and choose `highlightId`;
+- edit both language variants while keeping entry IDs stable;
+- move deferred sources into `review-state.json`'s `deferred` array;
+- run `pnpm --filter @sow/changelog generate` and commit the regenerated `CHANGELOG.md`;
+- merge once CI passes.
+
+If there are no usable entries, close the draft; the checkpoint does not advance. The next run then starts from the last merged checkpoint. The webapp and marketing deployments are independent, so production can lag on one site.
+
+### Published surfaces
+
+| Surface | Routes / artifacts | Source |
+|---|---|---|
+| Webapp | `/changelog`; dashboard highlight; header menu entry | `@sow/changelog` |
+| Marketing site | `/changelog`, `/zh-Hant/changelog`; landing-page highlight; header/footer links; sitemap entries | `@sow/changelog` |
+| Repository | `CHANGELOG.md` (English entries with PR/commit links) | generated from `content.json` |
+
+Both apps declare `@sow/changelog` as a `workspace:*` dependency, enable `transpilePackages`, and include `@source "../../../changelog/index.tsx"` in global CSS so Tailwind sees the component classes. The webapp uses the saved user Locale; the marketing site uses the route Locale.
+
+### Contributor signals
+
+Add `changelog:include` for a customer-visible PR outside the automatically covered product paths. Add `changelog:skip` for internal, preview-only, or non-customer work. Direct commits use a `Changelog: include` or `Changelog: skip` trailer; skip wins. Do not hand-edit `content.json`, `review-state.json`, or `CHANGELOG.md` in ordinary feature PRs. Never change a published entry's `id`.
+
+### Local commands
+
+```bash
+pnpm --filter @sow/changelog check     # verify CHANGELOG.md matches content.json
+pnpm --filter @sow/changelog test      # run the changelog script tests
+pnpm --filter @sow/changelog generate  # regenerate CHANGELOG.md from content.json
+```
+
+Operational steps live in [delivery/changelog/README.md](delivery/changelog/README.md).
+
+### Required Actions configuration
+
+- Actions variable `SOW_CHANGELOG_APP_ID` and secret `SOW_CHANGELOG_APP_PRIVATE_KEY` for a GitHub App with **Contents: Read and write** and **Pull requests: Read and write**, webhooks disabled.
+- Actions variables `SOW_CHANGELOG_LLM_BASE_URL` and `SOW_CHANGELOG_LLM_MODEL`, and secret `SOW_CHANGELOG_LLM_API_KEY`. The base URL must be HTTPS and include any API version path; the model must support Chat Completions JSON object mode.
+- Repository labels `changelog:include` and `changelog:skip`.
+- Both Vercel projects must include source files outside their Root Directory; the marketing project must have Git deployment enabled on `main`.
+
+The default `GITHUB_TOKEN` is read-only in this workflow. The GitHub App token is minted only after a validated draft exists, so a run with nothing to publish never touches repository writes.
+
+### CI and deployment
+
+`.github/workflows/ci.yml` adds a `Changelog Validation` job for PRs touching `CHANGELOG.md`, `delivery/changelog/**`, either site, the workers, `ops/admin-cli/**`, or either workflow. It runs `node delivery/changelog/scripts/markdown.mjs --check` and `node --test delivery/changelog/scripts/*.test.mjs`.
+
+`.github/workflows/deploy.yml` treats `delivery/changelog/**` as a webapp change: migrations run, then `VERCEL_DEPLOY_HOOK_URL` is posted. The marketing project deploys through Vercel Git integration; because `@sow/changelog` is a declared workspace dependency, Vercel's monorepo dependency detection includes changelog-only commits when **Skip deployment** is enabled. The changelog package has no standalone deployment.
+
 ---
 
 ## POC Analysis Setup
@@ -537,12 +650,18 @@ sow_cli_admin/                           # Repository root
 │
 ├── delivery/marketing/                        # 🌐 Marketing Site (static Next.js export)
 │   ├── src/app/                       #    en pages at root + zh-Hant tree
-│   │   ├── page.tsx / about/ / docs/  #    landing, about, docs (airplay anchor)
-│   │   └── zh-Hant/                   #    繁體中文 mirror of all 3 pages
+│   │   ├── page.tsx / about/ / docs/  #    landing, about, docs (airplay anchor), changelog
+│   │   └── zh-Hant/                   #    繁體中文 mirror of all 4 pages
 │   ├── src/components/                #    SiteHeader/SiteFooter, page components
 │   ├── src/messages.ts                #    typed two-locale dictionary
 │   ├── next.config.ts                 #    output: "export" (static out/)
 │   └── package.json                   #    sow-marketing workspace package
+│
+├── delivery/changelog/                  # 📝 Reviewed product changelog (shared package)
+│   ├── content.json                     #    published bilingual entries + highlightId
+│   ├── review-state.json                #    checkpoint + deferred sources
+│   ├── index.tsx                        #    Changelog and ChangelogHighlight components
+│   └── scripts/                         #    source collection, drafting, markdown, tests
 │
 ├── ops/analysis-service/                   # 🚀 Analysis Service (heavy ML)
 │   ├── src/sow_analysis/                #    Service package
@@ -631,6 +750,7 @@ sow_cli_admin/                           # Repository root
 | `ops/analysis-service/` | `sow-analysis` | Audio analysis microservice | Internal service | SQLite (jobs only) + R2 | Docker image |
 | `delivery/webapp/` | `sow-webapp` | Web application | End users | PostgreSQL (Neon) + R2 | Vercel |
 | `delivery/marketing/` | `sow-marketing` | Public marketing pages | Public visitors | None (static) | Static host (streamofworship.com) |
+| `delivery/changelog/` | `@sow/changelog` | Shared reviewed changelog content and UI | Release reviewers; webapp/marketing visitors | None | Built into both sites (no standalone deploy) |
 | `delivery/android/` | `stream-of-worship-android` | Native mobile client | End users (mobile) | Webapp JSON APIs only (no direct DB/R2/SQS) | `cd delivery/android && ./gradlew assembleDebug` |
 | `delivery/render-worker/` | `sow-render-worker` | Render processing | Internal service | PostgreSQL (Neon) + R2 | Lambda container |
 | `lab/poc-scripts/` | N/A (scripts) | Experimental validation | Developers | Local files only | Local scripts |
