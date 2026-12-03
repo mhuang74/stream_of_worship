@@ -34,6 +34,7 @@ it.each([
   const track = video?.querySelector("track");
   expect(video).toHaveAttribute("src", `/demo/webapp-${locale}.mp4`);
   expect(video).toHaveAttribute("controls");
+  expect(track).toHaveAttribute("default");
   expect(track).toHaveAttribute("kind", "captions");
   expect(track).toHaveAttribute("src", `/demo/webapp-${locale}.vtt`);
   expect(track).toHaveAttribute("srclang", locale);

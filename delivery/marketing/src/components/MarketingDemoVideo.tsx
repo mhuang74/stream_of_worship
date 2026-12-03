@@ -75,6 +75,7 @@ function DemoPlayer({ locale, asset }: { locale: Locale; asset: string }) {
       >
         {started && (
           <track
+            default
             kind="captions"
             src={`${asset}.vtt`}
             srcLang={locale}
