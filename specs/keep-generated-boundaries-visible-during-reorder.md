@@ -17,6 +17,13 @@ For the tested songset, reversing the order made the Outro compatible and restor
 
 ## Verification
 
-- Add an editor regression test that expands both rows, reverses the songs, and delays the reorder and version responses independently. Assert that both rows stay visible and expanded, version actions stay disabled while the data is pending, and the current versions and actions appear when matching data arrives.
-- Exercise a failed version refresh and a successful retry. Confirm the rows remain visible and the retry does not repeat the reorder. Exercise a failed reorder and confirm the previous order and controls return.
-- Retest drag reorder in the QA Songset Editor at a mobile viewport. Verify that compatible versions offer **Use** and that selected compatible audio appears in whole-songset **Listen**.
+- Editor regression test that expands both rows, reverses the songs, and delays the reorder and version responses independently. Assert that both rows stay visible and expanded, version actions stay disabled while the data is pending, and the current versions and actions appear when matching data arrives. Covered by `SongsetEditorClient.test.tsx` → "keeps both boundary rows expanded and disabled while the reorder and versions settle".
+- Failed version refresh with a successful retry, and a failed reorder that restores the previous order and controls. Covered by the same file → "retries a failed version refresh without repeating the reorder" and "restores the previous order and controls when the reorder fails".
+- Drag reorder in the QA Songset Editor at a mobile viewport (390×844), with the version read delayed 3 s. Both rows stayed visible and expanded, showed the refreshing status, and disabled Listen, Use, and Delete until the matching payload arrived; after it arrived the statuses cleared and the controls re-enabled without a remount. Only the boundary whose edge item actually changed shows the status — reversing a two-song songset flags both, dragging the first song of a three-song songset flags only the Intro.
+
+### Browser QA gaps
+
+- The failed-refresh **Retry** control was not reproduced live: the app's service worker answers `/api/songsets/:id/glue-slots` past request interception, so a scripted 503 never reaches the hook and the row never enters the failed state. Retry is covered by the regression test only (version read call 2 fails, Retry issues call 3, and the reorder endpoint stays at one call).
+- Whole-songset **Listen** prepares glue per item window, so a boundary take's `/api/glues/<takeId>/audio` request appears when playback reaches that window. The Intro row's in-use take was observed requested (`53e8fb4a…` matched that songset's Intro target `inUseTakeId`); the Outro take's request needs playback to reach the last item and was not captured.
+- **Use** was exercised live: selecting the unpicked Outro version flipped `inUseTakeId` and the row's in-use badge, and the original selection was restored afterwards.
+- Compatibility filtering for playback is the resolver's existing rule, not a new check: `effectiveGlueOutgoing` in `src/lib/arrangements.ts` keeps a take only when the server resolved it as an effective ready take, so stale, disabled, or unavailable versions never reach the audition timeline or the render.
