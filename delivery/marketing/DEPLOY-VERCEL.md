@@ -13,7 +13,7 @@ migration step, and no deploy hook. A `git push` to `main` is the entire deploym
 | Push to `main` with changes under `delivery/marketing/` | Production deploy to `https://streamofworship.com` |
 | Push to `main` with changes under `delivery/changelog/` (the site's `@sow/changelog` dependency) | Production deploy to `https://streamofworship.com` |
 | Push to any other branch | Preview deploy (unique URL, also posted on the PR) |
-| Push to `main` with no changes under `delivery/marketing/` | No-op deploy (no diff to build, no domain change) |
+| Push to `main` with no changes under `delivery/marketing/` or `delivery/changelog/` | No-op deploy (no diff to build, no domain change) |
 
 Auto-deploy is enabled for every branch in `delivery/marketing/vercel.json`:
 
