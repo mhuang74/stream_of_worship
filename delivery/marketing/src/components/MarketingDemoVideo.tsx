@@ -1,15 +1,50 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Play } from "lucide-react";
 import { t, type Locale } from "@/messages";
 
+const demos = [
+  { id: "webapp", label: "home.signedOut.demoWebapp" },
+  { id: "animation", label: "home.signedOut.demoAnimation" },
+] as const;
+
 export function MarketingDemoVideo({ locale }: { locale: Locale }) {
+  const [selected, setSelected] = useState<(typeof demos)[number]["id"]>("webapp");
+  const asset = `/demo/${selected === "webapp" ? "webapp-" : ""}${locale}`;
+
+  return (
+    <>
+      <div className="mb-4 flex flex-wrap justify-center gap-2">
+        {demos.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={selected === id}
+            onClick={() => setSelected(id)}
+            className="min-h-11 rounded-full border border-border px-4 text-sm font-semibold hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+          >
+            {t(locale, label)}
+          </button>
+        ))}
+      </div>
+      <DemoPlayer key={asset} locale={locale} asset={asset} />
+    </>
+  );
+}
+
+function DemoPlayer({ locale, asset }: { locale: Locale; asset: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [started, setStarted] = useState(false);
   const [failed, setFailed] = useState(false);
-  const asset = `/demo/${locale}`;
   const title = t(locale, "home.signedOut.demoTitle");
+
+  useLayoutEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (video?.hasAttribute("src")) video.pause();
+    };
+  }, []);
 
   function start() {
     const video = videoRef.current;
@@ -19,8 +54,10 @@ export function MarketingDemoVideo({ locale }: { locale: Locale }) {
     if (failed) video.load();
     setStarted(true);
     setFailed(false);
-    video.focus({ preventScroll: true });
-    void video.play().catch(() => setFailed(true));
+    void video.play().then(
+      () => video.focus({ preventScroll: true }),
+      () => setFailed(true),
+    );
   }
 
   return (
@@ -38,6 +75,7 @@ export function MarketingDemoVideo({ locale }: { locale: Locale }) {
       >
         {started && (
           <track
+            default
             kind="captions"
             src={`${asset}.vtt`}
             srcLang={locale}

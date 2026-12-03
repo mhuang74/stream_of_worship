@@ -89,7 +89,9 @@ export const MESSAGES = {
     "home.signedOut.demoTitle": "See the Arrangement Editor in action",
     "home.signedOut.demoDescription":
       "Repeat a bridge, start the next song at the pre-chorus, and hear how they flow together. Then make one lyrics video for the whole set.",
-    "home.signedOut.demoPlay": "Play the 54-second demo",
+    "home.signedOut.demoWebapp": "Webapp demo",
+    "home.signedOut.demoAnimation": "Animated overview",
+    "home.signedOut.demoPlay": "Play video",
     "home.signedOut.demoRetry": "Try playback again",
     "home.signedOut.demoError": "The demo couldn’t play.",
     "home.signedOut.demoCaptions": "English",
@@ -207,7 +209,9 @@ export const MESSAGES = {
     "home.signedOut.demoTitle": "用編排編輯器調整敬拜歌單",
     "home.signedOut.demoDescription":
       "把橋段再唱一次，讓下一首從預副歌接進來，再試聽兩首歌怎麼銜接。最後把整份歌單做成一部歌詞影片。",
-    "home.signedOut.demoPlay": "播放 54 秒示範影片",
+    "home.signedOut.demoWebapp": "網頁版操作示範",
+    "home.signedOut.demoAnimation": "動畫導覽",
+    "home.signedOut.demoPlay": "播放影片",
     "home.signedOut.demoRetry": "重新播放",
     "home.signedOut.demoError": "目前無法播放示範影片。",
     "home.signedOut.demoCaptions": "繁體中文",
