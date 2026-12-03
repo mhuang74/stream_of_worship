@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arrangement lock — prototype</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1c1f;
+    --muted: #5c636e;
+    --border: #e2e5ea;
+    --surface: #f6f7f9;
+    --primary: #1a5fb4;
+    --primary-weak: #e8f0fb;
+    --amber: #b45309;
+    --amber-bg: #fdf3e3;
+    --amber-border: #f0d3a8;
+    --green: #0f7b3f;
+    --green-bg: #eaf6ee;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--surface);
+    color: var(--fg);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Noto Sans", "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  }
+  body[data-sheet="open"] { overflow: hidden; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  svg { display: block; }
+
+  /* ---------- page ---------- */
+  .page { max-width: 520px; margin: 0 auto; padding: 14px 14px 120px; }
+  .page-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
+  .page-title { font-size: 18px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+  .page-sub { color: var(--muted); font-size: 11px; margin: 2px 0 0; }
+  .render-btn {
+    margin-left: auto; flex: none; height: 30px; padding: 0 12px; border-radius: 8px;
+    background: var(--primary); color: #fff; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .toolbar {
+    display: flex; align-items: center; gap: 8px;
+    margin: 10px 0 8px; padding: 7px 10px; border: 1px solid var(--border);
+    border-radius: var(--radius); background: var(--bg); font-size: 12px;
+  }
+  .toolbar[data-mode="editing"] { background: var(--amber-bg); border-color: var(--amber-border); }
+  .toolbar-hint { color: var(--muted); font-size: 10.5px; margin-left: auto; }
+  .toolbar[data-mode="editing"] .toolbar-hint { color: var(--amber); font-weight: 600; }
+  .toolbar-btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 7px; background: var(--bg);
+    font-size: 11.5px; font-weight: 600;
+  }
+  .toolbar[data-mode="editing"] .toolbar-btn { border-color: var(--amber); color: var(--amber); }
+
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 10px 11px; }
+  .item + .item, .junction + .item, .item + .junction { border-top: 1px solid var(--border); }
+  .item-num { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; width: 12px; }
+  .item-body { min-width: 0; flex: 1; }
+  .item-title { font-size: 13.5px; font-weight: 600; }
+  .item-meta { color: var(--muted); font-size: 10.5px; margin-top: 1px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 6px;
+    border-radius: 20px; font-size: 9.5px; font-weight: 600; letter-spacing: .02em;
+    border: 1px solid var(--border); color: var(--muted); background: var(--bg);
+  }
+  .badge.arranged { color: var(--primary); border-color: #c9dcf5; background: var(--primary-weak); }
+  .badge.locked { color: var(--fg); border-color: var(--border); background: var(--surface); }
+  .badge.stale { color: var(--amber); border-color: var(--amber-border); background: var(--amber-bg); }
+  .item-badges { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+  .row-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .row-btn {
+    height: 32px; padding: 0 11px; border: 1px solid var(--border); border-radius: 7px;
+    background: var(--bg); font-size: 11.5px; font-weight: 600; color: var(--fg);
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .row-btn.icon { width: 32px; padding: 0; justify-content: center; }
+  .row-btn.primary { border-color: var(--primary); color: var(--primary); }
+
+  .junction { display: flex; align-items: center; gap: 9px; padding: 8px 11px; background: #fbfcfd; }
+  .junction-line { width: 1px; height: 22px; background: var(--border); margin-left: 5px; flex: none; }
+  .junction-body { min-width: 0; flex: 1; }
+  .junction-title { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .junction-meta { color: var(--muted); font-size: 10px; margin-top: 1px; display: flex; gap: 5px; align-items: center; }
+  .junction[data-stale="true"] .junction-title { color: var(--muted); }
+  .junction-stale-note { color: var(--amber); font-size: 10px; }
+
+  /* session bar (variant C) */
+  .session-bar {
+    position: sticky; bottom: 0; z-index: 5; margin: 0 -14px; padding: 9px 14px;
+    display: flex; align-items: center; gap: 8px;
+    background: var(--amber-bg); border-top: 1px solid var(--amber-border);
+    font-size: 11.5px; font-weight: 600; color: var(--amber);
+  }
+  .session-bar[hidden] { display: none; }
+  .session-btn { height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--amber); color: var(--amber); font-size: 11.5px; font-weight: 600; }
+  .session-btn.solid { background: var(--amber); color: #fff; }
+  .session-spacer { flex: 1; }
+
+  /* ---------- sheet ---------- */
+  .backdrop {
+    position: fixed; inset: 0; background: rgba(12, 14, 17, .38); opacity: 0;
+    transition: opacity 200ms ease; pointer-events: none; z-index: 20;
+  }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 21;
+    height: 94dvh; max-height: 94dvh;
+    background: var(--bg); border-radius: 18px 18px 0 0;
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 -8px 30px rgba(12, 14, 17, .16);
+    transform: translateY(104%); transition: transform 220ms cubic-bezier(.32,.72,0,1);
+  }
+  .sheet.open { transform: translateY(0); }
+  .sheet-head { padding: 12px 14px 9px; border-bottom: 1px solid var(--border); flex: none; }
+  .sheet-title { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+  .sheet-desc { color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+  .sheet-head-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); margin-right: auto; }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+  .status[data-dirty="true"] .status-dot { background: #e0a53a; }
+  .status[data-dirty="true"] { color: var(--amber); }
+  .head-btn {
+    height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 11px; font-weight: 600; color: var(--muted);
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .head-btn.edit { color: var(--primary); border-color: #c9dcf5; background: var(--primary-weak); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+    border-radius: 20px; font-size: 10.5px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  }
+  .chip.locked { color: var(--fg); }
+  .chip.editing { color: var(--amber); border-color: var(--amber-border); background: var(--amber-bg); }
+
+  .sheet-body { flex: 1; overflow-y: auto; padding: 10px 14px 12px; -webkit-overflow-scrolling: touch; }
+  .banner {
+    display: flex; gap: 7px; padding: 8px 9px; border-radius: 8px; margin-bottom: 9px;
+    background: var(--amber-bg); border: 1px solid var(--amber-border);
+    color: #7c3d05; font-size: 10.5px; line-height: 1.4;
+  }
+  .banner svg { flex: none; margin-top: 1px; color: var(--amber); }
+  .banner strong { font-weight: 600; }
+  .section-label {
+    display: flex; align-items: center; gap: 6px; margin: 2px 0 7px;
+    font-size: 9.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted);
+  }
+  .section-count { color: var(--muted); font-weight: 600; letter-spacing: 0; text-transform: none; }
+
+  .steps { display: flex; flex-direction: column; gap: 8px; }
+  .step {
+    position: relative; display: flex; align-items: center; gap: 9px; padding: 9px 10px;
+    border: 1px solid var(--border); border-radius: 9px; background: var(--bg);
+    will-change: transform; touch-action: none;
+  }
+  .step.dragging { z-index: 4; box-shadow: 0 6px 18px rgba(12,14,17,.16); border-color: #c9dcf5; background: #fcfdff; }
+  .grip { flex: none; color: #a8b0bb; display: flex; align-items: center; justify-content: center;
+         width: 22px; height: 30px; margin-left: -4px; cursor: grab; touch-action: none; }
+  .grip:active { cursor: grabbing; }
+  .step-main { min-width: 0; flex: 1; }
+  .step-label { font-size: 12.5px; font-weight: 600; text-transform: capitalize; }
+  .step-range { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .step-lyric { color: var(--muted); font-size: 10.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step-tools { display: flex; gap: 2px; flex: none; }
+  .icon-btn {
+    width: 26px; height: 26px; border-radius: 6px; display: flex; align-items: center;
+    justify-content: center; color: var(--muted);
+  }
+  .icon-btn:hover { background: var(--surface); color: var(--fg); }
+  .empty-steps { color: var(--muted); font-size: 11.5px; padding: 12px 0; }
+  .add-btn {
+    margin-top: 9px; width: 100%; height: 32px; border: 1px dashed var(--border); border-radius: 8px;
+    color: var(--muted); font-size: 11.5px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  .hint { display: flex; gap: 6px; color: var(--muted); font-size: 10.5px; margin-top: 10px; line-height: 1.4; }
+  .hint svg { flex: none; margin-top: 1px; }
+
+  .preview { margin-top: 12px; border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; background: #fbfcfd; }
+  .preview-row { display: flex; align-items: center; gap: 8px; }
+  .play-btn {
+    width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: #fff;
+    display: flex; align-items: center; justify-content: center; flex: none;
+  }
+  .preview-label { font-size: 11.5px; font-weight: 600; }
+  .preview-time { margin-left: auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .progress { height: 3px; border-radius: 2px; background: var(--border); margin-top: 8px; overflow: hidden; }
+  .progress > span { display: block; height: 100%; width: 0%; background: var(--primary); }
+  .preview-note { color: var(--muted); font-size: 9.5px; margin-top: 6px; }
+
+  .sheet-foot { flex: none; border-top: 1px solid var(--border); padding: 10px 14px 14px; display: flex; gap: 8px; }
+  .foot-btn {
+    flex: 1; height: 38px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 13px; font-weight: 600; color: var(--fg);
+  }
+  .foot-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+  /* ---------- dialog + toast ---------- */
+  .dialog-wrap { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: 22px; }
+  .dialog-wrap[hidden] { display: none; }
+  .dialog-scrim { position: absolute; inset: 0; background: rgba(12,14,17,.46); }
+  .dialog {
+    position: relative; width: 100%; max-width: 340px; background: var(--bg); border-radius: 13px;
+    padding: 16px; box-shadow: 0 18px 44px rgba(12,14,17,.28);
+  }
+  .dialog-title { font-size: 14.5px; font-weight: 600; }
+  .dialog-body { color: var(--muted); font-size: 11.5px; margin-top: 6px; line-height: 1.45; }
+  .dialog-list { margin: 8px 0 0; padding-left: 16px; color: var(--fg); font-size: 11px; }
+  .dialog-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .dialog-btn { flex: 1; height: 34px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); font-size: 12px; font-weight: 600; }
+  .dialog-btn.danger { background: var(--amber); border-color: var(--amber); color: #fff; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 16px; transform: translate(-50%, 14px); z-index: 60;
+    max-width: calc(100% - 24px); padding: 9px 13px; border-radius: 9px;
+    background: #1f2329; color: #fff; font-size: 11.5px; font-weight: 600;
+    opacity: 0; transition: opacity 180ms ease, transform 180ms ease; pointer-events: none;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  /* keep the toast clear of the sheet's footer buttons */
+  body[data-sheet="open"] .toast { bottom: 74px; }
+  .toast svg { color: #7ee2a8; flex: none; }
+
+  /* ---------- variant switcher (prototype chrome, hidden while recording) ---------- */
+  .switcher {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 70;
+    display: flex; gap: 6px; justify-content: center; padding: 8px;
+    background: #1f2329;
+  }
+  .switcher a {
+    color: #cfd6e0; text-decoration: none; font-size: 11px; font-weight: 600;
+    padding: 5px 10px; border-radius: 6px;
+  }
+  .switcher a[aria-current="true"] { background: #3a414b; color: #fff; }
+  body[data-record="1"] .switcher { display: none; }
+  body[data-record="1"] .page { padding-bottom: 70px; }
+</style>
+</head>
+<body data-variant="A" data-songset-mode="locked" data-sheet="closed">
+  <div id="app"></div>
+  <nav class="switcher" id="switcher">
+    <a href="?variant=A" data-testid="variant-a">A · locked score</a>
+    <a href="?variant=B" data-testid="variant-b">B · split entry</a>
+    <a href="?variant=C" data-testid="variant-c">C · songset mode</a>
+  </nav>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---------------------------------------------------------------- data
+  var SONGSET = {
+    title: "Hope & Grace Set 2",
+    subtitle: "3 songs · 7:41",
+    items: [
+      {
+        id: "i1", n: 1, title: "最珍貴的角落", key: "D", bpm: 72, arranged: "4:12",
+        steps: [
+          { id: "v1", label: "verse 1", range: "0:14–1:06", lyric: "我一生 最美的時刻 是與祢相遇" },
+          { id: "c1", label: "chorus", range: "1:06–1:58", lyric: "最珍貴的角落 是祢給我的位置" }
+        ]
+      },
+      {
+        id: "i2", n: 2, title: "全然向祢", key: "A", bpm: 68, arranged: "3:48",
+        steps: [
+          { id: "v", label: "verse", range: "0:08–0:52", lyric: "我全心 全意 全然向祢" },
+          { id: "ch1", label: "chorus 1", range: "0:52–1:34", lyric: "祢是我 一生的倚靠" },
+          { id: "ch2", label: "chorus 2", range: "1:34–2:16", lyric: "願我一生 都獻給祢" }
+        ]
+      },
+      {
+        id: "i3", n: 3, title: "甦醒", key: "G", bpm: 76, arranged: "3:21",
+        steps: [
+          { id: "c", label: "chorus", range: "0:10–0:58", lyric: "甦醒我靈 再次燃燒" },
+          { id: "v", label: "verse", range: "0:58–1:44", lyric: "祢的愛 從未離開" }
+        ]
+      }
+    ],
+    junctions: [
+      { id: "j1", from: "i1", to: "i2", text: "最珍貴的角落 → 全然向祢", meta: "4 beats · 7.2 s" },
+      { id: "j2", from: "i2", to: "i3", text: "全然向祢 → 甦醒", meta: "4 beats · 6.4 s" }
+    ]
+  };
+
+  var COPY = {
+    lockedHintA: "This arrangement is locked. Tap Edit to rearrange it.",
+    lockedHintB: "This arrangement is locked. Tap the pencil on the song row to rearrange it.",
+    lockedHintC: "This arrangement is locked. Turn on Edit arrangements in the toolbar to rearrange it.",
+    chipLocked: "Locked",
+    chipEditing: "Editing",
+    toastOne: "Arrangement saved · 1 Generated Transition is stale",
+    toastMany: "Arrangement saved · {n} Generated Transitions are stale",
+    staleChip: "Stale",
+    staleNote: "arrangement changed",
+    confirmTitleOne: "Invalidate 1 Generated Transition?",
+    confirmTitleMany: "Invalidate {n} Generated Transitions?",
+    confirmBody: "They stay listen-only until regenerated. Rendering at these junctions needs a fresh take.",
+    confirmOk: "Save and invalidate",
+    confirmCancel: "Keep editing",
+    dirtyTitle: "Discard arrangement changes?",
+    dirtyBody: "This arrangement has unsaved changes.",
+    dirtyDiscard: "Discard",
+    dirtyKeep: "Keep editing"
+  };
+
+  // --------------------------------------------------------------- icons
+  function svg(paths, size, extra) {
+    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="currentColor" stroke-width="' + (extra && extra.w || 2) + '" stroke-linecap="round" ' +
+      'stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";
+  }
+  var ICON = {
+    lock: function (s) { return svg('<rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/>', s || 13); },
+    pencil: function (s) { return svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>', s || 13); },
+    grip: function (s) { return svg('<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>', s || 16); },
+    plus: function (s) { return svg('<path d="M12 5v14M5 12h14"/>', s || 13); },
+    copy: function (s) { return svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>', s || 13); },
+    trash: function (s) { return svg('<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/>', s || 13); },
+    play: function (s) { return svg('<path d="M8 5.5 18 12 8 18.5Z" fill="currentColor" stroke="none"/>', s || 12); },
+    alert: function (s) { return svg('<path d="M12 8v5"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/><path d="M10.3 3.9 2.6 17.3A2 2 0 0 0 4.3 20.3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>', s || 13); },
+    check: function (s) { return svg('<path d="M20 6 9 17l-5-5"/>', s || 13); },
+    reset: function (s) { return svg('<path d="M3 12a9 9 0 1 0 3.2-6.9"/><path d="M3 4v5h5"/>', s || 12); }
+  };
+
+  // --------------------------------------------------------------- state
+  var params = new URLSearchParams(location.search);
+  var VARIANT = (params.get("variant") || "A").toUpperCase();
+  if (["A", "B", "C"].indexOf(VARIANT) < 0) VARIANT = "A";
+  var RECORD = params.get("record") === "1";
+
+  var state = {
+    variant: VARIANT,
+    sheetItemId: null,          // null = sheet closed
+    mode: "locked",             // locked | view | editing
+    songsetMode: "locked",      // variant C toolbar: locked | editing
+    draft: {},                  // itemId -> [step, ...]  (live draft)
+    saved: {},                  // itemId -> [stepId, ...] (last saved order)
+    initial: {},                // itemId -> [stepId, ...] (page-load order, for Reset)
+    staleJunctions: {},         // junctionId -> true
+    dirtyDialog: false,
+    confirmDialog: false,
+    toast: null
+  };
+
+  SONGSET.items.forEach(function (item) {
+    state.draft[item.id] = item.steps.slice();
+    state.saved[item.id] = item.steps.map(function (s) { return s.id; });
+    state.initial[item.id] = item.steps.map(function (s) { return s.id; });
+  });
+
+  function itemById(id) {
+    for (var i = 0; i < SONGSET.items.length; i++) if (SONGSET.items[i].id === id) return SONGSET.items[i];
+    return null;
+  }
+  function junctionsFor(itemId) {
+    return SONGSET.junctions.filter(function (j) { return j.from === itemId || j.to === itemId; });
+  }
+  function stepOrder(itemId) {
+    return state.draft[itemId].map(function (s) { return s.id; }).join(",");
+  }
+  function isDirty(itemId) {
+    return state.draft[itemId].map(function (s) { return s.id; }).join(",") !== state.saved[itemId].join(",");
+  }
+  function unsavedItems() {
+    return SONGSET.items.filter(function (it) { return isDirty(it.id); });
+  }
+  function editable() {
+    if (!state.sheetItemId) return false;
+    if (state.mode !== "editing") return false;
+    return true;
+  }
+
+  // -------------------------------------------------------------- render
+  var app = document.getElementById("app");
+
+  function renderPage() {
+    var v = state.variant;
+    var html = '<main class="page">';
+    html += '<div class="page-head"><div><h1 class="page-title">' + esc(SONGSET.title) +
+            '</h1><p class="page-sub">' + esc(SONGSET.subtitle) + "</p></div>" +
+            '<button class="render-btn" data-testid="render">' + ICON.play(11) + "Render</button></div>";
+
+    if (v === "C") {
+      var editing = state.songsetMode === "editing";
+      html += '<div class="toolbar" data-mode="' + state.songsetMode + '" data-testid="songset-toolbar">';
+      html += '<button class="toolbar-btn" data-testid="songset-mode-toggle" data-action="toggle-mode">' +
+              (editing ? ICON.check(12) : ICON.lock(12)) +
+              "<span>" + (editing ? "Editing arrangements" : "Edit arrangements") + "</span></button>";
+      if (editing) {
+        html += '<button class="head-btn" data-action="exit-mode" data-testid="songset-done">Done</button>';
+      }
+      html += '<span class="toolbar-hint">' + (editing ? "Structural edits unlocked" : "Arrangements locked") + "</span>";
+      html += "</div>";
+    }
+
+    html += '<div class="card">';
+    SONGSET.items.forEach(function (item, idx) {
+      html += renderItem(item);
+      SONGSET.junctions.forEach(function (j) {
+        if (j.from === item.id) html += renderJunction(j);
+      });
+    });
+    html += "</div>";
+
+    if (v === "C") {
+      var n = unsavedItems().length;
+      var barHidden = !(state.songsetMode === "editing" || n > 0);
+      html += '<div class="session-bar" data-testid="session-bar" ' + (barHidden ? "hidden" : "") + ">" +
+              '<span data-testid="session-count">' + (n === 0 ? "No unsaved arrangements"
+                : n + " unsaved arrangement" + (n > 1 ? "s" : "")) + "</span>" +
+              '<span class="session-spacer"></span>' +
+              '<button class="session-btn" data-action="session-discard" data-testid="session-discard">Discard</button>' +
+              '<button class="session-btn solid" data-action="session-save-all" data-testid="session-save-all"' +
+              (n === 0 ? " disabled" : "") + ">Save all</button></div>";
+    }
+    html += "</main>";
+    return html;
+  }
+
+  function renderItem(item) {
+    var v = state.variant;
+    var html = '<div class="item" data-item="' + item.id + '" data-testid="item-' + item.id + '">' +
+      '<span class="item-num">' + item.n + "</span>" +
+      '<div class="item-body"><div class="item-title">' + esc(item.title) + "</div>" +
+      '<div class="item-meta">' + esc(item.key + " · " + item.bpm + " BPM · " + item.arranged) + "</div>" +
+      '<div class="item-badges"><span class="badge arranged">Arranged</span>';
+    if (v === "B" || (v === "C" && state.songsetMode === "locked")) {
+      html += '<span class="badge locked" data-testid="row-lock-badge-' + item.id + '">Locked</span>';
+    }
+    html += "</div></div>";
+
+    html += '<div class="row-actions">';
+    if (v === "A") {
+      html += '<button class="row-btn primary" data-action="open" data-item="' + item.id +
+              '" data-testid="arrange-item-' + item.id + '">' + ICON.lock(12) + "<span>Arrange</span></button>";
+    } else if (v === "B") {
+      html += '<button class="row-btn" data-action="view" data-item="' + item.id +
+              '" data-testid="view-item-' + item.id + '">View</button>' +
+              '<button class="row-btn icon" data-action="edit-item" data-item="' + item.id +
+              '" data-testid="edit-item-' + item.id + '" aria-label="Edit" title="Edit">' + ICON.pencil(13) + "</button>";
+    } else {
+      if (state.songsetMode === "editing") {
+        html += '<button class="row-btn primary" data-action="open" data-item="' + item.id +
+                '" data-testid="arrange-item-' + item.id + '">Arrange</button>';
+      } else {
+        html += '<button class="row-btn" data-action="view" data-item="' + item.id +
+                '" data-testid="view-item-' + item.id + '">View</button>';
+      }
+    }
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderJunction(j) {
+    var stale = !!state.staleJunctions[j.id];
+    return '<div class="junction" data-junction="' + j.id + '" data-stale="' + (stale ? "true" : "false") +
+      '" data-testid="junction-' + j.id + '">' +
+      '<span class="junction-line"></span><div class="junction-body">' +
+      '<div class="junction-title">' + esc(j.text) + "</div>" +
+      '<div class="junction-meta">' + esc(j.meta) + " · " +
+      (stale ? '<span class="badge stale">' + COPY.staleChip + '</span><span class="junction-stale-note">' +
+          COPY.staleNote + "</span>"
+        : '<span style="color:var(--green);font-weight:600">In use</span>') +
+      "</div></div></div>";
+  }
+
+  function renderSheet() {
+    var open = !!state.sheetItemId;
+    var item = open ? itemById(state.sheetItemId) : null;
+    var hintOpen = open || sheetClosing;
+    if (!open && !hintOpen) return "";
+
+    var mode = state.mode;
+    var canEdit = mode === "editing";
+    var dirty = item ? isDirty(item.id) : false;
+    var junctions = item ? junctionsFor(item.id) : [];
+    var nJ = junctions.length;
+
+    var html = '<div class="backdrop' + (open ? " open" : "") + '" data-action="backdrop"></div>';
+    html += '<section class="sheet' + (open ? " open" : "") + '" data-testid="sheet" data-mode="' +
+            (open ? mode : "closed") + '" aria-hidden="' + (open ? "false" : "true") + '">';
+
+    // header
+    var chip = canEdit
+      ? '<span class="chip editing" data-testid="sheet-chip">' + ICON.pencil(11) + COPY.chipEditing + "</span>"
+      : '<span class="chip locked" data-testid="sheet-chip">' + ICON.lock(11) + COPY.chipLocked + "</span>";
+    html += '<div class="sheet-head">';
+    html += '<h2 class="sheet-title">' + esc(item ? item.title : "") + "</h2>";
+    html += '<div class="sheet-desc">' + esc(item ? "Key " + item.key + " · " + item.bpm + " BPM · Arranged " + item.arranged : "") + "</div>";
+    html += '<div class="sheet-head-row">';
+    html += '<span class="status" data-dirty="' + (dirty && canEdit ? "true" : "false") + '" data-testid="sheet-status">' +
+            '<span class="status-dot"></span>' + (dirty && canEdit ? "Unsaved changes" : "Saved") + "</span>";
+
+    if (state.variant === "A" && !canEdit) {
+      html += '<button class="head-btn edit" data-action="start-edit" data-testid="sheet-edit">' +
+              ICON.pencil(12) + "Edit</button>";
+    }
+    html += '<button class="head-btn" data-action="reset" data-testid="sheet-reset">' + ICON.reset(12) + "Reset</button>";
+    html += chip;
+    html += "</div></div>";
+
+    // body
+    html += '<div class="sheet-body">';
+    if (canEdit) {
+      html += '<div class="banner" data-testid="edit-banner">' + ICON.alert(13) +
+              "<span><strong>" +
+              (state.variant === "C" ? "Editing this arrangement. Save all" : "Editing this arrangement. Saving") +
+              " will invalidate " + nJ + " Generated Transition" + (nJ === 1 ? "" : "s") + ":</strong> " +
+              esc(junctions.map(function (j) { return j.text; }).join(", ")) + ".</span></div>";
+    }
+
+    var steps = item ? state.draft[item.id] : [];
+    html += '<div class="section-label"><span>Sequence</span>' +
+            '<span class="section-count" data-testid="step-count">' + steps.length + " components</span></div>";
+    html += '<div class="steps" id="step-list" data-testid="step-list" data-step-order="' +
+            (item ? stepOrder(item.id) : "") + '">';
+    if (steps.length === 0) {
+      html += '<div class="empty-steps">No components left. Add a section to start again.</div>';
+    }
+    steps.forEach(function (step, idx) {
+      html += '<div class="step" data-step="' + step.id + '" data-testid="step-' + step.id + '">';
+      if (canEdit) {
+        html += '<span class="grip" data-grip data-testid="grip-' + step.id + '" aria-label="Reorder step" ' +
+                'role="button" tabindex="0">' + ICON.grip(15) + "</span>";
+      }
+      html += '<div class="step-main"><div class="step-label">' + esc(step.label) + "</div>" +
+              '<div class="step-range">' + esc(step.range) + "</div>" +
+              '<div class="step-lyric">' + esc(step.lyric) + "</div></div>";
+      if (canEdit) {
+        html += '<div class="step-tools">' +
+                '<button class="icon-btn" data-action="duplicate" data-step-id="' + step.id + '" ' +
+                'data-testid="duplicate-' + step.id + '" aria-label="Duplicate step">' + ICON.copy(13) + "</button>" +
+                '<button class="icon-btn" data-action="remove" data-step-id="' + step.id + '" ' +
+                'data-testid="remove-' + step.id + '" aria-label="Remove step">' + ICON.trash(13) + "</button></div>";
+      }
+      html += "</div>";
+    });
+    html += "</div>";
+
+    if (canEdit) {
+      html += '<button class="add-btn" data-action="add" data-testid="add-section">' + ICON.plus(12) + "Add section</button>";
+    } else {
+      var hintText = state.variant === "A" ? COPY.lockedHintA
+        : state.variant === "B" ? COPY.lockedHintB : COPY.lockedHintC;
+      html += '<p class="hint" data-testid="locked-hint">' + ICON.lock(12) + "<span>" + hintText + "</span></p>";
+    }
+
+    html += '<div class="preview"><div class="preview-row">' +
+            '<span class="play-btn">' + ICON.play(11) + "</span>" +
+            '<span class="preview-label">Preview</span>' +
+            '<span class="preview-time">0:00 / ' + esc(item ? item.arranged : "0:00") + "</span></div>" +
+            '<div class="progress"><span></span></div>' +
+            '<div class="preview-note">Static in this prototype — no audio transport.</div></div>';
+    html += "</div>";
+
+    // footer
+    html += '<div class="sheet-foot">';
+    if (canEdit) {
+      if (state.variant === "C") {
+        html += '<button class="foot-btn primary" data-action="sheet-done" data-testid="sheet-done">Done</button>';
+      } else {
+        html += '<button class="foot-btn primary" data-action="save" data-testid="sheet-save">Save</button>';
+      }
+    } else {
+      html += '<button class="foot-btn" data-action="close" data-testid="sheet-close">Close</button>';
+    }
+    html += "</div></section>";
+    return html;
+  }
+
+  // Junctions the pending save will invalidate. A/B save the open sheet's
+  // item; C's Save all saves every dirty draft, and its sheet is already
+  // closed by then, so the scope is the union across unsaved items.
+  function confirmJunctions() {
+    if (state.variant === "C") {
+      var seen = {};
+      var out = [];
+      unsavedItems().forEach(function (it) {
+        junctionsFor(it.id).forEach(function (j) {
+          if (!seen[j.id]) { seen[j.id] = true; out.push(j); }
+        });
+      });
+      return out;
+    }
+    var item = state.sheetItemId ? itemById(state.sheetItemId) : null;
+    return item ? junctionsFor(item.id) : [];
+  }
+
+  function renderDialogs() {
+    var html = "";
+    if (state.dirtyDialog) {
+      html += '<div class="dialog-wrap" data-testid="dirty-dialog"><div class="dialog-scrim" data-action="dirty-cancel"></div>' +
+        '<div class="dialog" role="alertdialog"><div class="dialog-title">' + COPY.dirtyTitle + "</div>" +
+        '<div class="dialog-body">' + COPY.dirtyBody + "</div>" +
+        '<div class="dialog-actions">' +
+        '<button class="dialog-btn" data-action="dirty-cancel" data-testid="dirty-cancel">' + COPY.dirtyKeep + "</button>" +
+        '<button class="dialog-btn danger" data-action="dirty-discard" data-testid="dirty-discard">' + COPY.dirtyDiscard + "</button>" +
+        "</div></div></div>";
+    }
+    if (state.confirmDialog) {
+      var junctions = confirmJunctions();
+      var n = junctions.length;
+      html += '<div class="dialog-wrap" data-testid="confirm-dialog"><div class="dialog-scrim" data-action="confirm-cancel"></div>' +
+        '<div class="dialog" role="alertdialog" aria-labelledby="confirm-title">' +
+        '<div class="dialog-title" id="confirm-title">' +
+        (n === 1 ? COPY.confirmTitleOne : COPY.confirmTitleMany.replace("{n}", n)) + "</div>" +
+        '<div class="dialog-body">' + COPY.confirmBody + "</div>" +
+        '<ul class="dialog-list">' + junctions.map(function (j) {
+          return "<li>" + esc(j.text) + "</li>";
+        }).join("") + "</ul>" +
+        '<div class="dialog-actions">' +
+        '<button class="dialog-btn" data-action="confirm-cancel" data-testid="confirm-cancel">' + COPY.confirmCancel + "</button>" +
+        '<button class="dialog-btn danger" data-action="confirm-save" data-testid="confirm-save">' + COPY.confirmOk + "</button>" +
+        "</div></div></div>";
+    }
+    return html;
+  }
+
+  function renderToast() {
+    if (!state.toast) return '<div class="toast" data-testid="toast"></div>';
+    return '<div class="toast show" data-testid="toast">' + ICON.check(13) + "<span>" + esc(state.toast) + "</span></div>";
+  }
+
+  var sheetClosing = false;
+
+  function render() {
+    var html = renderPage() + renderSheet() + renderDialogs() + renderToast();
+    app.innerHTML = html;
+    document.body.dataset.variant = state.variant;
+    document.body.dataset.songsetMode = state.songsetMode;
+    document.body.dataset.sheet = state.sheetItemId ? "open" : "closed";
+    var list = document.getElementById("step-list");
+    if (list) attachDrag(list);
+    syncSwitcher();
+  }
+
+  function syncSwitcher() {
+    var links = document.querySelectorAll(".switcher a");
+    for (var i = 0; i < links.length; i++) {
+      var v = new URL(links[i].href).searchParams.get("variant");
+      if (v === state.variant) links[i].setAttribute("aria-current", "true");
+      else links[i].removeAttribute("aria-current");
+    }
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+
+  // ---------------------------------------------------------- sheet open
+  function openSheet(itemId, mode) {
+    state.sheetItemId = itemId;
+    state.mode = mode;
+    state.dirtyDialog = false;
+    state.confirmDialog = false;
+    render();
+  }
+  function closeSheet() {
+    state.sheetItemId = null;
+    state.mode = "locked";
+    state.confirmDialog = false;
+    state.dirtyDialog = false;
+    render();
+  }
+  function requestClose() {
+    if (state.mode === "editing" && isDirty(state.sheetItemId)) {
+      state.dirtyDialog = true;
+      render();
+      return;
+    }
+    closeSheet();
+  }
+
+  // -------------------------------------------------------------- drag
+  var drag = null;
+
+  function attachDrag(list) {
+    if (list.dataset.bound === "1") return;
+    list.dataset.bound = "1";
+    list.addEventListener("pointerdown", onPointerDown);
+  }
+
+  function onPointerDown(e) {
+    if (drag) return;
+    if (!editable()) return;                    // locked/view: structure is frozen
+    var grip = e.target.closest("[data-grip]");
+    if (!grip) return;
+    var list = e.currentTarget;
+    var card = grip.closest("[data-step]");
+    var cards = Array.prototype.slice.call(list.querySelectorAll("[data-step]"));
+    var gap = 8;
+    var h = card.getBoundingClientRect().height + gap;
+    drag = {
+      list: list, card: card, cards: cards, h: h,
+      startY: e.clientY, index: cards.indexOf(card), offset: 0, from: "pointer"
+    };
+    card.classList.add("dragging");
+    try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    e.preventDefault();
+  }
+
+  function onPointerMove(e) {
+    if (!drag) return;
+    var d = e.clientY - drag.startY;
+    var raw = Math.round(d / drag.h);
+    var target = Math.max(0, Math.min(drag.cards.length - 1, drag.index + raw));
+    drag.offset = target - drag.index;
+    drag.card.style.transform = "translateY(" + d + "px)";
+    drag.cards.forEach(function (c, i) {
+      if (c === drag.card) return;
+      var shift = 0;
+      if (drag.offset > 0 && i > drag.index && i <= drag.index + drag.offset) shift = -drag.h;
+      if (drag.offset < 0 && i >= drag.index + drag.offset && i < drag.index) shift = drag.h;
+      c.style.transform = shift ? "translateY(" + shift + "px)" : "";
+    });
+  }
+
+  function onPointerUp() {
+    if (!drag) return;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerUp);
+    var d = drag;
+    d.card.classList.remove("dragging");
+    var targetY = d.offset * d.h;
+    d.card.style.transition = "transform 150ms ease";
+    d.card.style.transform = "translateY(" + targetY + "px)";
+    setTimeout(function () {
+      d.card.style.transition = "";
+      d.card.style.transform = "";
+      d.cards.forEach(function (c) {
+        c.style.transition = "";
+        c.style.transform = "";
+      });
+      if (d.offset !== 0) {
+        var target = d.cards[d.index + d.offset];
+        if (d.offset > 0) target.after(d.card);
+        else target.before(d.card);
+        commitDomOrder(d.list);
+      }
+      drag = null;
+      renderSheetMeta();
+    }, 160);
+  }
+
+  function commitDomOrder(list) {
+    var ids = Array.prototype.slice.call(list.querySelectorAll("[data-step]"))
+      .map(function (c) { return c.dataset.step; });
+    var item = itemById(state.sheetItemId);
+    var byId = {};
+    state.draft[item.id].forEach(function (s) { byId[s.id] = s; });
+    state.draft[item.id] = ids.map(function (id) { return byId[id]; });
+    list.dataset.stepOrder = ids.join(",");
+  }
+
+  // light re-render of header status + session bar without rebuilding step DOM
+  function renderSheetMeta() {
+    var item = state.sheetItemId ? itemById(state.sheetItemId) : null;
+    var status = document.querySelector('[data-testid="sheet-status"]');
+    if (status && item) {
+      var dirty = isDirty(item.id) && state.mode === "editing";
+      status.dataset.dirty = dirty ? "true" : "false";
+      status.innerHTML = '<span class="status-dot"></span>' + (dirty ? "Unsaved changes" : "Saved");
+    }
+    var bar = document.querySelector('[data-testid="session-bar"]');
+    if (bar) {
+      var n = unsavedItems().length;
+      document.querySelector('[data-testid="session-count"]').textContent =
+        n === 0 ? "No unsaved arrangements" : n + " unsaved arrangement" + (n > 1 ? "s" : "");
+      bar.hidden = !(state.songsetMode === "editing" || n > 0);
+      var saveAll = document.querySelector('[data-testid="session-save-all"]');
+      if (saveAll) saveAll.disabled = n === 0;
+    }
+  }
+
+  // ------------------------------------------------------------- saving
+  function junctionNames(itemId) {
+    return junctionsFor(itemId).map(function (j) { return j.text; });
+  }
+
+  function commitSave(itemId) {
+    state.saved[itemId] = state.draft[itemId].map(function (s) { return s.id; });
+    junctionsFor(itemId).forEach(function (j) { state.staleJunctions[j.id] = true; });
+    var n = junctionsFor(itemId).length;
+    state.toast = n === 1 ? COPY.toastOne : COPY.toastMany.replace("{n}", n);
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () {
+      state.toast = null;
+      render();
+    }, 4200);
+  }
+
+  function commitSaveAll() {
+    var items = unsavedItems();
+    var staleIds = {};
+    items.forEach(function (it) {
+      state.saved[it.id] = state.draft[it.id].map(function (s) { return s.id; });
+      junctionsFor(it.id).forEach(function (j) { staleIds[j.id] = true; });
+    });
+    Object.keys(staleIds).forEach(function (id) { state.staleJunctions[id] = true; });
+    var n = Object.keys(staleIds).length;
+    state.toast = n === 1 ? COPY.toastOne : COPY.toastMany.replace("{n}", n);
+    state.songsetMode = "locked";
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () {
+      state.toast = null;
+      render();
+    }, 4200);
+  }
+
+  function confirmTarget() {
+    // variant C saves every draft; A/B save the open sheet's item
+    return state.variant === "C" ? null : state.sheetItemId;
+  }
+
+  function doConfirmedSave() {
+    if (state.variant === "C") {
+      commitSaveAll();
+      state.confirmDialog = false;
+      state.sheetItemId = null;
+      state.mode = "locked";
+      render();
+      return;
+    }
+    var itemId = state.sheetItemId;
+    commitSave(itemId);
+    state.confirmDialog = false;
+    state.mode = "locked";                       // re-locked immediately
+    if (state.variant === "B") {
+      state.sheetItemId = null;                  // B closes the sheet on save
+    }
+    render();
+  }
+
+  // ------------------------------------------------------------ actions
+  function newStep(item, baseLabel) {
+    return {
+      id: "s" + Math.random().toString(36).slice(2, 8),
+      label: baseLabel || "bridge",
+      range: "0:00–0:30",
+      lyric: "樂器間奏 — no lyrics in this section."
+    };
+  }
+
+  document.addEventListener("click", function (e) {
+    var el = e.target.closest("[data-action]");
+    if (!el) return;
+    var action = el.dataset.action;
+    var itemId = el.dataset.item || state.sheetItemId;
+
+    switch (action) {
+      case "open":
+        // A opens locked: the first Save locked it; Edit is the explicit unlock.
+        // C runs inside songset edit mode, so its sheets open editable.
+        openSheet(itemId, state.variant === "A" ? "locked" : "editing");
+        break;
+      case "view":
+        openSheet(itemId, "view");
+        break;
+      case "edit-item":
+        openSheet(itemId, "editing");
+        break;
+      case "start-edit":
+        state.mode = "editing";
+        render();
+        break;
+      case "close":
+        requestClose();
+        break;
+      case "backdrop":
+        requestClose();
+        break;
+      case "save":
+        state.confirmDialog = true;
+        render();
+        break;
+      case "confirm-cancel":
+        state.confirmDialog = false;
+        render();
+        break;
+      case "confirm-save":
+        doConfirmedSave();
+        break;
+      case "dirty-keep":
+      case "dirty-cancel":
+        state.dirtyDialog = false;
+        render();
+        break;
+      case "dirty-discard":
+        state.draft[state.sheetItemId] = state.saved[state.sheetItemId].map(function (id) {
+          var src = itemById(state.sheetItemId).steps;
+          for (var i = 0; i < src.length; i++) if (src[i].id === id) return src[i];
+          return null;
+        }).filter(Boolean);
+        state.dirtyDialog = false;
+        closeSheet();
+        break;
+      case "duplicate": {
+        var item = itemById(state.sheetItemId);
+        var idx = state.draft[item.id].findIndex(function (s) { return s.id === el.dataset.stepId; });
+        var copy = Object.assign({}, state.draft[item.id][idx]);
+        copy.id = copy.id + "-copy-" + Math.random().toString(36).slice(2, 5);
+        copy.label = copy.label + " (copy)";
+        state.draft[item.id].splice(idx + 1, 0, copy);
+        render();
+        break;
+      }
+      case "remove": {
+        var it = itemById(state.sheetItemId);
+        state.draft[it.id] = state.draft[it.id].filter(function (s) { return s.id !== el.dataset.stepId; });
+        render();
+        break;
+      }
+      case "add": {
+        var it2 = itemById(state.sheetItemId);
+        state.draft[it2.id].push(newStep(it2));
+        render();
+        break;
+      }
+      case "reset": {
+        var it3 = itemById(state.sheetItemId);
+        var order = state.initial[it3.id];
+        var byId = {};
+        it3.steps.forEach(function (s) { byId[s.id] = s; });
+        state.draft[it3.id] = order.map(function (id) { return byId[id]; }).filter(Boolean);
+        render();
+        break;
+      }
+      case "sheet-done":
+        // variant C: close the sheet but keep the draft for Save all
+        state.sheetItemId = null;
+        state.mode = "locked";
+        render();
+        break;
+      case "toggle-mode":
+        state.songsetMode = state.songsetMode === "editing" ? "locked" : "editing";
+        render();
+        break;
+      case "exit-mode":
+        state.songsetMode = "locked";
+        render();
+        break;
+      case "session-save-all":
+        state.confirmDialog = true;
+        render();
+        break;
+      case "session-discard":
+        SONGSET.items.forEach(function (it4) {
+          var byId2 = {};
+          it4.steps.forEach(function (s) { byId2[s.id] = s; });
+          state.draft[it4.id] = state.saved[it4.id].map(function (id) { return byId2[id]; });
+        });
+        render();
+        break;
+    }
+  });
+
+  // variant C has no sheet-level Save; keep confirm target sane
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      if (state.confirmDialog) { state.confirmDialog = false; render(); }
+      else if (state.sheetItemId) requestClose();
+    }
+  });
+
+  // ---- boot
+  document.body.dataset.record = RECORD ? "1" : "0";
+  if (VARIANT === "C") document.body.dataset.songsetMode = "locked";
+  // variant default modes: every item starts locked (all have a saved arrangement)
+  render();
+  window.__proto = { state: state, VARIANT: VARIANT };
+})();
+</script>
+</body>
+</html>
