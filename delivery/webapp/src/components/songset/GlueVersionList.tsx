@@ -96,6 +96,11 @@ export interface GlueVersionListProps {
   edgeCrossfade?: EdgeCrossfadeControls;
   pendingGenerate?: boolean;
   pendingSelection?: boolean;
+  /** Boundary identity changed; versions are being re-read for the saved order. */
+  refreshPending?: boolean;
+  /** The last version read during refreshPending failed. */
+  refreshFailed?: boolean;
+  onRefresh?: () => void;
   historyStatus?: GlueJobStatus | null;
   onGenerate: (args: GlueGenerateArgs) => Promise<GlueApiError | null>;
   onUse: (takeId: string) => Promise<GlueApiError | null>;
@@ -151,6 +156,7 @@ function VersionCard({
   onTurnOff,
   onUse,
   pendingSelection,
+  refreshPending,
   historyStatus,
   onActionError,
   arrangementActionsDisabled,
@@ -171,6 +177,7 @@ function VersionCard({
   onTurnOff: () => Promise<GlueApiError | null>;
   onUse: (takeId: string) => Promise<GlueApiError | null>;
   pendingSelection: boolean;
+  refreshPending: boolean;
   historyStatus: GlueJobStatus | null;
   arrangementActionsDisabled: boolean;
   onConfirmDelete: (jobId: string, label: string) => void;
@@ -185,7 +192,7 @@ function VersionCard({
     take?.createdAt ?? slot.createdAt,
     locale
   )}`;
-  const actionDisabled = pending || pendingSelection;
+  const actionDisabled = pending || pendingSelection || refreshPending;
   const run = async (action: () => Promise<GlueApiError | null>) => {
     onActionError(await action());
   };
@@ -250,7 +257,7 @@ function VersionCard({
           </button>
         )}
 
-        {take !== null && stale && <BareAudioButton takeId={take.id} t={t} />}
+        {take !== null && stale && <BareAudioButton takeId={take.id} t={t} disabled={refreshPending} />}
 
         {take !== null && !inUse && !stale && (
           <button
@@ -376,9 +383,11 @@ function VersionCard({
 function BareAudioButton({
   takeId,
   t,
+  disabled = false,
 }: {
   takeId: string;
   t: (key: TranslationKey) => string;
+  disabled?: boolean;
 }) {
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -423,8 +432,9 @@ function BareAudioButton({
       type="button"
       data-testid="glue-version-listen"
       onClick={toggle}
+      disabled={disabled}
       aria-label={playing ? t("glue.slots.listenPause") : t("glue.slots.listen")}
-      className="flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-foreground transition-colors hover:bg-muted"
+      className="flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-foreground transition-colors hover:bg-muted disabled:opacity-60"
     >
       {playing ? <Pause className="size-3" /> : <Volume2 className="size-3" />}
       {playing ? t("glue.slots.listenPause") : t("glue.slots.listen")}
@@ -449,6 +459,9 @@ export function GlueVersionList({
   edgeCrossfade,
   pendingGenerate = false,
   pendingSelection = false,
+  refreshPending = false,
+  refreshFailed = false,
+  onRefresh,
   historyStatus = null,
   onGenerate,
   onUse,
@@ -486,7 +499,7 @@ export function GlueVersionList({
   const quotaKey = `${quota?.fast.remaining ?? ""}:${quota?.standard.remaining ?? ""}`;
 
   useEffect(() => {
-    if (!expanded || generateDisabled) return;
+    if (!expanded || generateDisabled || refreshPending) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       timer = null;
@@ -513,7 +526,7 @@ export function GlueVersionList({
     };
     // quotaKey intentionally refreshes the quote after consumption.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [songsetId, target.target, target.fromItemId, beats, expanded, generateDisabled, quotaKey]);
+  }, [songsetId, target.target, target.fromItemId, beats, expanded, generateDisabled, quotaKey, refreshPending]);
 
   const currentQuote = quote?.key === quoteKey ? quote.quote : null;
   const standardUsed = standardInFlight?.used ?? null;
@@ -521,7 +534,7 @@ export function GlueVersionList({
   const standardBusy =
     standardUsed !== null && standardLimit !== null && standardUsed >= standardLimit;
   const versionsFull = target.versions.length >= VERSION_LIMIT;
-  const generateRegionDisabled = pendingGenerate || generateDisabled || versionsFull;
+  const generateRegionDisabled = pendingGenerate || generateDisabled || versionsFull || refreshPending;
   const unavailableReason = target.unavailableReason;
 
   const useTake = useCallback(
@@ -569,7 +582,7 @@ export function GlueVersionList({
   const confirmationBlocked = confirmation?.kind === "generate"
     ? generateBlocked(confirmation.args.mode) || currentQuote?.descriptorKey !== confirmation.args.expectedDescriptorKey
     : !confirmedVersion || confirmedVersion.inUse || confirmedVersion.active ||
-      pendingSelection || isJobPending(confirmedVersion.jobId);
+      pendingSelection || refreshPending || isJobPending(confirmedVersion.jobId);
   const submitConfirmation = async () => {
     if (submitting.current || !confirmation || confirmationBlocked) return;
     submitting.current = true;
@@ -587,7 +600,7 @@ export function GlueVersionList({
 
   return (
     <section aria-labelledby={headingId} data-testid={`glue-version-list-${target.target}`}>
-      <h4 id={headingId}>
+      <h4 id={headingId} className="flex items-center gap-2">
         <button
           ref={toggleRef}
           type="button"
@@ -598,7 +611,7 @@ export function GlueVersionList({
             setDismissedReveal(reveal);
             setExpanded(!expanded);
           }}
-          className="flex w-full flex-wrap items-center gap-x-2 rounded px-1 py-1 text-left text-xs hover:bg-muted"
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 rounded px-1 py-1 text-left text-xs hover:bg-muted"
         >
           <ChevronDown className={cn("size-4 shrink-0", !expanded && "-rotate-90")} aria-hidden="true" />
           <span className="font-semibold">{title}</span>
@@ -610,20 +623,43 @@ export function GlueVersionList({
           {!selected && target.inUseTakeId && <span>{t("glue.slots.inUse")}</span>}
           <span className="ml-auto text-[11px] text-muted-foreground" data-testid="glue-versions-used">{count}</span>
         </button>
+        {refreshPending && (
+          <span
+            role="status"
+            data-testid={`glue-refreshing-${target.target}`}
+            className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+          >
+            <Loader2
+              className={cn("size-3", !refreshFailed && "animate-spin")}
+              aria-hidden="true"
+            />
+            {t(refreshFailed ? "glue.slots.refreshFailed" : "glue.slots.refreshing")}
+          </span>
+        )}
+        {refreshPending && refreshFailed && onRefresh && (
+          <button
+            type="button"
+            data-testid={`glue-refresh-${target.target}`}
+            onClick={onRefresh}
+            className="h-7 shrink-0 rounded-md border border-border px-2 text-[11px] text-foreground transition-colors hover:bg-muted"
+          >
+            {t("glue.slots.retry")}
+          </button>
+        )}
       </h4>
 
       <div id={contentId} hidden={!expanded} className="space-y-2 px-1 pb-1 pt-1">
         {target.inUseTakeId !== null && !selected && (
           <div className="flex items-center justify-between rounded-md border px-2 py-1 text-xs">
             {t("glue.slots.inUse")}
-            <button type="button" disabled={pendingSelection} onClick={() => void turnOff().then(setActionError)}>
+            <button type="button" disabled={pendingSelection || refreshPending} onClick={() => void turnOff().then(setActionError)}>
               {t("glue.slots.turnOff")}
             </button>
           </div>
         )}
         {edgeCrossfade && (
           <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-xs"
-            disabled={edgeCrossfade.disabled || arrangementActionsDisabled}>
+            disabled={edgeCrossfade.disabled || arrangementActionsDisabled || refreshPending}>
             <legend className="mb-1 font-medium">{t("glue.edge.length")}</legend>
             {locations.map((location) => (
               <label key={location.side} className="flex items-center gap-2">
@@ -667,6 +703,7 @@ export function GlueVersionList({
                 onTurnOff={turnOff}
                 onUse={useTake}
                 pendingSelection={pendingSelection}
+                refreshPending={refreshPending}
                 historyStatus={historyStatus}
                 onActionError={setActionError}
               />
@@ -698,6 +735,7 @@ export function GlueVersionList({
                 onTurnOff={turnOff}
                 onUse={useTake}
                 pendingSelection={pendingSelection}
+                refreshPending={refreshPending}
                 historyStatus={historyStatus}
                 onActionError={setActionError}
               />

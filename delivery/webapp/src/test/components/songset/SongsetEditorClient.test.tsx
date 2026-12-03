@@ -1,13 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithLocale as render } from "@/test/render";
 import type { SongListItem } from "@/components/songset/SongList";
 import type { TransitionSettings } from "@/components/songset/TransitionPanel";
 import type { SongCardData } from "@/components/songset/SongCard";
 import type { ResolvedGlueJunction, ResolvedGlueSlot } from "@/lib/glue/resolve";
-import { fetchGlueSlots } from "@/lib/glue/client";
+import { fetchGlueSlots, type GlueApiResult, type GlueSlotsResponse } from "@/lib/glue/client";
 import { SongsetBoundaryRows, type SongsetBoundaryRowsProps } from "@/components/songset/SongsetBoundaryRows";
 import { SongsetEditorClient } from "@/app/songsets/[id]/SongsetEditorClient";
+import { probeConnectivity, setConnectivityProbe } from "@/hooks/useConnectivity";
 import { toast } from "sonner";
 
 const shell = vi.hoisted(() => ({
@@ -372,13 +373,249 @@ it("refreshes the Intro version controls after reversing the song order", async 
       expect(screen.getByTestId("shell-glue")).toHaveTextContent(/^item-2:/);
       expect(screen.getByTestId("shell-pending")).toHaveTextContent("false");
     });
-    fireEvent.click(await screen.findByTestId("glue-toggle-intro"));
+    // The row kept its expanded state and its controls across the reorder.
+    expect(screen.queryByTestId("glue-refreshing-intro")).toBeNull();
+    expect(screen.getByTestId("glue-toggle-intro")).toHaveAttribute("aria-expanded", "true");
     expect(introVersion().getByTestId("glue-version-turn-off")).toBeEnabled();
     expect(introVersion().getByTestId("glue-version-delete")).toBeDisabled();
     expect(introVersion().getByTestId("glue-version-listen")).toBeEnabled();
   } finally {
     slots.mockImplementation(originalSlots);
   }
+});
+
+function arrangedItem(id: string, position: number) {
+  return {
+    ...initialData().items[0],
+    id,
+    position,
+    arrangementSteps: JSON.stringify({ steps: [{ sectionIndex: 0, startSeconds: 0, endSeconds: 10 }] }),
+  };
+}
+
+function boundarySlot(jobId: string, takeId: string, inUse: boolean, stale: boolean): ResolvedGlueSlot {
+  return {
+    jobId,
+    mode: "fast",
+    beats: 8,
+    phase: "ready",
+    active: false,
+    elapsedSeconds: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    errorCode: null,
+    errorDetail: null,
+    take: { id: takeId, seconds: 4, createdAt: "2026-01-01T00:00:00.000Z", status: "ready", stale },
+    inUse,
+  };
+}
+
+/** One in-use (stale) version plus one unused candidate per boundary. */
+function boundaryTarget(target: "intro" | "outro", fromItemId: string): ResolvedGlueTargetSlots {
+  const inUse = boundarySlot(`in-use-${target}-${fromItemId}`, `take-in-use-${target}-${fromItemId}`, true, true);
+  const candidate = boundarySlot(`candidate-${target}-${fromItemId}`, `take-candidate-${target}-${fromItemId}`, false, false);
+  return {
+    target,
+    fromItemId,
+    toItemId: null,
+    inUseTakeId: inUse.take!.id,
+    versions: [candidate, inUse],
+    history: null,
+    unavailableReason: null,
+  };
+}
+
+function boundaryTargets(introFrom: string, outroFrom: string): ResolvedGlueTargetSlots[] {
+  return [boundaryTarget("intro", introFrom), boundaryTarget("outro", outroFrom)];
+}
+
+function renderBoundaryEditor(items: ReturnType<typeof arrangedItem>[]) {
+  return render(
+    <SongsetEditorClient
+      songsetId="songset-1"
+      initialData={{ ...initialData(), itemCount: items.length, items }}
+      enableGlueVersions
+      enableSongsetBoundaries
+    />
+  );
+}
+
+function reorderCalls(fetchMock: { mock: { calls: unknown[][] } }) {
+  return fetchMock.mock.calls.filter((call) => String(call[0]).endsWith("/items/reorder")).length;
+}
+
+describe("SongsetEditorClient boundary rows during reorder", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    // Version Use is gated on a confirmed connection; jsdom cannot probe by itself.
+    setConnectivityProbe(() => Promise.resolve(true));
+    await probeConnectivity();
+  });
+
+  afterEach(() => {
+    setConnectivityProbe(null);
+  });
+
+  /** Wraps the default empty payload so quota typing stays authoritative. */
+  async function withTargets(
+    original: (songsetId: string, signal?: AbortSignal) => Promise<GlueApiResult<GlueSlotsResponse>>,
+    targets: ResolvedGlueTargetSlots[]
+  ) {
+    const result = await original("songset-1", new AbortController().signal);
+    if (!result.ok) throw new Error("default glue payload failed");
+    return { ...result, data: { ...result.data, targets } };
+  }
+
+  function expectPendingRow(target: "intro" | "outro") {
+    const row = within(screen.getByTestId(`songset-${target}`));
+    expect(row.getByTestId(`glue-toggle-${target}`)).toHaveAttribute("aria-expanded", "true");
+    expect(row.getByTestId(`glue-refreshing-${target}`)).toBeInTheDocument();
+    expect(row.getByTestId("glue-version-turn-off")).toBeDisabled();
+    expect(row.getByTestId("glue-version-use")).toBeDisabled();
+    expect(row.getByTestId("glue-version-listen")).toBeDisabled();
+  }
+
+  async function expandBothRows() {
+    fireEvent.click(await screen.findByTestId("glue-toggle-intro", undefined, { timeout: 5000 }));
+    fireEvent.click(screen.getByTestId("glue-toggle-outro"));
+    expect(screen.getByTestId("glue-toggle-intro")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("glue-toggle-outro")).toHaveAttribute("aria-expanded", "true");
+  }
+
+  it("keeps both boundary rows expanded and disabled while the reorder and versions settle", async () => {
+    const slots = vi.mocked(fetchGlueSlots);
+    const original = slots.getMockImplementation()!;
+    const versionRead = Promise.withResolvers<GlueApiResult<GlueSlotsResponse>>();
+    let calls = 0;
+    slots.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return withTargets(original, boundaryTargets("item-1", "item-2"));
+      return versionRead.promise;
+    });
+
+    const reorder = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/items/reorder")) return reorder.promise;
+      return Promise.resolve(jsonResponse({
+        ...initialData(),
+        itemCount: 2,
+        items: [{ ...arrangedItem("item-2", 0) }, { ...arrangedItem("item-1", 1) }],
+      }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      renderBoundaryEditor([arrangedItem("item-1", 0), arrangedItem("item-2", 1)]);
+      await expandBothRows();
+
+      fireEvent.click(screen.getByTestId("shell-reverse"));
+
+      // The optimistic order already disagrees with the saved target payload.
+      await screen.findByTestId("glue-refreshing-intro", undefined, { timeout: 5000 });
+      expectPendingRow("intro");
+      expectPendingRow("outro");
+
+      reorder.resolve(jsonResponse({}));
+      await waitFor(() => expect(slots).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId("shell-pending")).toHaveTextContent("true");
+      expectPendingRow("intro");
+      expectPendingRow("outro");
+
+      versionRead.resolve(await withTargets(original, boundaryTargets("item-2", "item-1")));
+
+      await waitFor(() => expect(screen.queryByTestId("glue-refreshing-intro")).toBeNull());
+      expect(screen.queryByTestId("glue-refreshing-outro")).toBeNull();
+      expect(screen.getByTestId("glue-toggle-intro")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("glue-toggle-outro")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByTestId("glue-version-candidate-intro-item-1")).toBeNull();
+      const refreshed = within(screen.getByTestId("glue-version-candidate-intro-item-2"));
+      await waitFor(() => expect(refreshed.getByTestId("glue-version-use")).toBeEnabled());
+    } finally {
+      slots.mockImplementation(original);
+    }
+  });
+
+  it("retries a failed version refresh without repeating the reorder", async () => {
+    const slots = vi.mocked(fetchGlueSlots);
+    const original = slots.getMockImplementation()!;
+    let calls = 0;
+    slots.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return withTargets(original, boundaryTargets("item-1", "item-2"));
+      if (calls === 2) {
+        return { ok: false as const, error: { httpStatus: 503, code: "GLUE_ERROR", message: "down" } };
+      }
+      return withTargets(original, boundaryTargets("item-2", "item-1"));
+    });
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/items/reorder")) return Promise.resolve(jsonResponse({}));
+      return Promise.resolve(jsonResponse({
+        ...initialData(),
+        itemCount: 2,
+        items: [{ ...arrangedItem("item-2", 0) }, { ...arrangedItem("item-1", 1) }],
+      }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      renderBoundaryEditor([arrangedItem("item-1", 0), arrangedItem("item-2", 1)]);
+      await expandBothRows();
+
+      fireEvent.click(screen.getByTestId("shell-reverse"));
+
+      const retry = await screen.findByTestId("glue-refresh-intro", undefined, { timeout: 5000 });
+      expect(screen.getByTestId("glue-refreshing-intro")).toHaveTextContent("Could not refresh versions.");
+      expect(screen.getByTestId("glue-toggle-intro")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("glue-toggle-outro")).toHaveAttribute("aria-expanded", "true");
+      expect(reorderCalls(fetchMock)).toBe(1);
+
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(screen.queryByTestId("glue-refreshing-intro")).toBeNull());
+      expect(screen.getByTestId("glue-version-candidate-intro-item-2")).toBeInTheDocument();
+      expect(reorderCalls(fetchMock)).toBe(1);
+    } finally {
+      slots.mockImplementation(original);
+    }
+  });
+
+  it("restores the previous order and controls when the reorder fails", async () => {
+    const slots = vi.mocked(fetchGlueSlots);
+    const original = slots.getMockImplementation()!;
+    slots.mockImplementation(async () => withTargets(original, boundaryTargets("item-1", "item-2")));
+    const reorder = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/items/reorder")) return reorder.promise;
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      renderBoundaryEditor([arrangedItem("item-1", 0), arrangedItem("item-2", 1)]);
+      await expandBothRows();
+
+      fireEvent.click(screen.getByTestId("shell-reverse"));
+      await screen.findByTestId("glue-refreshing-intro", undefined, { timeout: 5000 });
+      expect(screen.getByTestId("shell-glue")).toHaveTextContent(/^item-2:/);
+      expectPendingRow("intro");
+
+      reorder.resolve(jsonResponse({ error: "failed" }, false));
+
+      await waitFor(() => expect(screen.getByTestId("shell-glue")).toHaveTextContent(/^item-1:/));
+      expect(screen.getByTestId("shell-positions")).toHaveTextContent("0,1");
+      await waitFor(() => expect(screen.queryByTestId("glue-refreshing-intro")).toBeNull());
+      expect(screen.queryByTestId("glue-refreshing-outro")).toBeNull();
+      expect(screen.getByTestId("glue-toggle-intro")).toHaveAttribute("aria-expanded", "true");
+      await waitFor(() =>
+        expect(within(screen.getByTestId("songset-intro")).getByTestId("glue-version-use")).toBeEnabled()
+      );
+      expect(reorderCalls(fetchMock)).toBe(1);
+    } finally {
+      slots.mockImplementation(original);
+    }
+  });
 });
 
 describe("SongsetEditorClient duplicate item", () => {
