@@ -4,6 +4,10 @@ Web application for rendering worship music transitions with synchronized lyrics
 
 > The public marketing surface (landing, about, docs) is the separate static site `delivery/marketing` — see [delivery/marketing/README.md](../marketing/README.md).
 
+## Changelog
+
+The `/changelog` page and the dashboard highlight come from the workspace package `@sow/changelog` in [`delivery/changelog/`](../changelog/). Edit published entries only through a changelog review PR, not here — see [delivery/changelog/README.md](../changelog/README.md).
+
 ## Prerequisites
 
 - Node.js 20.9+ (Next.js 16.2.6 requires `>=20.9.0`)
@@ -152,7 +156,8 @@ npx drizzle-kit migrate    # Run pending migrations
 1. Connect the repository to a Vercel project.
 2. Set the **Root Directory** to `delivery/webapp/`.
 3. Vercel auto-detects Next.js; `vercel.json` supplies the rest of the config.
-4. Add all environment variables from `.env.production.example` in:
+4. In **Settings → General**, enable **Include source files outside of the Root Directory in the Build Step** so the build can read the workspace package `delivery/changelog/`.
+5. Add all environment variables from `.env.production.example` in:
    Vercel Dashboard → Project Settings → Environment Variables
 
 Render jobs are enqueued to SQS and processed by an AWS Lambda worker.
@@ -230,7 +235,9 @@ Create the SQS queue and dead-letter queue (DLQ) in AWS:
 Production deploys on `main` go through the GitHub Actions pipeline (migrations,
 then the `VERCEL_DEPLOY_HOOK_URL` deploy hook — see
 `.github/workflows/deploy.yml`), which keeps the database schema ahead of the
-deployed code. Although `vercel.json` sets
+deployed code. The trigger covers `delivery/webapp/**` and `delivery/changelog/**`,
+so changelog-only commits also run migrations and post the hook. Although
+`vercel.json` sets
 `git.deploymentEnabled: {main: false, "*": false}`, preview deployments for PRs
 and non-`main` branches are still created (with branch aliases like
 `…-git-<branch>-….vercel.app`); the effective override lives in the Vercel

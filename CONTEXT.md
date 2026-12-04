@@ -17,6 +17,18 @@ _Avoid_: contact, subscriber, prospect
 **Changelog Entry**:
 A reviewed bilingual update about a feature, fix, or catalog improvement available to Stream of Worship users, grouped by the month it became available.
 
+**Changelog Source**:
+A merged pull request or direct commit that a Changelog Entry cites; each source is considered at most once unless explicitly deferred.
+_Avoid_: change, commit, item
+
+**Changelog Checkpoint**:
+The main commit through which Changelog Sources have been considered; sources after it are eligible for the next draft.
+_Avoid_: cursor, marker
+
+**Changelog Highlight**:
+The single Changelog Entry featured on the webapp dashboard and the marketing landing page.
+_Avoid_: featured entry, banner
+
 ### Catalog
 
 **Song**:
