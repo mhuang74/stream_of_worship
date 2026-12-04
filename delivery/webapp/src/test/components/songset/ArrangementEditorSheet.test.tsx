@@ -1366,6 +1366,69 @@ describe("ArrangementEditorSheet", () => {
     expect(screen.getByTestId("arrangement-review-transition-0")).toBeInTheDocument();
   });
 
+  it("gates only the structural verbs while read-only, not the Generated Transition selection", () => {
+    type SheetProps = Parameters<typeof ArrangementEditorSheet>[0];
+    // The junction section needs a next song, so the sheet holds two items.
+    const saved = JSON.stringify({
+      version: 1,
+      steps: [{ sectionIndex: 0, label: "Verse", startSeconds: 0, endSeconds: 10 }],
+    });
+    const item = makeItem({ id: "item-0", position: 0, arrangementSteps: saved, arrangedDurationSeconds: 10 });
+    const next = makeItem({ id: "item-1", position: 1, songId: "song-2" });
+    const take = (id: string) => ({
+      id,
+      seconds: 3,
+      createdAt: "2026-11-29T10:00:00.000Z",
+      status: "ready" as const,
+      stale: false,
+    });
+    // One take in use plus one candidate: the candidate offers `Use`.
+    const junction = {
+      target: "junction" as const,
+      fromItemId: item.id,
+      toItemId: next.id,
+      inUseTakeId: "take-1",
+      versions: [
+        {
+          jobId: "job-1", mode: "standard" as const, beats: 8, phase: "ready" as const,
+          active: true, elapsedSeconds: 0, createdAt: "2026-11-29T10:00:00.000Z",
+          errorCode: null, errorDetail: null, take: take("take-1"), inUse: true,
+        },
+        {
+          jobId: "job-2", mode: "fast" as const, beats: 8, phase: "ready" as const,
+          active: false, elapsedSeconds: 0, createdAt: "2026-11-29T09:00:00.000Z",
+          errorCode: null, errorDetail: null, take: take("take-2"), inUse: false,
+        },
+      ],
+      history: null,
+      unavailableReason: null,
+    };
+    renderSheet({
+      arrange: false,
+      item,
+      items: [item, next],
+      showBoundaries: false,
+      songsetId: "set-1",
+      glueTarget: junction,
+      glueSlots: {
+        targetFor: () => junction,
+        isGenerating: () => false,
+        historyStatusFor: () => null,
+        isJobPending: () => false,
+        refreshing: false,
+        error: null,
+      } as unknown as SheetProps["glueSlots"],
+      onUpdateGlue: vi.fn(),
+    });
+
+    // Level 1 keeps every affordance that cannot reorder or re-bound the Steps,
+    // so the Generated Transition selection stays usable without pressing Edit.
+    expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /reorder step/i })).toBeNull();
+    expect(screen.queryByTestId("arrangement-bounds-trigger-0")).toBeNull();
+    expect(screen.getByTestId("glue-version-use")).toBeEnabled();
+  });
+
   it("Edit reveals the step verbs and the single footer Save", () => {
     renderSheet({ arrange: false });
     fireEvent.click(screen.getByTestId("arrangement-edit"));
