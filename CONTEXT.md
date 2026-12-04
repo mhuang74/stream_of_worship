@@ -114,6 +114,10 @@ An active generation or ready Glue Take at one Junction, Songset Intro, or Songs
 **In-use Version**:
 The version selected for Audition and Render. It must match the current songs and arrangement to render. **Turn off** clears the selection and retains the version.
 
+**Songset Copy**:
+An independent Songset created from another Songset's current state by Duplicate or Copy to my account. It carries the ordered Songset Items, chosen Recordings, Song Arrangements, Transition parameters, and the in-use Generated Transition at each Junction, Songset Intro, and Songset Outro. It does not carry render history, other retained Glue Takes, or share links.
+_Avoid_: clone, fork, import
+
 **Fast Generation**:
 Generation through ElevenLabs. A failed request leaves the Fast allowance available.
 

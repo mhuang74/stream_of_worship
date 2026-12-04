@@ -37,10 +37,10 @@ import {
   deriveGlueTarget,
   getGlueTargetItems,
   loadGlueItemRows,
-  normalizeGlueBeats,
   type GlueJunctionDerivation,
   type GlueResolverItem,
 } from "@/lib/glue/quote";
+import { normalizeGlueBeats } from "@/lib/glue/timing";
 import type { GlueBeats } from "@/lib/glue/descriptor";
 import type { GlueStaleChangeDetail } from "@/lib/glue/stale";
 import { eq, and, desc, gt, sql, asc, ilike, or, inArray, isNull, isNotNull, exists } from "drizzle-orm";

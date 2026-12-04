@@ -12,7 +12,7 @@ import { buildBoundaryDescriptor, buildGlueDescriptor, type GlueBeats } from "@/
 import { defaultBoundarySettings, type GlueTarget, type SongsetBoundary, type SongsetBoundarySettings } from "./boundary-types";
 import { buildGlueExcerptKey } from "@/lib/glue/excerpt-key";
 import { canonicalSixDp } from "@/lib/glue/canonical";
-import { MIN_JUNCTION_GENERATION_SECONDS } from "./timing";
+import { MIN_JUNCTION_GENERATION_SECONDS, normalizeGlueBeats } from "./timing";
 import { readGlueQuota, type GlueQuota } from "@/lib/glue/quota";
 import { isFastConfigured, isStandardConfigured } from "@/lib/glue/modes";
 import { db } from "@/db";
@@ -440,10 +440,6 @@ export async function loadGlueItemRows(
     result.set(songsetId, items);
   }
   return result;
-}
-
-export function normalizeGlueBeats(value: number): GlueBeats {
-  return value === 2 || value === 4 || value === 8 || value === 16 ? value : 4;
 }
 
 /**

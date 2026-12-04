@@ -14,6 +14,7 @@ import {
   Download,
   Check,
   RefreshCw,
+  Copy,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useLocale } from "@/hooks/useLocale";
@@ -72,6 +73,8 @@ interface ShareData {
     mp4SizeBytes: number | null;
   };
   allowDownload: boolean;
+  /** Server-verified viewer session, so the copy CTA appears before a client fetch settles. */
+  viewerAuthenticated: boolean;
   createdAt: string;
   expiresAt: string | null;
 }
@@ -98,6 +101,7 @@ export default function SharePage() {
   const [isStarting, setIsStarting] = useState(false);
   const [downloadedRecord, setDownloadedRecord] = useState<OfflineShareRecord | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isCloning, setIsCloning] = useState(false);
   const [isDownloadSupported] = useState(isOfflineSupportedOnCurrentDevice);
 
   useEffect(() => {
@@ -209,6 +213,42 @@ export default function SharePage() {
     }
   }, [shareData, token, t]);
 
+  /**
+   * Copy to my account (spec: shared Songset copy). The token is the only
+   * source identity; a 401 means the viewer's session lapsed, so send them
+   * through login and back to this share.
+   */
+  const handleCopy = async () => {
+    setIsCloning(true);
+    try {
+      const res = await fetch(`/api/share/${token}/clone`, { method: "POST" });
+      if (res.status === 401) {
+        router.push(`/login?callbackUrl=${encodeURIComponent(`/share/${token}`)}`);
+        return;
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error ?? t("share.copyFailed"));
+      }
+      const data = await res.json();
+      if (data.skippedGeneratedTransitions > 0) {
+        toast.info(
+          t("share.copyDoneSkipped").replace(
+            "{count}",
+            String(data.skippedGeneratedTransitions),
+          ),
+        );
+      } else {
+        toast.success(t("share.copyDone"));
+      }
+      router.push(`/songsets/${data.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("share.copyFailed"));
+    } finally {
+      setIsCloning(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -241,6 +281,9 @@ export default function SharePage() {
   const hasVideo = !!playback.mp4Url;
   const hasAudio = !!playback.mp3Url;
   const hasArtifacts = hasVideo || hasAudio;
+  // Copy requires a session: the server's own answer covers the first paint,
+  // the client session keeps the CTA in sync when the viewer signs in.
+  const canCopy = Boolean(session?.user) || shareData.viewerAuthenticated;
 
   const renderUnavailableMessage = () => {
     if (songset.renderState === "unrendered") {
@@ -432,6 +475,25 @@ export default function SharePage() {
                 {t("control.startWorship")}
               </Button>
             )}
+          </div>
+        )}
+
+        {canCopy && (
+          <div className="w-full max-w-xs mx-auto">
+            <Button
+              variant="outline"
+              className="w-full gap-2"
+              onClick={handleCopy}
+              disabled={isCloning}
+              data-testid="copy-songset-button"
+            >
+              {isCloning ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Copy className="size-4" />
+              )}
+              {isCloning ? t("share.copying") : t("share.copy")}
+            </Button>
           </div>
         )}
       </main>

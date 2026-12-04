@@ -9,6 +9,7 @@ import {
   createR2ClientFromEnv,
 } from "@/lib/r2/client";
 import { getSongsetPublicView } from "@/lib/db/songsets";
+import { findActiveShare } from "@/lib/share-access";
 import { getClientIp, hashIp, enforceRateLimit } from "@/lib/rate-limit";
 
 const NO_CACHE_HEADERS = {
@@ -55,22 +56,21 @@ export async function GET(
       );
     }
 
-    const share = await db.query.songsetShares.findFirst({
-      where: eq(songsetShares.token, token),
-    });
+    const access = await findActiveShare(token);
 
-    if (!share) {
+    if (access.kind === "not-found") {
       return NextResponse.json({ error: "Share not found" }, { status: 404, headers: NO_CACHE_HEADERS });
     }
 
-    if (share.revokedAt) {
+    if (access.kind === "revoked") {
       return NextResponse.json({ error: "This share link has been revoked" }, { status: 410, headers: NO_CACHE_HEADERS });
     }
 
-    if (share.expiresAt && share.expiresAt < new Date()) {
+    if (access.kind === "expired") {
       return NextResponse.json({ error: "This share link has expired" }, { status: 410, headers: NO_CACHE_HEADERS });
     }
 
+    const share = access.share;
     const shareType = share.renderJobId !== null ? "renderJob" : "songset";
 
     // Session-gated Lyrics Feedback (issue #218): the route sees cookies, so
