@@ -31,7 +31,7 @@ The Android app reads its API base URL from Gradle properties in
 ```properties
 sow.apiBaseUrl.debug=https://app.streamofworship.com
 sow.apiBaseUrl.staging=https://staging.streamofworship.local
-sow.apiBaseUrl.release=https://app.streamofworship.local
+sow.apiBaseUrl.release=https://app.streamofworship.com
 ```
 
 Override these per command when needed:
@@ -86,14 +86,16 @@ To target a local webapp instead:
 - Android emulator: `-Psow.apiBaseUrl.debug=http://10.0.2.2:8080` (`10.0.2.2` is
   the emulator's alias for the host loopback and does not resolve on physical
   devices).
-- Physical device over USB: keep the property at `http://localhost:8080` and run
-  `adb reverse tcp:8080 tcp:8080`, or use your computer's LAN IP, for example
-  `-Psow.apiBaseUrl.debug=http://192.168.1.25:8080`. The device and computer must
-  be on the same subnet.
+- Physical device over USB: run `adb reverse tcp:8080 tcp:8080` and override the
+  URL with `-Psow.apiBaseUrl.debug=http://127.0.0.1:8080` (the property must be
+  passed explicitly; the default is the deployed origin). Alternatively use your
+  computer's LAN IP, for example `-Psow.apiBaseUrl.debug=http://192.168.1.25:8080`;
+  the device and computer must then be on the same subnet.
 - The local `dev:https` script serves HTTPS only, with a `mkcert` certificate
-  whose SANs are `localhost`/`127.0.0.1`/`0.0.0.0`. A physical device will
-  reject it unless the mkcert CA is installed as a user certificate, so prefer
-  `dev` (plain HTTP) or the deployed origin.
+  whose SANs are `localhost`/`127.0.0.1`/`0.0.0.0`. Apps targeting Android 7+
+  ignore user-installed CAs unless a `networkSecurityConfig` opts in with
+  `<certificates src="user" />`, and this app ships no such config, so a physical
+  device cannot use `dev:https`. Use plain `dev` (HTTP) or the deployed origin.
 - HTTPS tunnel or staging backend: point the matching Gradle property at the
   tunnel or staging URL.
 
