@@ -2109,6 +2109,9 @@ export function ArrangementEditorSheet({
   /** Back to read-only without closing: drops every transient editing session. */
   const exitArrange = useCallback(() => {
     setSaveError(null);
+    // A clean exit keeps the draft but not its history: leaving with no
+    // pending changes must not let a later Edit + Undo resurrect them.
+    setHistory([]);
     closeBoundsEditor();
     setAddDialogOpen(false);
     preview.stop();
