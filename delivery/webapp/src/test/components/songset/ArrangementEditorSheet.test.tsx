@@ -1395,6 +1395,29 @@ describe("ArrangementEditorSheet", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
+  it("Done after manually restoring the saved order clears undo history for the next session", async () => {
+    renderSheet();
+
+    // Duplicate a step, then remove the duplicate: the draft is back at the
+    // saved order with no pending changes, but the history is not empty.
+    fireEvent.click(screen.getByTestId("arrangement-duplicate-1"));
+    expect(draftSectionIndices()).toEqual(["0", "1", "1", "2"]);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/unsaved/i);
+    fireEvent.click(screen.getByTestId("arrangement-remove-2"));
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Suggested arrangement$/);
+
+    fireEvent.click(screen.getByTestId("arrangement-done"));
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument());
+
+    // A fresh session starts with nothing to undo: the previous session's
+    // edits cannot reappear and make the draft dirty.
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
+    expect(screen.getByTestId("arrangement-undo")).toBeDisabled();
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Suggested arrangement$/);
+  });
+
   it("Done with edits asks to discard, and Discard restores the saved order in place", async () => {
     const onOpenChange = vi.fn();
     const onSave = vi.fn().mockResolvedValue(undefined);
