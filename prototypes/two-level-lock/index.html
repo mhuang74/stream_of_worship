@@ -1,0 +1,1438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-level lock — prototype</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1c1f;
+    --muted: #5c636e;
+    --border: #e2e5ea;
+    --surface: #f6f7f9;
+    --primary: #1a5fb4;
+    --primary-weak: #e8f0fb;
+    --amber: #b45309;
+    --amber-bg: #fdf3e3;
+    --amber-border: #f0d3a8;
+    --green: #0f7b3f;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--surface);
+    color: var(--fg);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Noto Sans", "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  }
+  body[data-sheet="open"] { overflow: hidden; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  input { font: inherit; color: inherit; }
+  svg { display: block; }
+
+  /* ---------- page (390px phone frame) ---------- */
+  .page { width: 100%; max-width: 390px; margin: 0 auto; padding: 14px 14px 116px; }
+  .page-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+  .page-title { font-size: 18px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+  .page-sub { color: var(--muted); font-size: 11px; margin: 2px 0 0; }
+  .head-tools { margin-left: auto; flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+  .render-btn {
+    height: 30px; padding: 0 12px; border-radius: 8px;
+    background: var(--primary); color: #fff; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .render-stale {
+    display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px;
+    border-radius: 20px; border: 1px solid var(--amber-border); background: var(--amber-bg);
+    color: var(--amber); font-size: 9.5px; font-weight: 700; letter-spacing: .02em;
+  }
+  .render-stale[hidden] { display: none; }
+
+  .list-head {
+    display: flex; align-items: center; gap: 8px; margin: 0 0 7px;
+    font-size: 9.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted);
+  }
+  .list-head .head-note { letter-spacing: 0; text-transform: none; font-weight: 600; }
+  .list-head .spacer { flex: 1; }
+  .head-btn {
+    height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 10.5px; font-weight: 600; color: var(--fg);
+    letter-spacing: 0; text-transform: none; display: inline-flex; align-items: center; gap: 5px;
+  }
+
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .song-row { display: flex; align-items: center; gap: 9px; padding: 10px 11px; background: var(--bg); will-change: transform; }
+  .song-row.dragging { z-index: 4; box-shadow: 0 6px 18px rgba(12,14,17,.16); border-radius: 9px; background: #fcfdff; position: relative; }
+  .song-grip {
+    flex: none; width: 24px; height: 34px; margin-left: -4px; color: #a8b0bb;
+    display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none;
+  }
+  .song-grip:active { cursor: grabbing; }
+  .item-num { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; width: 12px; flex: none; }
+  .item-body { min-width: 0; flex: 1; }
+  .item-title { font-size: 13.5px; font-weight: 600; }
+  .item-meta { color: var(--muted); font-size: 10.5px; margin-top: 1px; }
+  .item-hint { color: var(--muted); font-size: 9.5px; margin-top: 3px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 6px;
+    border-radius: 20px; font-size: 9.5px; font-weight: 600; letter-spacing: .02em;
+    border: 1px solid var(--border); color: var(--muted); background: var(--bg);
+  }
+  .badge.arranged { color: var(--primary); border-color: #c9dcf5; background: var(--primary-weak); }
+  .badge.stale { color: var(--amber); border-color: var(--amber-border); background: var(--amber-bg); }
+  .item-badges { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+  .row-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .row-btn {
+    height: 32px; padding: 0 11px; border: 1px solid var(--border); border-radius: 7px;
+    background: var(--bg); font-size: 11.5px; font-weight: 600; color: var(--fg);
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .row-btn.primary { border-color: var(--primary); color: var(--primary); }
+
+  .junction { display: flex; align-items: center; gap: 9px; padding: 8px 11px; background: #fbfcfd; }
+  .song-row + .junction, .junction + .song-row { border-top: 1px solid var(--border); }
+  .junction-line { width: 1px; height: 22px; background: var(--border); margin-left: 5px; flex: none; }
+  .junction-body { min-width: 0; flex: 1; }
+  .junction-title { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .junction-meta { color: var(--muted); font-size: 10px; margin-top: 1px; display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  .junction[data-stale="true"] .junction-title { color: var(--muted); }
+  .junction-stale-note { color: var(--amber); font-size: 10px; }
+  .junction-meta .in-use { color: var(--green); font-weight: 600; }
+
+  /* ---------- gate card (variant 3) ---------- */
+  .gate {
+    border: 1px solid var(--amber-border); background: var(--amber-bg); border-radius: 10px;
+    padding: 11px 12px; margin: 0 0 8px;
+  }
+  .gate-title { font-size: 12.5px; font-weight: 700; color: #7c3d05; }
+  .gate-body { color: #7c3d05; font-size: 10.5px; margin-top: 4px; line-height: 1.45; }
+  .gate-list { margin: 7px 0 0; padding-left: 15px; color: var(--fg); font-size: 10.5px; line-height: 1.5; }
+  .gate-list li { margin: 1px 0; }
+  .gate-actions { display: flex; gap: 7px; margin-top: 10px; }
+  .gate-btn { flex: 1; height: 32px; border-radius: 8px; border: 1px solid var(--amber-border); background: var(--bg); font-size: 11.5px; font-weight: 600; }
+  .gate-btn.solid { background: var(--amber); border-color: var(--amber); color: #fff; }
+
+  /* ---------- sheet ---------- */
+  .backdrop {
+    position: fixed; inset: 0; background: rgba(12, 14, 17, .38); opacity: 0;
+    transition: opacity 200ms ease; pointer-events: none; z-index: 20;
+  }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: fixed; bottom: 0; left: 50%; z-index: 21;
+    width: min(390px, 100%); margin-left: calc(min(390px, 100%) / -2);
+    height: 94dvh; max-height: 94dvh;
+    background: var(--bg); border-radius: 18px 18px 0 0;
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 -8px 30px rgba(12, 14, 17, .16);
+    transform: translateY(104%); transition: transform 220ms cubic-bezier(.32,.72,0,1);
+  }
+  .sheet.open { transform: translateY(0); }
+  .sheet-head { padding: 12px 14px 9px; border-bottom: 1px solid var(--border); flex: none; }
+  .sheet-title { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+  .sheet-desc { color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+  .sheet-head-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); margin-right: auto; }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+  .status[data-dirty="true"] .status-dot { background: #e0a53a; }
+  .status[data-dirty="true"] { color: var(--amber); }
+  .head-btn.small { height: 26px; font-size: 10.5px; color: var(--muted); padding: 0 8px; }
+  /* variant 1: a plain text button with the weight of the meta text */
+  .text-btn { font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 2px; }
+  .text-btn:hover { color: var(--fg); }
+  .readonly-label { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+    border-radius: 20px; font-size: 10.5px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  }
+  .chip.arranging { color: var(--amber); border-color: var(--amber-border); background: var(--amber-bg); }
+
+  .sheet-body { flex: 1; overflow-y: auto; padding: 10px 14px 12px; -webkit-overflow-scrolling: touch; }
+  .banner {
+    display: flex; gap: 7px; padding: 8px 9px; border-radius: 8px; margin-bottom: 9px;
+    background: var(--amber-bg); border: 1px solid var(--amber-border);
+    color: #7c3d05; font-size: 10.5px; line-height: 1.4;
+  }
+  .banner svg { flex: none; margin-top: 1px; color: var(--amber); }
+  .banner strong { font-weight: 600; }
+  .section-label {
+    display: flex; align-items: center; gap: 6px; margin: 2px 0 7px;
+    font-size: 9.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted);
+  }
+  .section-count { color: var(--muted); font-weight: 600; letter-spacing: 0; text-transform: none; }
+
+  .steps { display: flex; flex-direction: column; gap: 8px; }
+  .step {
+    position: relative; display: flex; align-items: center; gap: 9px; padding: 9px 10px;
+    border: 1px solid var(--border); border-radius: 9px; background: var(--bg);
+    will-change: transform;
+  }
+  .step[data-arrange="true"] { touch-action: none; }
+  .step.dragging { z-index: 4; box-shadow: 0 6px 18px rgba(12,14,17,.16); border-color: #c9dcf5; background: #fcfdff; }
+  .step-num { flex: none; width: 22px; height: 30px; margin-left: -4px; display: flex; align-items: center;
+              justify-content: center; color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .grip { flex: none; color: #a8b0bb; display: flex; align-items: center; justify-content: center;
+          width: 22px; height: 30px; margin-left: -4px; cursor: grab; touch-action: none; }
+  .grip:active { cursor: grabbing; }
+  .step-main { min-width: 0; flex: 1; }
+  .step-label { font-size: 12.5px; font-weight: 600; text-transform: capitalize; }
+  .step-range { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .step-lyric { color: var(--muted); font-size: 10.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step-tools { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
+  .step-tool-row { display: flex; gap: 2px; }
+  .mini-btn {
+    height: 21px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 9.5px; font-weight: 700; letter-spacing: .01em; color: var(--muted);
+    display: inline-flex; align-items: center; gap: 3px;
+  }
+  .mini-btn.on { border-color: #c9dcf5; background: var(--primary-weak); color: var(--primary); }
+  .icon-btn {
+    width: 26px; height: 26px; border-radius: 6px; display: flex; align-items: center;
+    justify-content: center; color: var(--muted);
+  }
+  .icon-btn:hover { background: var(--surface); color: var(--fg); }
+  .empty-steps { color: var(--muted); font-size: 11.5px; padding: 12px 0; }
+  .add-btn {
+    margin-top: 9px; width: 100%; height: 32px; border: 1px dashed var(--border); border-radius: 8px;
+    color: var(--muted); font-size: 11.5px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  .bounds-panel {
+    margin-top: 8px; border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; background: #fbfcfd;
+  }
+  .bounds-row { display: flex; align-items: center; gap: 6px; }
+  .bounds-row label { font-size: 10px; color: var(--muted); font-weight: 600; }
+  .bounds-row input { width: 58px; height: 26px; border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; font-size: 11px; }
+  .bounds-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .bounds-actions .gate-btn { height: 28px; font-size: 11px; }
+
+  .review-active {
+    display: flex; align-items: center; gap: 6px; margin: 9px 0 0; padding: 7px 9px;
+    border-radius: 8px; background: var(--primary-weak); border: 1px solid #c9dcf5;
+    color: var(--primary); font-size: 10.5px; font-weight: 600;
+  }
+
+  .audition { margin-top: 10px; border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; background: #fbfcfd; }
+  .audition-row { display: flex; align-items: center; gap: 8px; }
+  .play-btn {
+    width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: #fff;
+    display: flex; align-items: center; justify-content: center; flex: none;
+  }
+  .stop-btn {
+    width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg);
+    color: var(--muted); display: flex; align-items: center; justify-content: center; flex: none;
+  }
+  .audition-label { font-size: 11.5px; font-weight: 600; }
+  .audition-time { margin-left: auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .progress { height: 3px; border-radius: 2px; background: var(--border); margin-top: 8px; overflow: hidden; }
+  .progress > span { display: block; height: 100%; width: 0%; background: var(--primary); }
+  .audition-note { color: var(--muted); font-size: 9.5px; margin-top: 6px; }
+
+  .sheet-foot { flex: none; border-top: 1px solid var(--border); padding: 10px 14px 14px; display: flex; gap: 8px; }
+  .foot-btn {
+    flex: 1; height: 38px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 13px; font-weight: 600; color: var(--fg);
+  }
+  .foot-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+  /* ---------- dialog + toast ---------- */
+  .dialog-wrap { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: 22px; }
+  .dialog-wrap[hidden] { display: none; }
+  .dialog-scrim { position: absolute; inset: 0; background: rgba(12,14,17,.46); }
+  .dialog {
+    position: relative; width: 100%; max-width: 330px; background: var(--bg); border-radius: 13px;
+    padding: 16px; box-shadow: 0 18px 44px rgba(12,14,17,.28);
+  }
+  .dialog-title { font-size: 14.5px; font-weight: 600; }
+  .dialog-body { color: var(--muted); font-size: 11.5px; margin-top: 6px; line-height: 1.45; }
+  .dialog-list { margin: 8px 0 0; padding-left: 16px; color: var(--fg); font-size: 11px; line-height: 1.5; }
+  .dialog-list li { margin: 2px 0; }
+  .dialog-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .dialog-btn { flex: 1; height: 34px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); font-size: 12px; font-weight: 600; }
+  .dialog-btn.danger { background: var(--amber); border-color: var(--amber); color: #fff; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 62px; transform: translate(-50%, 14px); z-index: 60;
+    max-width: calc(100% - 24px); padding: 9px 13px; border-radius: 9px;
+    background: #1f2329; color: #fff; font-size: 11.5px; font-weight: 600;
+    opacity: 0; transition: opacity 180ms ease, transform 180ms ease; pointer-events: none;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast svg { color: #7ee2a8; flex: none; }
+
+  /* ---------- implementation note ---------- */
+  .note {
+    margin: 16px 0 0; padding: 11px 12px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: var(--radius); color: var(--muted); font-size: 10.5px; line-height: 1.5;
+  }
+  .note h2 { font-size: 10px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+  .note ul { margin: 0; padding-left: 15px; }
+  .note li { margin: 3px 0; }
+  .note code { font-size: 9.5px; background: var(--surface); padding: 0 3px; border-radius: 3px; }
+  .note table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 9.5px; }
+  .note th, .note td { text-align: left; vertical-align: top; padding: 3px 4px; border-top: 1px solid var(--border); }
+  .note th { color: var(--fg); font-weight: 600; }
+
+  /* ---------- variant switcher (prototype chrome, hidden while recording) ---------- */
+  .switcher {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 70;
+    display: flex; gap: 6px; justify-content: center; padding: 8px;
+    background: #1f2329;
+  }
+  .switcher a {
+    color: #cfd6e0; text-decoration: none; font-size: 11px; font-weight: 600;
+    padding: 5px 10px; border-radius: 6px;
+  }
+  .switcher a[aria-current="true"] { background: #3a414b; color: #fff; }
+  /* The sheet owns the bottom edge while it is open: a switcher link on top of a
+     footer button would swallow the tap. */
+  body[data-record="1"] .switcher,
+  body[data-sheet="open"] .switcher,
+  body[data-modal="1"] .switcher { display: none; }
+  body[data-record="1"] .page { padding-bottom: 24px; }
+</style>
+</head>
+<body data-variant="1" data-record="0" data-sheet="closed">
+  <div id="app"></div>
+  <nav class="switcher" id="switcher">
+    <a href="?variant=1" data-testid="variant-1">1 · absence</a>
+    <a href="?variant=2" data-testid="variant-2">2 · named states</a>
+    <a href="?variant=3" data-testid="variant-3">3 · impact first</a>
+  </nav>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---------------------------------------------------------------- data
+  // Junctions are never stored: they are derived from the item order, exactly
+  // as resolveGlueJunctions does (delivery/webapp/src/lib/glue/resolve.ts).
+  var SONGSET = {
+    title: "Hope & Grace Set 2",
+    subtitle: "3 songs · 11:21",
+    items: [
+      {
+        id: "i1", title: "最珍貴的角落", key: "D", bpm: 72, arranged: "4:12", seconds: 252,
+        steps: [
+          { id: "i1v1", label: "verse 1", range: "0:14–1:06", bounds: [14, 66], lyric: "我一生 最美的時刻 是與祢相遇" },
+          { id: "i1c1", label: "chorus", range: "1:06–1:58", bounds: [66, 118], lyric: "最珍貴的角落 是祢給我的位置" }
+        ]
+      },
+      {
+        id: "i2", title: "全然向祢", key: "A", bpm: 68, arranged: "3:48", seconds: 228,
+        steps: [
+          { id: "i2v", label: "verse", range: "0:08–0:52", bounds: [8, 52], lyric: "我全心 全意 全然向祢" },
+          { id: "i2c1", label: "chorus 1", range: "0:52–1:34", bounds: [52, 94], lyric: "祢是我 一生的倚靠" },
+          { id: "i2c2", label: "chorus 2", range: "1:34–2:16", bounds: [94, 136], lyric: "願我一生 都獻給祢" }
+        ]
+      },
+      {
+        id: "i3", title: "甦醒", key: "G", bpm: 76, arranged: "3:21", seconds: 201,
+        steps: [
+          { id: "i3c", label: "chorus", range: "0:10–0:58", bounds: [10, 58], lyric: "甦醒我靈 再次燃燒" },
+          { id: "i3v", label: "verse", range: "0:58–1:44", bounds: [58, 104], lyric: "祢的愛 從未離開" }
+        ]
+      }
+    ]
+  };
+
+  var COPY = {
+    inUse: "In use",
+    stale: "Stale",
+    off: "Off",
+    noTake: "No transition yet",
+    reasonRePaired: "re-paired with a different song",
+    reasonArrangement: "its arrangement changed",
+    reasonNoTake: "no Generated Transition yet",
+    saved: "Saved",
+    dirty: "Unsaved changes",
+    behindTheSet: "now ends the set",
+    close: "Close",
+    save: "Save",
+    edit: "Edit",
+    done: "Done",
+    editArrangement: "Edit arrangement",
+    chipViewing: "Viewing",
+    chipArranging: "Arranging",
+    readonlyLabel: "Read-only",
+    reorderHint: "Drag to reorder",
+    reorderArm: "Reorder songs",
+    gateArrangeTitle: "Arrange this song?",
+    gateReorderTitle: "Reorder the songs?",
+    dirtyTitle: "Discard arrangement changes?",
+    dirtyBody: "This Song Arrangement has unsaved changes.",
+    dirtyKeep: "Keep editing",
+    dirtyDiscard: "Discard",
+    toastSaved: "Arrangement saved · {n} Generated Transitions are stale",
+    toastReorder: "Song order saved · {n} Generated Transitions are stale"
+  };
+
+  // --------------------------------------------------------------- icons
+  function svg(paths, size, w) {
+    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="currentColor" stroke-width="' + (w || 2) + '" stroke-linecap="round" ' +
+      'stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";
+  }
+  var ICON = {
+    grip: function (s) {
+      return svg('<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>', s || 15);
+    },
+    play: function (s) { return svg('<path d="M8 5.5 18 12 8 18.5Z" fill="currentColor" stroke="none"/>', s || 11); },
+    stop: function (s) { return svg('<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>', s || 10); },
+    plus: function (s) { return svg('<path d="M12 5v14M5 12h14"/>', s || 12); },
+    copy: function (s) { return svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>', s || 12); },
+    trash: function (s) { return svg('<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/>', s || 12); },
+    reset: function (s) { return svg('<path d="M3 12a9 9 0 1 0 3.2-6.9"/><path d="M3 4v5h5"/>', s || 11); },
+    undo: function (s) { return svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>', s || 11); },
+    bounds: function (s) { return svg('<path d="M4 6v12M20 6v12M4 12h16"/><path d="M8 9l-3 3 3 3M16 9l3 3-3 3"/>', s || 11); },
+    alert: function (s) { return svg('<path d="M12 8v5"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/><path d="M10.3 3.9 2.6 17.3A2 2 0 0 0 4.3 20.3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>', s || 12); },
+    check: function (s) { return svg('<path d="M20 6 9 17l-5-5"/>', s || 13); }
+  };
+
+  // --------------------------------------------------------------- state
+  var params = new URLSearchParams(location.search);
+  var VARIANT = params.get("variant") || "1";
+  if (["1", "2", "3"].indexOf(VARIANT) < 0) VARIANT = "1";
+  var RECORD = params.get("record") === "1";
+
+  function itemById(id) {
+    for (var i = 0; i < SONGSET.items.length; i++) if (SONGSET.items[i].id === id) return SONGSET.items[i];
+    return null;
+  }
+  function cloneSteps(steps) {
+    return steps.map(function (s) {
+      return { id: s.id, label: s.label, range: s.range, bounds: s.bounds.slice(), lyric: s.lyric };
+    });
+  }
+
+  var state = {
+    variant: VARIANT,
+    order: SONGSET.items.map(function (i) { return i.id; }),
+    saved: {},                  // itemId -> [step] (persisted Song Arrangement)
+    draft: {},                  // itemId -> [step] (live edit)
+    initial: {},                // itemId -> [step] (page-load, for Reset)
+    history: {},                // itemId -> [ [step] ] (Undo)
+    takes: {},                  // junctionId -> stored Glue Take
+    glue: {},                   // itemId -> Generated Transition selected (Use / Turn off)
+    sheet: { open: false, itemId: null, mode: "view" },
+    gateA: false,
+    gateB: false,
+    arrangeArmed: false,        // variant 3, session-scoped
+    reorderArmed: false,        // variant 3, session-scoped
+    pendingDrop: null,          // { fromIndex, toIndex } awaiting confirmation
+    dirtyDialog: false,
+    boundsEdit: null,           // stepId with the bounds panel open
+    review: null,               // { stepId, label, nextLabel }
+    audition: { playing: false, t: 0, total: 0 },
+    renderStale: false,
+    toast: null
+  };
+
+  SONGSET.items.forEach(function (item) {
+    state.saved[item.id] = cloneSteps(item.steps);
+    state.draft[item.id] = cloneSteps(item.steps);
+    state.initial[item.id] = cloneSteps(item.steps);
+    state.history[item.id] = [];
+    state.glue[item.id] = true;
+  });
+
+  // A Glue Take is stored per Songset Item (the `from` side), not per position,
+  // so an item that is currently last keeps the take it earned while it still
+  // had a successor. 甦醒 carries one; it is dormant until 甦醒 gains a successor.
+  function rawPairKey(fromId, toId) {
+    return fromId + "|" + toId + "|" + rangeKey(fromId) + "|" + rangeKey(toId);
+  }
+  function rangeKey(itemId) {
+    return state.saved[itemId].map(function (s) { return s.range; }).join(",");
+  }
+  function seedTake(fromId, toId) {
+    state.takes["j" + fromId] = {
+      fromId: fromId, toId: toId, pairKey: rawPairKey(fromId, toId), beats: 4
+    };
+  }
+  seedTake("i1", "i2");
+  seedTake("i2", "i3");
+  seedTake("i3", "i2");   // dormant: 甦醒 is last in the set right now
+
+  // ------------------------------------------------------ derived domain
+  /** Boundaries of an order: j<fromItemId> for every item that has a next. */
+  function boundariesOf(order) {
+    var out = [];
+    for (var i = 0; i < order.length - 1; i++) {
+      out.push({ id: "j" + order[i], fromId: order[i], toId: order[i + 1] });
+    }
+    return out;
+  }
+  function edgeKey(fromId, toId) { return fromId + "|" + toId; }
+
+  /** fresh | stale(reason) | none — take compared against the derived boundary. */
+  function junctionState(boundary) {
+    var take = state.takes[boundary.id];
+    if (!take) return { kind: "none", reason: COPY.reasonNoTake };
+    if (take.pairKey === rawPairKey(boundary.fromId, boundary.toId)) return { kind: "fresh" };
+    var rePaired = take.fromId !== boundary.fromId || take.toId !== boundary.toId;
+    return { kind: "stale", reason: rePaired ? COPY.reasonRePaired : COPY.reasonArrangement };
+  }
+
+  /** Boundaries adjacent to an item in the current order (incoming + outgoing). */
+  function adjacentBoundaries(itemId) {
+    return boundariesOf(state.order).filter(function (b) {
+      return b.fromId === itemId || b.toId === itemId;
+    });
+  }
+
+  /**
+   * The boundaries a reorder to `proposed` actually changes:
+   *  - every boundary of the proposed order whose take is not fresh (a boundary
+   *    that survives untouched is omitted);
+   *  - every boundary of the current order the proposal dissolves.
+   */
+  function affectedBoundaries(proposed) {
+    var before = boundariesOf(state.order);
+    var after = boundariesOf(proposed);
+    var afterKeys = {};
+    after.forEach(function (b) { afterKeys[edgeKey(b.fromId, b.toId)] = true; });
+    var out = [];
+    after.forEach(function (b) {
+      var st = junctionState(b);
+      if (st.kind === "fresh") return;
+      out.push({ fromId: b.fromId, toId: b.toId, reason: st.reason });
+    });
+    before.forEach(function (b) {
+      if (afterKeys[edgeKey(b.fromId, b.toId)]) return;
+      var to = itemById(b.toId);
+      var nowLast = proposed.indexOf(b.toId) === proposed.length - 1;
+      out.push({
+        fromId: b.fromId, toId: b.toId,
+        reason: nowLast ? to.title + " " + COPY.behindTheSet
+                        : to.title + " is " + COPY.reasonRePaired
+      });
+    });
+    return out;
+  }
+
+  function arrayMove(list, from, to) {
+    var next = list.slice();
+    var moved = next.splice(from, 1)[0];
+    next.splice(to, 0, moved);
+    return next;
+  }
+
+  function itemTitle(id) { return itemById(id).title; }
+  function boundaryText(b) { return itemTitle(b.fromId) + " → " + itemTitle(b.toId); }
+
+  function isDirty(itemId) {
+    var a = state.draft[itemId].map(function (s) { return s.id; }).join(",");
+    var b = state.saved[itemId].map(function (s) { return s.id; }).join(",");
+    if (a !== b) return true;
+    for (var i = 0; i < state.draft[itemId].length; i++) {
+      if (state.draft[itemId][i].range !== state.saved[itemId][i].range) return true;
+    }
+    return false;
+  }
+  function stepOrder(itemId) {
+    return state.draft[itemId].map(function (s) { return s.id; }).join(",");
+  }
+  function activeArrangement(itemId) {
+    // The sheet shows the draft while it is open in arrange mode, else the saved
+    // Song Arrangement. Junction staleness always reads the saved arrangement.
+    if (state.sheet.open && state.sheet.itemId === itemId && state.sheet.mode === "arrange") {
+      return state.draft[itemId];
+    }
+    return state.saved[itemId];
+  }
+
+  function fmtElapsed(t) {
+    var m = Math.floor(t / 60);
+    var s = Math.floor(t % 60);
+    var tenths = Math.floor((t * 10) % 10);
+    return m + ":" + (s < 10 ? "0" + s : s) + "." + tenths;
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+
+  // -------------------------------------------------------------- render
+  var app = document.getElementById("app");
+
+  function render() {
+    app.innerHTML = renderPage() + renderSheet() + renderDialogs() + renderToast();
+    document.body.dataset.variant = state.variant;
+    document.body.dataset.sheet = state.sheet.open ? "open" : "closed";
+    document.body.dataset.modal = state.pendingDrop || state.dirtyDialog ? "1" : "0";
+    var list = document.getElementById("step-list");
+    if (list) attachStepDrag(list);
+    attachSongDrag();
+    syncSwitcher();
+    syncAuditionDom();
+  }
+
+  function syncSwitcher() {
+    var links = document.querySelectorAll(".switcher a");
+    for (var i = 0; i < links.length; i++) {
+      var v = new URL(links[i].href).searchParams.get("variant");
+      if (v === state.variant) links[i].setAttribute("aria-current", "true");
+      else links[i].removeAttribute("aria-current");
+    }
+  }
+
+  // ----------------------------------------------------------- page frame
+  function renderPage() {
+    var v = state.variant;
+    var html = '<main class="page">';
+    html += '<div class="page-head"><div><h1 class="page-title">' + esc(SONGSET.title) +
+      '</h1><p class="page-sub">' + esc(SONGSET.subtitle) + "</p></div>" +
+      '<div class="head-tools"><button class="render-btn" data-testid="render">' + ICON.play(11) +
+      "Render</button>" +
+      '<span class="render-stale" data-testid="render-stale"' + (state.renderStale ? "" : " hidden") +
+      ">" + ICON.alert(9) + "Render out of date</span></div></div>";
+
+    html += '<div class="list-head"><span>Sequence</span>' +
+      '<span class="head-note section-count">' + state.order.length + " items</span>" +
+      '<span class="spacer"></span>';
+    if (v === "3" && !state.reorderArmed && !state.gateB) {
+      html += '<button class="head-btn" data-action="arm-reorder" data-testid="arm-reorder">' +
+        ICON.grip(11) + COPY.reorderArm + "</button>";
+    }
+    html += "</div>";
+
+    if (v === "3" && state.gateB) {
+      html += renderGateReorder();
+    } else {
+      html += '<div class="card" data-testid="song-list" data-order="' + state.order.join(",") + '">';
+      state.order.forEach(function (itemId, index) {
+        html += renderSongRow(itemId, index);
+        var boundary = boundariesOf(state.order)[index];
+        if (boundary) html += renderJunction(boundary);
+      });
+      html += "</div>";
+    }
+
+    html += renderNote();
+    html += "</main>";
+    return html;
+  }
+
+  function renderSongRow(itemId, index) {
+    var item = itemById(itemId);
+    var v = state.variant;
+    var grips = v === "3" ? state.reorderArmed : true;
+    var html = '<div class="song-row" data-song-row="' + itemId + '" data-testid="song-' + itemId + '">';
+    if (grips) {
+      html += '<span class="song-grip" data-song-grip data-testid="song-grip-' + itemId + '" ' +
+        'role="button" tabindex="0" aria-label="Reorder song ' + (index + 1) + '">' + ICON.grip(15) + "</span>";
+    } else {
+      html += '<span class="item-num">' + (index + 1) + "</span>";
+    }
+    html += '<div class="item-body"><div class="item-title">' + esc(item.title) + "</div>" +
+      '<div class="item-meta">' + esc(item.key + " · " + item.bpm + " BPM · " + item.arrangedSpan) + "</div>" +
+      '<div class="item-badges"><span class="badge arranged">Arranged</span></div>';
+    if (v === "2") {
+      html += '<div class="item-hint" data-testid="reorder-hint">' + COPY.reorderHint + "</div>";
+    }
+    html += "</div>";
+    html += '<div class="row-actions"><button class="row-btn' + (v === "1" ? " primary" : "") +
+      '" data-action="open-sheet" data-item="' + itemId + '" data-testid="arrange-' + itemId + '">Arrange</button></div>';
+    html += "</div>";
+    return html;
+  }
+
+  function renderJunction(boundary) {
+    var st = junctionState(boundary);
+    var enabled = state.glue[boundary.fromId];
+    var stale = st.kind === "stale";
+    var stateText;
+    if (!enabled) {
+      stateText = '<span class="badge">' + COPY.off + "</span>";
+    } else if (st.kind === "fresh") {
+      stateText = '<span class="in-use">' + COPY.inUse + "</span>";
+    } else if (st.kind === "stale") {
+      stateText = '<span class="badge stale">' + COPY.stale + "</span>" +
+        '<span class="junction-stale-note">' + esc(st.reason) + "</span>";
+    } else {
+      stateText = '<span class="badge">' + COPY.noTake + "</span>";
+    }
+    return '<div class="junction" data-testid="junction-' + boundary.id + '" data-junction="' + boundary.id +
+      '" data-stale="' + (stale ? "true" : "false") + '" data-state="' + st.kind + '">' +
+      '<span class="junction-line"></span><div class="junction-body">' +
+      '<div class="junction-title">' + esc(boundaryText(boundary)) + "</div>" +
+      '<div class="junction-meta">4 beats · ' + stateText + "</div>" +
+      "</div></div>";
+  }
+
+  // ------------------------------------------------------- gate cards (v3)
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+  function renderGateReorder() {
+    var boundaries = boundariesOf(state.order);
+    return '<div class="gate" data-testid="gate-card" data-gate="reorder">' +
+      '<div class="gate-title">' + COPY.gateReorderTitle + "</div>" +
+      '<div class="gate-body">Reordering songs changes which songs meet. ' +
+      plural(boundaries.length, "Generated Transition becomes", "Generated Transitions become") +
+      " stale:</div>" +
+      '<ul class="gate-list">' + boundaries.map(function (b) {
+        return "<li>" + esc(boundaryText(b)) + " — goes stale if either song moves</li>";
+      }).join("") + "</ul>" +
+      '<div class="gate-actions">' +
+      '<button class="gate-btn" data-action="gate-reorder-cancel" data-testid="gate-reorder-cancel">Cancel</button>' +
+      '<button class="gate-btn solid" data-action="gate-reorder-confirm" data-testid="gate-reorder-confirm">Enable reordering</button>' +
+      "</div></div>";
+  }
+
+  function renderGateArrange(itemId) {
+    var junctions = adjacentBoundaries(itemId);
+    return '<div class="gate" data-testid="gate-card" data-gate="arrange">' +
+      '<div class="gate-title">' + COPY.gateArrangeTitle + "</div>" +
+      '<div class="gate-body">Arranging lets you reorder and delete Arrangement Steps. Saving will make ' +
+      plural(junctions.length, "Generated Transition", "Generated Transitions") +
+      " stale:</div>" +
+      '<ul class="gate-list">' + junctions.map(function (b) {
+        return "<li>" + esc(boundaryText(b)) + " — arrangement will change</li>";
+      }).join("") + "</ul>" +
+      '<div class="gate-actions">' +
+      '<button class="gate-btn" data-action="gate-arrange-cancel" data-testid="gate-arrange-cancel">Cancel</button>' +
+      '<button class="gate-btn solid" data-action="gate-arrange-confirm" data-testid="gate-arrange-confirm">Start arranging</button>' +
+      "</div></div>";
+  }
+
+  // -------------------------------------------------------------- sheet
+  function renderSheet() {
+    var open = state.sheet.open;
+    var itemId = state.sheet.itemId;
+    var item = itemId ? itemById(itemId) : null;
+    var mode = open ? state.sheet.mode : "closed";
+    var arranging = mode === "arrange";
+    var v = state.variant;
+
+    var html = '<div class="backdrop' + (open ? " open" : "") + '" data-action="backdrop"></div>';
+    html += '<section class="sheet' + (open ? " open" : "") + '" data-testid="sheet" data-mode="' + mode +
+      '" data-item="' + (itemId || "") + '" aria-hidden="' + (open ? "false" : "true") + '">';
+
+    // ---- header
+    html += '<div class="sheet-head">';
+    html += '<h2 class="sheet-title">' + esc(item ? item.title : "") + "</h2>";
+    html += '<div class="sheet-desc">' + esc(item
+      ? "Key " + item.key + " · " + item.bpm + " BPM · Arranged " + item.arranged : "") + "</div>";
+    html += '<div class="sheet-head-row">';
+    var dirty = item && arranging && isDirty(item.id);
+    html += '<span class="status" data-dirty="' + (dirty ? "true" : "false") + '" data-testid="sheet-status">' +
+      '<span class="status-dot"></span>' + (dirty ? COPY.dirty : COPY.saved) + "</span>";
+
+    // variant 2 names the mode with a chip
+    if (v === "2") {
+      html += '<span class="chip' + (arranging ? " arranging" : "") + '" data-testid="sheet-chip">' +
+        (arranging ? COPY.chipArranging : COPY.chipViewing) + "</span>";
+    }
+    // variant 3 names read-only access
+    if (v === "3" && !arranging) {
+      html += '<span class="readonly-label" data-testid="readonly-label">' + COPY.readonlyLabel + "</span>";
+    }
+    // Undo / Reset exist only where structural edits exist
+    if (arranging && item) {
+      html += '<button class="head-btn small" data-action="undo" data-testid="arrangement-undo"' +
+        (state.history[item.id].length ? "" : " disabled") + ">" + ICON.undo(11) + "Undo</button>" +
+        '<button class="head-btn small" data-action="reset" data-testid="arrangement-reset">' +
+        ICON.reset(11) + "Reset</button>";
+    }
+    // variant 1: the only affordance, a plain text button in the same slot
+    if (v === "1" && open) {
+      if (arranging) {
+        html += '<button class="text-btn" data-action="done" data-testid="arrangement-done">' + COPY.done + "</button>";
+      } else {
+        html += '<button class="text-btn" data-action="start-edit" data-testid="arrangement-edit">' + COPY.edit + "</button>";
+      }
+    }
+    html += "</div></div>";
+
+    // ---- body
+    html += '<div class="sheet-body">';
+
+    if (!open) {
+      html += "</div>";
+    } else if (v === "3" && state.gateA) {
+      html += renderGateArrange(itemId);
+      html += "</div>";
+    } else {
+      if (v === "2" && arranging) {
+        var nAdj = adjacentBoundaries(itemId).length;
+        html += '<div class="banner" data-testid="arrange-banner">' + ICON.alert(12) +
+          "<span><strong>Arranging. Saving changes the arrangement and makes " + nAdj +
+          " Generated Transition" + (nAdj === 1 ? "" : "s") + " stale.</strong></span></div>";
+      }
+      html += renderSteps(item, arranging);
+      if (arranging) {
+        html += '<button class="add-btn" data-action="add" data-testid="add-section">' + ICON.plus(12) +
+          "Add section</button>";
+      }
+      if (item && state.review) html += renderReview();
+      html += renderAudition(item);
+      html += "</div>";
+    }
+
+    // ---- footer
+    html += '<div class="sheet-foot">';
+    if (!open) {
+      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
+    } else if (arranging) {
+      if (v !== "1") {
+        html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
+      }
+      html += '<button class="foot-btn primary" data-action="save" data-testid="arrangement-save">' + COPY.save + "</button>";
+    } else if (v === "1") {
+      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
+    } else if (v === "2") {
+      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>" +
+        '<button class="foot-btn primary" data-action="start-edit" data-testid="arrangement-edit">' +
+        COPY.editArrangement + "</button>";
+    } else {
+      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>" +
+        '<button class="foot-btn primary" data-action="start-edit" data-testid="arrangement-edit">' + COPY.edit + "</button>";
+    }
+    html += "</div></section>";
+    return html;
+  }
+
+  function renderSteps(item, arranging) {
+    var steps = item ? activeArrangement(item.id) : [];
+    var html = '<div class="section-label"><span>Sequence</span>' +
+      '<span class="section-count" data-testid="step-count">' + steps.length +
+      (steps.length === 1 ? " Arrangement Step" : " Arrangement Steps") + "</span></div>";
+    html += '<div class="steps" id="step-list" data-testid="step-list" data-step-order="' +
+      (item ? steps.map(function (s) { return s.id; }).join(",") : "") + '" data-arrange="' +
+      (arranging ? "true" : "false") + '">';
+    if (steps.length === 0) {
+      html += '<div class="empty-steps">No Arrangement Steps left. Add a section to start again.</div>';
+    }
+    steps.forEach(function (step, index) {
+      html += '<div class="step" data-step="' + step.id + '" data-testid="step-' + step.id +
+        '" data-arrange="' + (arranging ? "true" : "false") + '">';
+      if (arranging) {
+        html += '<span class="grip" data-grip data-testid="grip-' + step.id + '" role="button" ' +
+          'tabindex="0" aria-label="Reorder Arrangement Step">' + ICON.grip(14) + "</span>";
+      } else {
+        html += '<span class="step-num" data-testid="step-num-' + step.id + '">' + (index + 1) + "</span>";
+      }
+      html += '<div class="step-main"><div class="step-label">' + esc(step.label) + "</div>" +
+        '<div class="step-range">' + esc(step.range) + "</div>" +
+        '<div class="step-lyric">' + esc(step.lyric) + "</div></div>";
+      html += '<div class="step-tools"><div class="step-tool-row">';
+      var isLast = index === steps.length - 1;
+      html += '<button class="mini-btn" data-action="review" data-step-id="' + step.id + '" ' +
+        'data-testid="review-' + step.id + '"' + (isLast ? " disabled" : "") + ">" + ICON.play(9) +
+        "Review transition</button>";
+      if (arranging) {
+        html += '<button class="icon-btn" data-action="duplicate" data-step-id="' + step.id + '" ' +
+          'data-testid="duplicate-' + step.id + '" aria-label="Duplicate Arrangement Step">' + ICON.copy(12) + "</button>" +
+          '<button class="icon-btn" data-action="remove" data-step-id="' + step.id + '" ' +
+          'data-testid="remove-' + step.id + '" aria-label="Remove Arrangement Step">' + ICON.trash(12) + "</button>";
+      }
+      html += "</div>";
+      // Generated Transition selection lives at the item's outgoing Junction, so
+      // it is offered once, on the last Step (production: one glue control per item).
+      if (isLast && item) {
+        var on = state.glue[item.id];
+        html += '<div class="step-tool-row"><button class="mini-btn' + (on ? " on" : "") +
+          '" data-action="glue-toggle" data-item="' + item.id + '" data-testid="glue-' + step.id + '">' +
+          "Generated Transition · " + (on ? "Use" : "Turn off") + "</button></div>";
+      }
+      if (arranging) {
+        html += '<div class="step-tool-row"><button class="mini-btn" data-action="bounds" data-step-id="' +
+          step.id + '" data-testid="bounds-' + step.id + '">' + ICON.bounds(10) + "Bounds</button></div>";
+      }
+      html += "</div></div>";
+      if (arranging && state.boundsEdit === step.id) {
+        html += '<div class="bounds-panel" data-testid="bounds-panel">' +
+          '<div class="bounds-row"><label>Start</label><input type="text" value="' + esc(step.bounds[0]) +
+          '" data-bounds="start"><label>End</label><input type="text" value="' + esc(step.bounds[1]) +
+          '" data-bounds="end"><span style="color:var(--muted);font-size:9.5px">seconds</span></div>' +
+          '<div class="bounds-actions">' +
+          '<button class="gate-btn" data-action="bounds-cancel" data-testid="bounds-cancel">Cancel</button>' +
+          '<button class="gate-btn solid" data-action="bounds-apply" data-step-id="' + step.id +
+          '" data-testid="bounds-apply">Apply</button></div></div>';
+      }
+    });
+    html += "</div>";
+    return html;
+  }
+
+  function renderReview() {
+    var r = state.review;
+    return '<div class="review-active" data-testid="review-active">' + ICON.play(10) +
+      "<span>Reviewing transition after “" + esc(r.label) + "”" +
+      (r.nextLabel ? " → “" + esc(r.nextLabel) + "”" : "") + " · 4 beats</span></div>";
+  }
+
+  function renderAudition(item) {
+    var total = item ? item.seconds : 0;
+    return '<div class="audition" data-testid="audition">' +
+      '<div class="audition-row">' +
+      '<button class="play-btn" data-action="audition-play" data-testid="audition-play" aria-label="Audition">' +
+      ICON.play(11) + "</button>" +
+      '<button class="stop-btn" data-action="audition-stop" data-testid="audition-stop" aria-label="Stop">' +
+      ICON.stop(10) + "</button>" +
+      '<span class="audition-label">Audition</span>' +
+      '<span class="audition-time" data-testid="audition-time">' +
+      fmtElapsed(state.audition.t) + " / " + (item ? item.arranged : "0:00") + "</span></div>" +
+      '<div class="progress"><span data-testid="audition-bar"></span></div>' +
+      '<div class="audition-note">Simulated clock — this prototype plays no audio. ' +
+      "Audition ignores loudness normalization, so it is not the Render.</div>" +
+      "</div>";
+  }
+
+  // ------------------------------------------------------------ dialogs
+  function renderDialogs() {
+    var html = "";
+    if (state.pendingDrop) {
+      var proposed = arrayMove(state.order, state.pendingDrop.fromIndex, state.pendingDrop.toIndex);
+      var affected = affectedBoundaries(proposed);
+      var moved = itemById(state.order[state.pendingDrop.fromIndex]);
+      html += '<div class="dialog-wrap" data-testid="reorder-modal" role="dialog" aria-modal="true">' +
+        '<div class="dialog-scrim" data-action="reorder-cancel"></div>' +
+        '<div class="dialog">' +
+        '<div class="dialog-title" data-testid="reorder-modal-title">Move ' + esc(moved.title) +
+        " to position " + (state.pendingDrop.toIndex + 1) + "?</div>" +
+        '<div class="dialog-body">This changes ' + affected.length + " " +
+        (affected.length === 1 ? "boundary" : "boundaries") +
+        ". These Generated Transitions become stale:</div>" +
+        '<ul class="dialog-list" data-testid="reorder-modal-list">' +
+        affected.map(function (b) {
+          return "<li>" + esc(boundaryText(b)) + " — " + esc(b.reason) + "</li>";
+        }).join("") + "</ul>" +
+        '<div class="dialog-actions">' +
+        '<button class="dialog-btn" data-action="reorder-cancel" data-testid="reorder-cancel">Keep current order</button>' +
+        '<button class="dialog-btn danger" data-action="reorder-confirm" data-testid="reorder-confirm">Move song</button>' +
+        "</div></div></div>";
+    }
+    if (state.dirtyDialog) {
+      html += '<div class="dialog-wrap" data-testid="dirty-dialog" role="dialog" aria-modal="true">' +
+        '<div class="dialog-scrim" data-action="dirty-keep"></div>' +
+        '<div class="dialog">' +
+        '<div class="dialog-title">' + COPY.dirtyTitle + "</div>" +
+        '<div class="dialog-body">' + COPY.dirtyBody + "</div>" +
+        '<div class="dialog-actions">' +
+        '<button class="dialog-btn" data-action="dirty-keep" data-testid="dirty-keep">' + COPY.dirtyKeep + "</button>" +
+        '<button class="dialog-btn danger" data-action="dirty-discard" data-testid="dirty-discard">' + COPY.dirtyDiscard + "</button>" +
+        "</div></div></div>";
+    }
+    return html;
+  }
+
+  function renderToast() {
+    if (!state.toast) return '<div class="toast" data-testid="toast"></div>';
+    return '<div class="toast show" data-testid="toast">' + ICON.check(13) +
+      "<span>" + esc(state.toast) + "</span></div>";
+  }
+
+  function renderNote() {
+    return '<div class="note"><h2>Implementation note</h2><ul>' +
+      "<li><strong>Audition is a simulated clock.</strong> No audio is loaded or played; " +
+      "only the transport, readout, and progress bar are modelled.</li>" +
+      "<li><code>beats</code> is a constant <code>4</code> here and does not enter <code>pairKey</code>; " +
+      "no tempo or incoming-tempo variation is modelled. Production compares a full descriptor.</li>" +
+      "<li>Glue Takes are keyed by Junction id (<code>j&lt;from item&gt;</code>), so a reorder that leaves an " +
+      "adjacency untouched leaves that Junction <em>In use</em>. 甦醒 carries a dormant take from when it " +
+      "still had a successor, which is why it can turn up stale the moment it gains one.</li>" +
+      "<li>Level 1 keeps Abilities that cannot reorder: sequence, Audition, per-step Review transition, " +
+      "and the Generated Transition selection. Undo and Reset exist only while arranging.</li>" +
+      "<li>No production code is touched. Variant 3's arming is session-scoped: after a gate is answered it " +
+      "stays answered, so a later gesture gets no warning. That cost is the point of the variant.</li>" +
+      "</ul>" +
+      "<table><thead><tr><th>Level</th><th>Production seam</th></tr></thead><tbody>" +
+      "<tr><td>1</td><td><code>mode: \"view\" | \"arrange\"</code> on " +
+      "<code>ArrangementEditorSheetProps</code> " +
+      "(<code>ArrangementEditorSheet.tsx:115-137</code>), gating <code>commitDraft</code> (1933), " +
+      "<code>handleDragEnd</code> (2067), and the <code>disabled</code> boolean (2602).</td></tr>" +
+      "<tr><td>2</td><td>Drop confirmation around <code>SongList.handleDragEnd</code> " +
+      "(<code>SongList.tsx:532-549</code>), reasons from <code>describeGlueDescriptorDrift</code> " +
+      "(<code>lib/glue/stale.ts:89</code>: <code>from-recording</code>/<code>to-recording</code> for a " +
+      "re-pair, <code>to-arrangement</code>/<code>from-arrangement</code> for an arrangement change), " +
+      "committing through <code>POST /api/songsets/[id]/items/reorder</code> " +
+      "(<code>SongsetEditorClient.tsx:873-911</code>).</td></tr>" +
+      "</tbody></table></div>";
+  }
+
+  // ------------------------------------------------ audition (simulated)
+  var auditionTimer = null;
+
+  function setAudition(playing) {
+    state.audition.playing = playing;
+    if (auditionTimer) { clearInterval(auditionTimer); auditionTimer = null; }
+    if (playing) {
+      auditionTimer = setInterval(function () {
+        state.audition.t += 0.1;
+        if (state.audition.t >= state.audition.total) {
+          state.audition.t = state.audition.total;
+          setAudition(false);
+        }
+        syncAuditionDom();
+      }, 100);
+    }
+    syncAuditionDom();
+  }
+
+  function syncAuditionDom() {
+    var time = document.querySelector('[data-testid="audition-time"]');
+    if (!time) return;
+    var item = state.sheet.itemId ? itemById(state.sheet.itemId) : null;
+    var total = item ? item.seconds : 0;
+    state.audition.total = total;
+    time.textContent = fmtElapsed(state.audition.t) + " / " + (item ? item.arranged : "0:00");
+    var bar = document.querySelector('[data-testid="audition-bar"]');
+    if (bar) bar.style.width = (total ? (state.audition.t / total) * 100 : 0).toFixed(1) + "%";
+  }
+
+  // --------------------------------------------------------------- sheet
+  function openSheet(itemId) {
+    state.sheet = { open: true, itemId: itemId, mode: "view" };
+    state.draft[itemId] = cloneSteps(state.saved[itemId]);
+    state.history[itemId] = [];
+    state.review = null;
+    state.boundsEdit = null;
+    state.gateA = false;
+    state.dirtyDialog = false;
+    state.audition.t = 0;
+    setAudition(false);
+    render();
+  }
+
+  function closeSheet() {
+    state.sheet = { open: false, itemId: null, mode: "view" };
+    state.review = null;
+    state.boundsEdit = null;
+    state.gateA = false;
+    state.dirtyDialog = false;
+    setAudition(false);
+    render();
+  }
+
+  function requestClose() {
+    if (state.sheet.mode === "arrange" && isDirty(state.sheet.itemId)) {
+      state.dirtyDialog = true;
+      render();
+      return;
+    }
+    closeSheet();
+  }
+
+  function startEdit() {
+    // Variant 3 gates the first entry into arranging; afterwards the session flag
+    // means the gesture is free (and silent).
+    if (state.variant === "3" && !state.arrangeArmed) {
+      state.gateA = true;
+      render();
+      return;
+    }
+    state.sheet.mode = "arrange";
+    render();
+  }
+
+  // ------------------------------------------------------------- saving
+  function markRenderStale() {
+    state.renderStale = true;
+  }
+
+  function toast(text) {
+    state.toast = text;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () {
+      state.toast = null;
+      render();
+    }, 4200);
+  }
+
+  function saveArrangement() {
+    var itemId = state.sheet.itemId;
+    state.saved[itemId] = cloneSteps(state.draft[itemId]);
+    state.history[itemId] = [];
+    state.sheet.mode = "view";
+    state.boundsEdit = null;
+    // Staleness is derived, never stored: both adjacent Junctions now carry a
+    // take whose stepsKey no longer matches, so both report `its arrangement changed`.
+    var n = adjacentBoundaries(itemId).filter(function (b) {
+      return junctionState(b).kind === "stale";
+    }).length;
+    markRenderStale();
+    toast(COPY.toastSaved.replace("{n}", n));
+    render();
+  }
+
+  // ------------------------------------------------------------ history
+  function pushHistory(itemId) {
+    var stack = state.history[itemId];
+    stack.push(cloneSteps(state.draft[itemId]));
+    if (stack.length > 30) stack.shift();
+  }
+
+  function newStep() {
+    return {
+      id: "s" + Math.random().toString(36).slice(2, 8),
+      label: "bridge", range: "0:00–0:30", bounds: [0, 30],
+      lyric: "樂器間奏 — no lyrics in this section."
+    };
+  }
+
+  // ---------------------------------------------------- step pointer drag
+  var stepDrag = null;
+
+  function attachStepDrag(list) {
+    if (list.dataset.bound === "1") return;
+    list.dataset.bound = "1";
+    list.addEventListener("pointerdown", onStepPointerDown);
+  }
+
+  function onStepPointerDown(e) {
+    if (stepDrag) return;
+    if (state.sheet.mode !== "arrange") return;         // view mode: no grip, no drag
+    var grip = e.target.closest("[data-grip]");
+    if (!grip) return;
+    var list = e.currentTarget;
+    var card = grip.closest("[data-step]");
+    var cards = Array.prototype.slice.call(list.querySelectorAll("[data-step]"));
+    var gap = 8;
+    var h = card.getBoundingClientRect().height + gap;
+    stepDrag = { list: list, card: card, cards: cards, h: h, startY: e.clientY,
+                 index: cards.indexOf(card), offset: 0 };
+    card.classList.add("dragging");
+    try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    window.addEventListener("pointermove", onStepPointerMove);
+    window.addEventListener("pointerup", onStepPointerUp);
+    window.addEventListener("pointercancel", onStepPointerUp);
+    e.preventDefault();
+  }
+
+  function onStepPointerMove(e) {
+    if (!stepDrag) return;
+    var d = e.clientY - stepDrag.startY;
+    var raw = Math.round(d / stepDrag.h);
+    var target = Math.max(0, Math.min(stepDrag.cards.length - 1, stepDrag.index + raw));
+    stepDrag.offset = target - stepDrag.index;
+    stepDrag.card.style.transform = "translateY(" + d + "px)";
+    stepDrag.cards.forEach(function (c, i) {
+      if (c === stepDrag.card) return;
+      var shift = 0;
+      if (stepDrag.offset > 0 && i > stepDrag.index && i <= stepDrag.index + stepDrag.offset) shift = -stepDrag.h;
+      if (stepDrag.offset < 0 && i >= stepDrag.index + stepDrag.offset && i < stepDrag.index) shift = stepDrag.h;
+      c.style.transform = shift ? "translateY(" + shift + "px)" : "";
+    });
+  }
+
+  function onStepPointerUp() {
+    if (!stepDrag) return;
+    window.removeEventListener("pointermove", onStepPointerMove);
+    window.removeEventListener("pointerup", onStepPointerUp);
+    window.removeEventListener("pointercancel", onStepPointerUp);
+    var d = stepDrag;
+    stepDrag = null;
+    d.card.classList.remove("dragging");
+    d.card.style.transition = "transform 150ms ease";
+    d.card.style.transform = "translateY(" + d.offset * d.h + "px)";
+    setTimeout(function () {
+      d.card.style.transition = "";
+      d.card.style.transform = "";
+      d.cards.forEach(function (c) { c.style.transition = ""; c.style.transform = ""; });
+      if (d.offset === 0) return;
+      var itemId = state.sheet.itemId;
+      pushHistory(itemId);
+      var ids = d.cards.map(function (c) { return c.dataset.step; });
+      var movedId = ids.splice(d.index, 1)[0];
+      ids.splice(d.index + d.offset, 0, movedId);
+      var byId = {};
+      state.draft[itemId].forEach(function (s) { byId[s.id] = s; });
+      state.draft[itemId] = ids.map(function (id) { return byId[id]; });
+      render();
+    }, 160);
+  }
+
+  // ---------------------------------------------------- song pointer drag
+  var songDrag = null;
+
+  function attachSongDrag() {
+    var list = document.querySelector('[data-testid="song-list"]');
+    if (!list) return;
+    if (list.dataset.dragBound === "1") return;
+    list.dataset.dragBound = "1";
+    list.addEventListener("pointerdown", onSongPointerDown);
+  }
+
+  function onSongPointerDown(e) {
+    if (songDrag) return;
+    if (state.pendingDrop) return;
+    var grip = e.target.closest("[data-song-grip]");
+    if (!grip) return;
+    var list = e.currentTarget;
+    var row = grip.closest("[data-song-row]");
+    var rows = Array.prototype.slice.call(list.querySelectorAll("[data-song-row]"));
+    var rects = rows.map(function (r) { return r.getBoundingClientRect(); });
+    var pitch = rects[0].height + 8;
+    songDrag = {
+      list: list, row: row, rows: rows, rects: rects, pitch: pitch,
+      startY: e.clientY, index: rows.indexOf(row), rowCenter: 0, center0: 0, target: 0, lastDy: 0
+    };
+    songDrag.rowCenter = rects[songDrag.index].top + rects[songDrag.index].height / 2;
+    songDrag.center0 = songDrag.rowCenter;
+    songDrag.target = songDrag.index;
+    row.classList.add("dragging");
+    try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    window.addEventListener("pointermove", onSongPointerMove);
+    window.addEventListener("pointerup", onSongPointerUp);
+    window.addEventListener("pointercancel", onSongPointerUp);
+    e.preventDefault();
+  }
+
+  function onSongPointerMove(e) {
+    if (!songDrag) return;
+    var d = songDrag;
+    var dy = e.clientY - d.startY;
+    d.lastDy = dy;
+    d.row.style.transform = "translateY(" + dy + "px)";
+    var center = d.center0 + dy;
+    var target = 0;
+    d.rects.forEach(function (r, i) {
+      if (i === d.index) return;
+      var c = r.top + r.height / 2;
+      if (c < center) target++;
+    });
+    d.target = target;
+    d.rows.forEach(function (row, i) {
+      if (i === d.index) return;
+      var shift = 0;
+      if (d.target > d.index && i > d.index && i <= d.target) shift = -d.pitch;
+      if (d.target < d.index && i >= d.target && i < d.index) shift = d.pitch;
+      row.style.transform = shift ? "translateY(" + shift + "px)" : "";
+    });
+  }
+
+  function onSongPointerUp() {
+    if (!songDrag) return;
+    window.removeEventListener("pointermove", onSongPointerMove);
+    window.removeEventListener("pointerup", onSongPointerUp);
+    window.removeEventListener("pointercancel", onSongPointerUp);
+    var d = songDrag;
+    songDrag = null;
+    d.row.classList.remove("dragging");
+    // Revert the visual drag immediately: nothing is committed until the user
+    // answers, so cancel needs no undo path.
+    d.row.style.transition = "transform 150ms ease";
+    d.row.style.transform = "";
+    d.rows.forEach(function (row) {
+      row.style.transition = "transform 150ms ease";
+      row.style.transform = "";
+    });
+    setTimeout(function () {
+      d.row.style.transition = "";
+      d.rows.forEach(function (row) { row.style.transition = ""; });
+    }, 160);
+    if (d.target === d.index) return;
+    dropSong(d.index, d.target);
+  }
+
+  function dropSong(from, to) {
+    var proposed = arrayMove(state.order, from, to);
+    // Variant 3 after arming: the gate was the warning, so the drag commits silently.
+    if (state.variant === "3" && state.reorderArmed) {
+      commitOrder(proposed);
+      return;
+    }
+    state.pendingDrop = { fromIndex: from, toIndex: to };
+    render();
+  }
+
+  function commitOrder(order) {
+    var affected = affectedBoundaries(order).length;
+    state.order = order;
+    state.pendingDrop = null;
+    markRenderStale();
+    toast(COPY.toastReorder.replace("{n}", affected));
+    render();
+  }
+
+  // ------------------------------------------------------------ actions
+  document.addEventListener("click", function (e) {
+    var el = e.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    var action = el.dataset.action;
+    var itemId = el.dataset.item || state.sheet.itemId;
+
+    switch (action) {
+      case "open-sheet":
+        openSheet(itemId);
+        break;
+      case "close":
+      case "backdrop":
+        requestClose();
+        break;
+      case "start-edit":
+        startEdit();
+        break;
+      case "done":
+        requestClose();
+        break;
+      case "save":
+        saveArrangement();
+        break;
+      case "undo": {
+        var stack = state.history[itemId];
+        if (!stack.length) break;
+        state.draft[itemId] = stack.pop();
+        render();
+        break;
+      }
+      case "reset":
+        pushHistory(itemId);
+        state.draft[itemId] = cloneSteps(state.initial[itemId]);
+        render();
+        break;
+      case "duplicate": {
+        pushHistory(itemId);
+        var list = state.draft[itemId];
+        var at = list.findIndex(function (s) { return s.id === el.dataset.stepId; });
+        if (at < 0) break;
+        var copy = cloneSteps([list[at]])[0];
+        copy.id = copy.id + "-copy-" + Math.random().toString(36).slice(2, 5);
+        copy.label = copy.label + " (copy)";
+        list.splice(at + 1, 0, copy);
+        render();
+        break;
+      }
+      case "remove": {
+        pushHistory(itemId);
+        state.draft[itemId] = state.draft[itemId].filter(function (s) {
+          return s.id !== el.dataset.stepId;
+        });
+        state.boundsEdit = null;
+        render();
+        break;
+      }
+      case "add":
+        pushHistory(itemId);
+        state.draft[itemId].push(newStep());
+        render();
+        break;
+      case "bounds":
+        state.boundsEdit = state.boundsEdit === el.dataset.stepId ? null : el.dataset.stepId;
+        render();
+        break;
+      case "bounds-cancel":
+        state.boundsEdit = null;
+        render();
+        break;
+      case "bounds-apply": {
+        var panel = document.querySelector('[data-testid="bounds-panel"]');
+        if (!panel) break;
+        var start = Number(panel.querySelector('[data-bounds="start"]').value);
+        var end = Number(panel.querySelector('[data-bounds="end"]').value);
+        if (!isFinite(start) || !isFinite(end) || end <= start) break;
+        pushHistory(itemId);
+        var target = state.draft[itemId].filter(function (s) { return s.id === el.dataset.stepId; })[0];
+        if (!target) break;
+        target.bounds = [start, end];
+        target.range = spanLabel(start) + "–" + spanLabel(end);
+        state.boundsEdit = null;
+        render();
+        break;
+      }
+      case "review": {
+        var steps = activeArrangement(itemId);
+        var idx = steps.findIndex(function (s) { return s.id === el.dataset.stepId; });
+        state.review = {
+          stepId: el.dataset.stepId,
+          label: steps[idx].label,
+          nextLabel: steps[idx + 1] ? steps[idx + 1].label : null
+        };
+        setAudition(true);
+        render();
+        break;
+      }
+      case "glue-toggle":
+        state.glue[itemId] = !state.glue[itemId];
+        render();
+        break;
+      case "audition-play":
+        if (state.audition.t >= state.audition.total) state.audition.t = 0;
+        setAudition(true);
+        break;
+      case "audition-stop":
+        setAudition(false);
+        break;
+      case "arm-reorder":
+        state.gateB = true;
+        render();
+        break;
+      case "gate-reorder-confirm":
+        state.reorderArmed = true;
+        state.gateB = false;
+        render();
+        break;
+      case "gate-reorder-cancel":
+        state.gateB = false;
+        render();
+        break;
+      case "gate-arrange-confirm":
+        state.arrangeArmed = true;
+        state.gateA = false;
+        state.sheet.mode = "arrange";
+        render();
+        break;
+      case "gate-arrange-cancel":
+        state.gateA = false;
+        render();
+        break;
+      case "reorder-confirm": {
+        var pending = state.pendingDrop;
+        if (!pending) break;
+        commitOrder(arrayMove(state.order, pending.fromIndex, pending.toIndex));
+        break;
+      }
+      case "reorder-cancel":
+        state.pendingDrop = null;
+        render();
+        break;
+      case "dirty-keep":
+        state.dirtyDialog = false;
+        render();
+        break;
+      case "dirty-discard":
+        state.draft[state.sheet.itemId] = cloneSteps(state.saved[state.sheet.itemId]);
+        state.dirtyDialog = false;
+        closeSheet();
+        break;
+    }
+  });
+
+  function spanLabel(seconds) {
+    var m = Math.floor(seconds / 60);
+    var s = Math.round(seconds % 60);
+    return m + ":" + (s < 10 ? "0" + s : s);
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    if (state.pendingDrop) { state.pendingDrop = null; render(); return; }
+    if (state.dirtyDialog) { state.dirtyDialog = false; render(); return; }
+    if (state.sheet.open) requestClose();
+  });
+
+  // ---- boot
+  SONGSET.items.forEach(function (item) {
+    item.arrangedSpan = item.arranged;
+  });
+  document.body.dataset.record = RECORD ? "1" : "0";
+  render();
+  window.__proto = { state: state, VARIANT: VARIANT, affectedBoundaries: affectedBoundaries };
+})();
+</script>
+</body>
+</html>
