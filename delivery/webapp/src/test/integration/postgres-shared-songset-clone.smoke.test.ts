@@ -5,6 +5,8 @@ import { closePostgresSmokeDb, db, schema } from "@/db";
 import { copySongsetFromShare } from "@/lib/db/shared-songset-clone";
 import { deriveGlueJunction, loadGlueItemRows } from "@/lib/glue/quote";
 
+// vi.mock factories must be async-loaded: the smoke config swaps "@/db" for the
+// TCP client, so a static import here would bind the real Neon client instead.
 vi.mock("@/db/mutation-db", async () => ({ mutationDb: (await import("@/db")).db }));
 vi.mock("@/lib/r2/client", () => ({
   createR2ClientFromEnv: () => ({
