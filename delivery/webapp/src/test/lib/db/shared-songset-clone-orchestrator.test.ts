@@ -8,7 +8,11 @@ const state = vi.hoisted(() => ({
   takeRows: [] as any[],
   jobRows: [] as any[],
   dbSelectResults: [] as any[][],
-  txSelectResults: [] as any[][],
+  /** max(takeOrdinal, jobOrdinal) every ordinal query answers. */
+  txMaxOrdinal: 0,
+  txSelectCalls: 0,
+  r2Client: null as { copyObject: any; deleteObjects: any } | null,
+  r2ConstructionError: null as Error | null,
   inserts: [] as { table: unknown; rows: any[] }[],
   transactionError: null as Error | null,
   resolvedJunctions: [] as any[],
@@ -32,7 +36,14 @@ function queryBuilder(result: unknown[]) {
 }
 
 state.dbSelect = vi.fn(() => queryBuilder(state.dbSelectResults.shift() ?? []));
-state.txSelect = vi.fn(() => queryBuilder(state.txSelectResults.shift() ?? []));
+// The user lock is the transaction's first select; every later select is an
+// ordinal-probe (`max(glue_takes.ordinal)` / `max(glue_jobs.takeOrdinal)`).
+state.txSelect = vi.fn(() => {
+  state.txSelectCalls += 1;
+  return state.txSelectCalls === 1
+    ? queryBuilder([{ id: 77 }])
+    : queryBuilder([{ value: state.txMaxOrdinal }]);
+});
 state.txInsert = vi.fn((table: unknown) => ({
   values: async (rows: any) => {
     // Drizzle accepts one object or an array; normalize so assertions read rows.
@@ -62,7 +73,12 @@ vi.mock("@/lib/glue/resolve", () => ({
 vi.mock("@/lib/glue/boundaries", () => ({
   loadSongsetBoundaries: vi.fn(async () => state.resolvedBoundaries),
 }));
-vi.mock("@/lib/r2/client", () => ({ createR2ClientFromEnv: vi.fn() }));
+vi.mock("@/lib/r2/client", () => ({
+  createR2ClientFromEnv: () => {
+    if (state.r2ConstructionError) throw state.r2ConstructionError;
+    return state.r2Client;
+  },
+}));
 
 import { copySongsetFromShare } from "@/lib/db/shared-songset-clone";
 /** Drizzle tables are proxies, so match the captured insert by SQL name. */
@@ -145,13 +161,15 @@ function junction(fromItemId: string, toItemId: string | null, takeId: string | 
 describe("copySongsetFromShare", () => {
   beforeEach(() => {
     state.dbSelectResults = [];
-    state.txSelectResults = [];
     state.inserts = [];
     state.transactionError = null;
     state.jobRows = [];
     state.resolvedJunctions = [];
     state.resolvedBoundaries = [];
-    state.txSelectResults = [[{ id: 77 }], [{ value: 3 }]];
+    state.txMaxOrdinal = 3;
+    state.txSelectCalls = 0;
+    state.r2Client = null;
+    state.r2ConstructionError = null;
   });
 
   it("omits soft-deleted recordings, renumbers positions, and skips a failed audio copy", async () => {
@@ -290,6 +308,47 @@ describe("copySongsetFromShare", () => {
     expect(insertFor("glue_takes")).toBeUndefined();
   });
 
+  it("falls back to an arrangements-only copy when the R2 client cannot be constructed", async () => {
+    state.itemRows = [
+      sourceItemRow("a", 0, "hash-a", null),
+      sourceItemRow("b", 1, "hash-b", null),
+    ];
+    state.takeRows = [takeRow("take-ab")];
+    state.resolvedJunctions = [junction("a", "b", "take-ab"), junction("b", null, null)];
+    state.dbSelectResults = [state.itemRows, state.takeRows, []];
+    state.r2ConstructionError = new Error("missing R2 credentials");
+
+    // No injected storage: the orchestrator must build its own client here.
+    const result = await copySongsetFromShare("src-songset", 77);
+
+    expect(result?.id).toBeTruthy();
+    expect(result?.skippedGeneratedTransitions).toBe(1);
+    expect(insertFor("songsets")).toBeTruthy();
+    expect(insertFor("songset_items")?.rows).toHaveLength(2);
+    expect(insertFor("glue_takes")).toBeUndefined();
+    expect(insertFor("glue_jobs")).toBeUndefined();
+  });
+
+  it("uses the environment R2 client when none is injected", async () => {
+    state.itemRows = [
+      sourceItemRow("a", 0, "hash-a", null),
+      sourceItemRow("b", 1, "hash-b", null),
+    ];
+    state.takeRows = [takeRow("take-ab")];
+    state.resolvedJunctions = [junction("a", "b", "take-ab"), junction("b", null, null)];
+    state.dbSelectResults = [state.itemRows, state.takeRows, []];
+    const copyObject = vi.fn(async () => {});
+    const deleteObjects = vi.fn(async () => {});
+    state.r2Client = { copyObject, deleteObjects };
+
+    const result = await copySongsetFromShare("src-songset", 77);
+
+    expect(copyObject).toHaveBeenCalledOnce();
+    expect(result?.skippedGeneratedTransitions).toBe(0);
+    expect(insertFor("glue_takes")?.rows).toHaveLength(1);
+    expect(insertFor("glue_jobs")?.rows).toHaveLength(1);
+  });
+
   it("deletes copied objects and rethrows when the transaction fails", async () => {
     state.itemRows = [
       sourceItemRow("a", 0, "hash-a", null),
@@ -300,13 +359,15 @@ describe("copySongsetFromShare", () => {
     state.dbSelectResults = [state.itemRows, state.takeRows, []];
     state.transactionError = new Error("insert failed");
 
-    const deleteObjects = vi.fn(async () => {});
+    const deleteObjects = vi.fn<(_keys: ReadonlyArray<string | null | undefined>) => Promise<void>>(
+      async () => {},
+    );
     await expect(
       copySongsetFromShare("src-songset", 77, { copyObject: vi.fn(async () => {}), deleteObjects }),
     ).rejects.toThrow("insert failed");
 
     expect(deleteObjects).toHaveBeenCalledOnce();
-    const deleted = deleteObjects.mock.calls[0][0] as string[];
+    const deleted = deleteObjects.mock.calls[0][0];
     expect(deleted).toHaveLength(1);
     expect(deleted[0]).toMatch(/^glues\/77\/descriptor-c\/take-.*\.wav$/);
   });
