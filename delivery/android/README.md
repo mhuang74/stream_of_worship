@@ -29,7 +29,7 @@ The Android app reads its API base URL from Gradle properties in
 `delivery/android/gradle.properties`:
 
 ```properties
-sow.apiBaseUrl.debug=http://10.0.2.2:8080
+sow.apiBaseUrl.debug=https://app.streamofworship.com
 sow.apiBaseUrl.staging=https://staging.streamofworship.local
 sow.apiBaseUrl.release=https://app.streamofworship.local
 ```
@@ -37,7 +37,7 @@ sow.apiBaseUrl.release=https://app.streamofworship.local
 Override these per command when needed:
 
 ```bash
-./gradlew assembleDebug -Psow.apiBaseUrl.debug=http://10.0.2.2:8080
+./gradlew assembleDebug -Psow.apiBaseUrl.debug=http://192.168.1.25:8080
 ./gradlew assembleStaging -Psow.apiBaseUrl.staging=https://staging.example.com
 ./gradlew assembleRelease -Psow.apiBaseUrl.release=https://app.example.com
 ```
@@ -78,10 +78,22 @@ pnpm --filter sow-webapp dev
 
 The webapp dev script listens on `0.0.0.0:8080`.
 
-- Android emulator to local webapp: keep the default
-  `sow.apiBaseUrl.debug=http://10.0.2.2:8080`.
-- Physical Android device to local webapp: use your computer's LAN IP, for
-  example `-Psow.apiBaseUrl.debug=http://192.168.1.25:8080`.
+The default debug URL points at the deployed app, so `assembleDebug` works on a
+physical device with no extra flags.
+
+To target a local webapp instead:
+
+- Android emulator: `-Psow.apiBaseUrl.debug=http://10.0.2.2:8080` (`10.0.2.2` is
+  the emulator's alias for the host loopback and does not resolve on physical
+  devices).
+- Physical device over USB: keep the property at `http://localhost:8080` and run
+  `adb reverse tcp:8080 tcp:8080`, or use your computer's LAN IP, for example
+  `-Psow.apiBaseUrl.debug=http://192.168.1.25:8080`. The device and computer must
+  be on the same subnet.
+- The local `dev:https` script serves HTTPS only, with a `mkcert` certificate
+  whose SANs are `localhost`/`127.0.0.1`/`0.0.0.0`. A physical device will
+  reject it unless the mkcert CA is installed as a user certificate, so prefer
+  `dev` (plain HTTP) or the deployed origin.
 - HTTPS tunnel or staging backend: point the matching Gradle property at the
   tunnel or staging URL.
 
