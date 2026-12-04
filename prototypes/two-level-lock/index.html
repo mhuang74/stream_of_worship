@@ -18,6 +18,7 @@
     --amber-border: #f0d3a8;
     --green: #0f7b3f;
     --radius: 10px;
+    --switcher-h: 42px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; min-height: 100%; }
@@ -122,7 +123,7 @@
   }
   .backdrop.open { opacity: 1; pointer-events: auto; }
   .sheet {
-    position: fixed; bottom: 0; left: 50%; z-index: 21;
+    position: fixed; bottom: var(--switcher-h); left: 50%; z-index: 21;
     width: min(390px, 100%); margin-left: calc(min(390px, 100%) / -2);
     height: 94dvh; max-height: 94dvh;
     background: var(--bg); border-radius: 18px 18px 0 0;
@@ -140,6 +141,7 @@
   .status[data-dirty="true"] .status-dot { background: #e0a53a; }
   .status[data-dirty="true"] { color: var(--amber); }
   .head-btn.small { height: 26px; font-size: 10.5px; color: var(--muted); padding: 0 8px; }
+  .head-btn.edit { color: var(--primary); border-color: #c9dcf5; background: var(--primary-weak); }
   /* variant 1: a plain text button with the weight of the meta text */
   .text-btn { font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 2px; }
   .text-btn:hover { color: var(--fg); }
@@ -256,7 +258,7 @@
   .dialog-btn.danger { background: var(--amber); border-color: var(--amber); color: #fff; }
 
   .toast {
-    position: fixed; left: 50%; bottom: 62px; transform: translate(-50%, 14px); z-index: 60;
+    position: fixed; left: 50%; bottom: calc(var(--switcher-h) + 62px); transform: translate(-50%, 14px); z-index: 60;
     max-width: calc(100% - 24px); padding: 9px 13px; border-radius: 9px;
     background: #1f2329; color: #fff; font-size: 11.5px; font-weight: 600;
     opacity: 0; transition: opacity 180ms ease, transform 180ms ease; pointer-events: none;
@@ -289,12 +291,12 @@
     padding: 5px 10px; border-radius: 6px;
   }
   .switcher a[aria-current="true"] { background: #3a414b; color: #fff; }
-  /* The sheet owns the bottom edge while it is open: a switcher link on top of a
-     footer button would swallow the tap. */
-  body[data-record="1"] .switcher,
-  body[data-sheet="open"] .switcher,
-  body[data-modal="1"] .switcher { display: none; }
+  /* The switcher keeps the bottom strip while a reviewer compares variants; the
+     sheet stops above it so a footer button is never covered by a link. */
+  body[data-record="1"] .switcher { display: none; }
   body[data-record="1"] .page { padding-bottom: 24px; }
+  body[data-record="1"] .sheet { bottom: 0; }
+  body[data-record="1"] .toast { bottom: 62px; }
 </style>
 </head>
 <body data-variant="1" data-record="0" data-sheet="closed">
@@ -572,7 +574,6 @@
     app.innerHTML = renderPage() + renderSheet() + renderDialogs() + renderToast();
     document.body.dataset.variant = state.variant;
     document.body.dataset.sheet = state.sheet.open ? "open" : "closed";
-    document.body.dataset.modal = state.pendingDrop || state.dirtyDialog ? "1" : "0";
     var list = document.getElementById("step-list");
     if (list) attachStepDrag(list);
     attachSongDrag();
@@ -747,12 +748,19 @@
         '<button class="head-btn small" data-action="reset" data-testid="arrangement-reset">' +
         ICON.reset(11) + "Reset</button>";
     }
-    // variant 1: the only affordance, a plain text button in the same slot
-    if (v === "1" && open) {
-      if (arranging) {
-        html += '<button class="text-btn" data-action="done" data-testid="arrangement-done">' + COPY.done + "</button>";
+    // The unlock control is header-only in every variant. Variant 1 states nothing
+    // but the verb; variant 2 names the mode with the chip and spells the verb out;
+    // variant 3 labels read-only access and gates the verb.
+    if (open) {
+      if (v === "1") {
+        html += arranging
+          ? '<button class="text-btn" data-action="done" data-testid="arrangement-done">' + COPY.done + "</button>"
+          : '<button class="text-btn" data-action="start-edit" data-testid="arrangement-edit">' + COPY.edit + "</button>";
+      } else if (!arranging) {
+        html += '<button class="head-btn edit" data-action="start-edit" data-testid="arrangement-edit">' +
+          (v === "2" ? COPY.editArrangement : COPY.edit) + "</button>";
       } else {
-        html += '<button class="text-btn" data-action="start-edit" data-testid="arrangement-edit">' + COPY.edit + "</button>";
+        html += '<button class="head-btn small" data-action="close" data-testid="sheet-close-x">' + COPY.close + "</button>";
       }
     }
     html += "</div></div>";
@@ -782,24 +790,13 @@
       html += "</div>";
     }
 
-    // ---- footer
+    // ---- footer: one button. The unlock control is the header's, so no variant
+    // ends up with two `arrangement-edit` nodes or a two-button view footer.
     html += '<div class="sheet-foot">';
-    if (!open) {
-      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
-    } else if (arranging) {
-      if (v !== "1") {
-        html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
-      }
+    if (arranging) {
       html += '<button class="foot-btn primary" data-action="save" data-testid="arrangement-save">' + COPY.save + "</button>";
-    } else if (v === "1") {
-      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
-    } else if (v === "2") {
-      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>" +
-        '<button class="foot-btn primary" data-action="start-edit" data-testid="arrangement-edit">' +
-        COPY.editArrangement + "</button>";
     } else {
-      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>" +
-        '<button class="foot-btn primary" data-action="start-edit" data-testid="arrangement-edit">' + COPY.edit + "</button>";
+      html += '<button class="foot-btn" data-action="close" data-testid="arrangement-close">' + COPY.close + "</button>";
     }
     html += "</div></section>";
     return html;
@@ -944,8 +941,10 @@
       "no tempo or incoming-tempo variation is modelled. Production compares a full descriptor.</li>" +
       "<li>Glue Takes are keyed by Junction id (<code>j&lt;from item&gt;</code>), so a reorder that leaves an " +
       "adjacency untouched leaves that Junction <em>In use</em>. 甦醒 carries a dormant take from when it " +
-      "still had a successor, which is why it can turn up stale the moment it gains one.</li>" +
-      "<li>Level 1 keeps Abilities that cannot reorder: sequence, Audition, per-step Review transition, " +
+      "still had a successor, which is why it can turn up stale the moment it gains one. The drop list " +
+      "therefore reports two different kinds of damage: a boundary whose take no longer matches the pair " +
+      "(re-paired) and a boundary the move dissolved.</li>" +
+      "<li>Level 1 keeps every affordance that cannot reorder: sequence, Audition, per-step Review transition, " +
       "and the Generated Transition selection. Undo and Reset exist only while arranging.</li>" +
       "<li>No production code is touched. Variant 3's arming is session-scoped: after a gate is answered it " +
       "stays answered, so a later gesture gets no warning. That cost is the point of the variant.</li>" +
