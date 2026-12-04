@@ -533,6 +533,8 @@ interface SortableStepBlockProps {
   isActive: boolean;
   isPlaying: boolean;
   disabled: boolean;
+  /** Arrange mode: only then are the step's structural affordances rendered. */
+  arranging: boolean;
   boundsOpen: boolean;
   /** Opening counter that remounts the bounds session on every open. */
   boundsSession: number;
@@ -572,6 +574,7 @@ function SortableStepBlock({
   isActive,
   isPlaying,
   disabled,
+  arranging,
   boundsOpen,
   boundsSession,
   boundsDisabled,
@@ -594,7 +597,7 @@ function SortableStepBlock({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: entry.id, disabled });
+  } = useSortable({ id: entry.id, disabled: disabled || !arranging });
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
@@ -616,17 +619,19 @@ function SortableStepBlock({
       }
     >
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2 py-1.5">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0 cursor-grab touch-none active:cursor-grabbing"
-          disabled={disabled}
-          {...attributes}
-          {...listeners}
-          aria-label={`${t("arrangement.action.dragAria")} ${index + 1}: ${displayLabel}`}
-        >
-          <GripVertical className="size-4 text-muted-foreground" />
-        </Button>
+        {arranging && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 cursor-grab touch-none active:cursor-grabbing"
+            disabled={disabled}
+            {...attributes}
+            {...listeners}
+            aria-label={`${t("arrangement.action.dragAria")} ${index + 1}: ${displayLabel}`}
+          >
+            <GripVertical className="size-4 text-muted-foreground" />
+          </Button>
+        )}
         <span className="w-4 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
           {index + 1}
         </span>
@@ -641,26 +646,36 @@ function SortableStepBlock({
             {t("arrangement.bounds.edited")}
           </span>
         )}
-        <BoundsEditorPopover
-          // Keyed on the committed bounds and the opening: Apply must remount
-          // the session so the fields re-seed from the new Step, and reopening
-          // after Cancel must discard the abandoned text and its edit flag.
-          key={`${entry.id}:${entry.step.startSeconds}:${entry.step.endSeconds}:${
-            entry.step.manualBounds ? 1 : 0
-          }:${boundsOpen ? boundsSession : 0}`}
-          index={index}
-          step={entry.step}
-          displayLabel={displayLabel}
-          open={boundsOpen}
-          disabled={boundsDisabled}
-          recordingDurationSeconds={recordingDurationSeconds}
-          resetStep={resetStep}
-          onOpen={() => onOpenBounds(entry.id)}
-          onClose={onCloseBounds}
-          onCandidate={(candidate) => onBoundsCandidate(entry.id, candidate)}
-          onApply={(step) => onBoundsApply(entry.id, step)}
-          onAudition={onAuditionBounds}
-        />
+        {arranging ? (
+          <BoundsEditorPopover
+            // Keyed on the committed bounds and the opening: Apply must remount
+            // the session so the fields re-seed from the new Step, and reopening
+            // after Cancel must discard the abandoned text and its edit flag.
+            key={`${entry.id}:${entry.step.startSeconds}:${entry.step.endSeconds}:${
+              entry.step.manualBounds ? 1 : 0
+            }:${boundsOpen ? boundsSession : 0}`}
+            index={index}
+            step={entry.step}
+            displayLabel={displayLabel}
+            open={boundsOpen}
+            disabled={boundsDisabled}
+            recordingDurationSeconds={recordingDurationSeconds}
+            resetStep={resetStep}
+            onOpen={() => onOpenBounds(entry.id)}
+            onClose={onCloseBounds}
+            onCandidate={(candidate) => onBoundsCandidate(entry.id, candidate)}
+            onApply={(step) => onBoundsApply(entry.id, step)}
+            onAudition={onAuditionBounds}
+          />
+        ) : (
+          <span
+            className="flex h-8 shrink-0 items-center px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground"
+            data-testid={`arrangement-bounds-readonly-${index}`}
+          >
+            {formatTimecodeTenths(entry.step.startSeconds)}–
+            {formatTimecodeTenths(entry.step.endSeconds)}
+          </span>
+        )}
         <div className="flex w-full shrink-0 items-center justify-end gap-1 md:w-auto">
           <Button
             variant="ghost"
@@ -679,28 +694,32 @@ function SortableStepBlock({
               {t("arrangement.preview.reviewTransition")}
             </span>
           </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="shrink-0"
-            onClick={() => onDuplicate(entry.id)}
-            disabled={disabled}
-            aria-label={`${t("arrangement.action.duplicateAria")} ${displayLabel}`}
-            data-testid={`arrangement-duplicate-${index}`}
-          >
-            <Copy className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="shrink-0"
-            onClick={() => onRemove(entry.id)}
-            disabled={disabled}
-            aria-label={`${t("arrangement.action.removeAria")} ${displayLabel}`}
-            data-testid={`arrangement-remove-${index}`}
-          >
-            <Trash2 className="size-4 text-destructive" />
-          </Button>
+          {arranging && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0"
+                onClick={() => onDuplicate(entry.id)}
+                disabled={disabled}
+                aria-label={`${t("arrangement.action.duplicateAria")} ${displayLabel}`}
+                data-testid={`arrangement-duplicate-${index}`}
+              >
+                <Copy className="size-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0"
+                onClick={() => onRemove(entry.id)}
+                disabled={disabled}
+                aria-label={`${t("arrangement.action.removeAria")} ${displayLabel}`}
+                data-testid={`arrangement-remove-${index}`}
+              >
+                <Trash2 className="size-4 text-destructive" />
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -946,6 +965,13 @@ export function ArrangementEditorSheet({
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Level 1 of the two-level lock: the sheet opens read-only and only the
+  // explicit Edit unlocks structural editing. Internal state, never persisted;
+  // the client remounts the sheet per item, so every open starts read-only.
+  const [mode, setMode] = useState<"view" | "arrange">("view");
+  const arranging = mode === "arrange";
+  /** Which exit the unsaved-changes dialog will take when it is confirmed. */
+  const [pendingDirtyAction, setPendingDirtyAction] = useState<"close" | "done" | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [dirtyDialogOpen, setDirtyDialogOpen] = useState(false);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
@@ -1932,6 +1958,9 @@ export function ArrangementEditorSheet({
 
   const commitDraft = useCallback(
     (next: DraftStep[], recordHistory = true) => {
+      // Read-only mode owns the draft: the structural affordances are hidden,
+      // and this guard is the belt over them.
+      if (!arranging) return;
       // A pending save owns the draft: drag, duplicate, and remove must not
       // mutate it underneath the request that is already in flight.
       if (isSaving) return;
@@ -1947,7 +1976,7 @@ export function ArrangementEditorSheet({
       closeBoundsEditor();
       setIsDirty(draftKey(next) !== draftKey(initialDraftRef.current));
     },
-    [closeBoundsEditor, draft, isSaving, item, preview, resetReview, stopBoundaryPreview]
+    [arranging, closeBoundsEditor, draft, isSaving, item, preview, resetReview, stopBoundaryPreview]
   );
 
   const applyBounds = useCallback(
@@ -1966,7 +1995,7 @@ export function ArrangementEditorSheet({
   );
 
   const undo = useCallback(() => {
-    if (isSaving || history.length === 0) return;
+    if (!arranging || isSaving || history.length === 0) return;
     preview.stop();
     setPlaybackWindow(null);
     setPreviewError(null);
@@ -1979,7 +2008,7 @@ export function ArrangementEditorSheet({
     resetReview();
     closeBoundsEditor();
     setIsDirty(draftKey(previous) !== draftKey(initialDraftRef.current));
-  }, [closeBoundsEditor, history, isSaving, item, preview, resetReview]);
+  }, [arranging, closeBoundsEditor, history, isSaving, item, preview, resetReview]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -2066,6 +2095,7 @@ export function ArrangementEditorSheet({
 
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
+      if (!arranging) return;
       const { active, over } = event;
       if (!over || active.id === over.id) return;
       const oldIndex = draft.findIndex((entry) => entry.id === active.id);
@@ -2073,8 +2103,31 @@ export function ArrangementEditorSheet({
       if (oldIndex < 0 || newIndex < 0) return;
       commitDraft(arrayMove(draft, oldIndex, newIndex));
     },
-    [commitDraft, draft]
+    [arranging, commitDraft, draft]
   );
+
+  /** Back to read-only without closing: drops every transient editing session. */
+  const exitArrange = useCallback(() => {
+    setSaveError(null);
+    closeBoundsEditor();
+    setAddDialogOpen(false);
+    preview.stop();
+    setPlaybackWindow(null);
+    pendingPreviewTakeRef.current = null;
+    setPreviewTakeId(null);
+    resetReview();
+    setMode("view");
+  }, [closeBoundsEditor, preview, resetReview]);
+
+  const requestDone = () => {
+    if (isSaving) return;
+    if (isDirty) {
+      setPendingDirtyAction("done");
+      setDirtyDialogOpen(true);
+      return;
+    }
+    exitArrange();
+  };
 
   const handleRequestClose = useCallback(
     (open: boolean) => {
@@ -2085,6 +2138,7 @@ export function ArrangementEditorSheet({
       if (savePending.current) return;
       setAddDialogOpen(false);
       if (isDirty) {
+        setPendingDirtyAction("close");
         setDirtyDialogOpen(true);
         return;
       }
@@ -2098,11 +2152,26 @@ export function ArrangementEditorSheet({
   const handleDiscard = useCallback(() => {
     setAddDialogOpen(false);
     setDirtyDialogOpen(false);
+    if (pendingDirtyAction === "done") {
+      // Done + Discard stays in the sheet and returns to read-only, with the
+      // draft restored to what is saved.
+      setSaveError(null);
+      setDraftState({
+        draft: initialDraftRef.current,
+        problem: validateDraftProblem(initialDraftRef.current, item),
+      });
+      setHistory([]);
+      setIsDirty(false);
+      setPendingDirtyAction(null);
+      exitArrange();
+      return;
+    }
+    setPendingDirtyAction(null);
     setIsDirty(false);
     closeBoundsEditor();
     preview.stop();
     onOpenChange(false);
-  }, [closeBoundsEditor, onOpenChange, preview]);
+  }, [closeBoundsEditor, exitArrange, item, onOpenChange, pendingDirtyAction, preview]);
 
   const persistArrangement = useCallback(async (arrangement: SongArrangement | null) => {
     if (savePending.current) return;
@@ -2128,6 +2197,9 @@ export function ArrangementEditorSheet({
       setHistory([]);
       setIsDirty(false);
       setHasSavedArrangement(arrangementSteps !== null);
+      // A successful Save (or Reset) ends the arranging session; a failure
+      // stays in arrange mode with the error above the footer.
+      setMode("view");
     } catch (error) {
       setSaveError(
         error instanceof Error && error.message
@@ -2461,28 +2533,58 @@ export function ArrangementEditorSheet({
                   ? t("arrangement.status.unsaved")
                   : t(hasSavableChanges ? "arrangement.status.suggested" : "arrangement.status.saved")}
               </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={undo}
-                disabled={history.length === 0 || isSaving}
-                aria-label={t("arrangement.action.undoAria")}
-                data-testid="arrangement-undo"
-              >
-                <Undo2 className="size-3.5" />
-                <span className="hidden sm:inline">{t("arrangement.action.undo")}</span>
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setResetConfirmOpen(true)}
-                disabled={isSaving}
-                aria-label={t("arrangement.action.reset")}
-                data-testid="arrangement-reset"
-              >
-                <RotateCcw className="size-3.5" />
-                <span className="hidden sm:inline">{t("arrangement.action.reset")}</span>
-              </Button>
+              {arranging && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={undo}
+                  disabled={history.length === 0 || isSaving}
+                  aria-label={t("arrangement.action.undoAria")}
+                  data-testid="arrangement-undo"
+                >
+                  <Undo2 className="size-3.5" />
+                  <span className="hidden sm:inline">{t("arrangement.action.undo")}</span>
+                </Button>
+              )}
+              {/* Reset stays reachable while read-only when the saved
+                  arrangement is invalid or stale: it is the repair. */}
+              {(arranging || initProblem !== null) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setResetConfirmOpen(true)}
+                  disabled={isSaving}
+                  aria-label={t("arrangement.action.reset")}
+                  data-testid="arrangement-reset"
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span className="hidden sm:inline">{t("arrangement.action.reset")}</span>
+                </Button>
+              )}
+              {arranging ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={requestDone}
+                  disabled={isSaving}
+                  data-testid="arrangement-done"
+                >
+                  {t("arrangement.action.done")}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSaveError(null);
+                    setMode("arrange");
+                  }}
+                  disabled={isSaving}
+                  data-testid="arrangement-edit"
+                >
+                  {t("arrangement.action.edit")}
+                </Button>
+              )}
             </div>
           </SheetHeader>
 
@@ -2518,23 +2620,27 @@ export function ArrangementEditorSheet({
                       <span className="font-mono text-[10px] text-muted-foreground/70">
                         {draft.length}/{MAX_ARRANGEMENT_STEPS}
                       </span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 text-xs"
-                        onClick={() => setAddDialogOpen(true)}
-                        disabled={!canAddSection}
-                        data-testid="arrangement-add-section"
-                      >
-                        <Plus className="size-3.5" />
-                        {t("arrangement.action.addSection")}
-                      </Button>
+                      {arranging && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 text-xs"
+                          onClick={() => setAddDialogOpen(true)}
+                          disabled={!canAddSection}
+                          data-testid="arrangement-add-section"
+                        >
+                          <Plus className="size-3.5" />
+                          {t("arrangement.action.addSection")}
+                        </Button>
+                      )}
                     </div>
                   </div>
 
-                  <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
-                    {t("arrangement.note.reorderHint")}
-                  </p>
+                  {arranging && (
+                    <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
+                      {t("arrangement.note.reorderHint")}
+                    </p>
+                  )}
 
                   {glueSlots?.error && (
                     <div role="alert" className="mb-2 flex items-center justify-between gap-2 text-xs text-destructive">
@@ -2600,6 +2706,7 @@ export function ArrangementEditorSheet({
                                 index === activeClipIndex
                               }
                               disabled={isSaving || boundsEditorId !== null}
+                              arranging={arranging}
                               boundsDisabled={isSaving}
                               boundsOpen={boundsEditorId === entry.id}
                               boundsSession={boundsSession}
@@ -3014,22 +3121,30 @@ export function ArrangementEditorSheet({
                 </Alert>
               )}
               <div className="flex items-center justify-end gap-2">
-                <Button
-                  onClick={hasSavableChanges ? handleSave : () => handleRequestClose(false)}
-                  disabled={isSaving}
-                  data-testid={hasSavableChanges ? "arrangement-save" : "arrangement-close"}
-                >
-                  {isSaving ? (
-                    <>
-                      <Loader2 className="size-4 animate-spin" />
-                      {t("arrangement.action.saving")}
-                    </>
-                  ) : hasSavableChanges ? (
-                    t("arrangement.action.save")
-                  ) : (
-                    t("arrangement.action.close")
-                  )}
-                </Button>
+                {arranging ? (
+                  <Button
+                    onClick={handleSave}
+                    disabled={!hasSavableChanges || isSaving}
+                    data-testid="arrangement-save"
+                  >
+                    {isSaving ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        {t("arrangement.action.saving")}
+                      </>
+                    ) : (
+                      t("arrangement.action.save")
+                    )}
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={() => handleRequestClose(false)}
+                    disabled={isSaving}
+                    data-testid="arrangement-close"
+                  >
+                    {t("arrangement.action.close")}
+                  </Button>
+                )}
               </div>
             </footer>
 

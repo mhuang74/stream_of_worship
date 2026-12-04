@@ -217,18 +217,25 @@ describe("ArrangementEditorSheet", () => {
   });
 
   function renderSheet(
-    overrides: Partial<Parameters<typeof ArrangementEditorSheet>[0]> = {}
+    overrides: Partial<Parameters<typeof ArrangementEditorSheet>[0]> & { arrange?: boolean } = {}
   ) {
-    const item = overrides.item ?? makeItem();
+    // The sheet opens read-only (variant 1 "absence"), so every editing test
+    // enters Arrange mode through the header's Edit control.
+    const { arrange = true, ...propOverrides } = overrides;
+    const item = propOverrides.item ?? makeItem();
     const props = {
       isOpen: true,
       onOpenChange: vi.fn(),
       item,
       items: [item],
       onSave: vi.fn().mockResolvedValue(undefined),
-      ...overrides,
+      ...propOverrides,
     };
-    return { props, ...render(<ArrangementEditorSheet {...props} />) };
+    const view = render(<ArrangementEditorSheet {...props} />);
+    if (arrange && screen.queryByTestId("arrangement-edit")) {
+      fireEvent.click(screen.getByTestId("arrangement-edit"));
+    }
+    return { props, ...view };
   }
 
   /** Re-render after the transport mock moved (position/status are external). */
@@ -1090,7 +1097,10 @@ describe("ArrangementEditorSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: /^reset arrangement$/i }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(null));
-    await waitFor(() => expect(screen.getByTestId("arrangement-save")).toBeEnabled());
+    // A successful Reset ends the arranging session: the sheet is read-only
+    // again with Edit as its only footer-adjacent unlock.
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeEnabled());
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
@@ -1107,10 +1117,11 @@ describe("ArrangementEditorSheet", () => {
       },
       arrangementSteps: null,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
-    expect(screen.getByTestId("arrangement-add-section")).toBeDisabled();
+    // Read-only: the structural affordances are absent, not merely disabled.
+    expect(screen.queryByTestId("arrangement-add-section")).toBeNull();
     expect(screen.queryByTestId("arrangement-add-dialog")).toBeNull();
     expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
     expect(screen.getByTestId("arrangement-close")).toBeEnabled();
@@ -1130,7 +1141,7 @@ describe("ArrangementEditorSheet", () => {
       },
       arrangementSteps: null,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
     expect(
@@ -1147,7 +1158,7 @@ describe("ArrangementEditorSheet", () => {
       arrangedDurationSeconds: null,
       arrangementAnalysisAvailable: true,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
     expect(screen.getByText(/saved arrangement is invalid or stale/i)).toBeInTheDocument();
@@ -1173,7 +1184,7 @@ describe("ArrangementEditorSheet", () => {
       arrangedDurationSeconds: 10,
       arrangementAnalysisAvailable: true,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.getAllByTestId("arrangement-draft-step")).toHaveLength(1);
     expect(screen.getByText(/unavailable or stale/i)).toBeInTheDocument();
@@ -1210,8 +1221,8 @@ describe("ArrangementEditorSheet", () => {
     );
 
     expect(screen.getByTestId("arrangement-too-many-error")).toBeInTheDocument();
-    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
-    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
+    // Arrange mode always renders the single footer Save; over-limit disables it.
+    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
     expect(screen.getByTestId("arrangement-audition-play")).toBeDisabled();
     // Over-limit is a live editing state: the amber step-count message is the
     // only feedback, never a destructive stale/invalid alert.
@@ -1330,5 +1341,94 @@ describe("ArrangementEditorSheet", () => {
     expect(
       screen.getByText(/Saving keeps only these sections; Reset restores the full recording/i)
     ).toBeInTheDocument();
+  });
+
+  it("opens read-only: the step verbs are absent, not merely disabled", () => {
+    renderSheet({ arrange: false });
+
+    // Level 1 "absence": Edit is the only structural control, and the footer
+    // carries exactly one button.
+    expect(screen.getByTestId("arrangement-edit")).toBeEnabled();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
+    expect(screen.queryByTestId("arrangement-undo")).toBeNull();
+    expect(screen.queryByTestId("arrangement-reset")).toBeNull();
+    expect(screen.queryByTestId("arrangement-add-section")).toBeNull();
+    expect(screen.queryByRole("button", { name: /reorder step/i })).toBeNull();
+    expect(screen.queryByTestId("arrangement-bounds-trigger-0")).toBeNull();
+    expect(screen.queryByTestId("arrangement-duplicate-0")).toBeNull();
+    expect(screen.queryByTestId("arrangement-remove-0")).toBeNull();
+    // Reading still shows the bounds, the lyrics, and the transition review.
+    expect(screen.getByTestId("arrangement-bounds-readonly-0")).toHaveTextContent(
+      "0:00.0–0:10.0"
+    );
+    expect(screen.getAllByTestId("arrangement-lyric-line").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("arrangement-review-transition-0")).toBeInTheDocument();
+  });
+
+  it("Edit reveals the step verbs and the single footer Save", () => {
+    renderSheet({ arrange: false });
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
+
+    expect(screen.getByTestId("arrangement-done")).toBeInTheDocument();
+    expect(screen.queryByTestId("arrangement-edit")).toBeNull();
+    expect(screen.getByTestId("arrangement-undo")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-reset")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-add-section")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /reorder step/i })).toHaveLength(3);
+    expect(screen.getByTestId("arrangement-bounds-trigger-0")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-duplicate-1")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-remove-2")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-save")).toBeInTheDocument();
+    expect(screen.queryByTestId("arrangement-close")).toBeNull();
+  });
+
+  it("Done without edits returns to read-only and keeps the sheet open", () => {
+    const onOpenChange = vi.fn();
+    renderSheet({ onOpenChange });
+
+    fireEvent.click(screen.getByTestId("arrangement-done"));
+
+    expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeInTheDocument();
+    expect(screen.queryByText("Discard arrangement changes?")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("Done with edits asks to discard, and Discard restores the saved order in place", async () => {
+    const onOpenChange = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderSheet({ onOpenChange, onSave });
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+
+    fireEvent.click(screen.getByTestId("arrangement-remove-2"));
+    expect(draftSectionIndices()).toEqual(["0", "1"]);
+
+    fireEvent.click(screen.getByTestId("arrangement-done"));
+    await waitFor(() =>
+      expect(screen.getByText("Discard arrangement changes?")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^discard$/i }));
+
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument());
+    // Still open, read-only, and the dropped step is back.
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+    expect(screen.getByTestId("arrangement-close")).toBeInTheDocument();
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("Save persists the draft and returns to read-only", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderSheet({ onSave });
+
+    fireEvent.click(screen.getByTestId("arrangement-remove-2"));
+    fireEvent.click(screen.getByTestId("arrangement-save"));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument());
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
+    expect(draftSectionIndices()).toEqual(["0", "1"]);
   });
 });

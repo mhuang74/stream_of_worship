@@ -883,6 +883,7 @@ describe("SongsetEditorClient arrangement save", () => {
       ...data, itemCount: 2, durationSeconds: 46, items: [first, second],
     }} />);
     await openArrangementSheet();
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
     fireEvent.click(screen.getByTestId("arrangement-save"));
 
     await waitFor(() => expect(screen.getByTestId("shell-duration")).toHaveTextContent("31"));
@@ -910,6 +911,7 @@ describe("SongsetEditorClient arrangement save", () => {
     render(<SongsetEditorClient songsetId="songset-1" initialData={initialData()} />);
     await openArrangementSheet();
 
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
     fireEvent.click(screen.getByTestId("arrangement-save"));
     await waitFor(() =>
       expect(
@@ -1024,6 +1026,7 @@ describe("SongsetEditorClient arrangement save", () => {
     render(<SongsetEditorClient songsetId="songset-1" initialData={initialData()} />);
     await openArrangementSheet();
 
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
     fireEvent.click(screen.getByTestId("arrangement-save"));
 
     await waitFor(() =>

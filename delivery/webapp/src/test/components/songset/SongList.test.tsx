@@ -1,18 +1,31 @@
 import { describe, it, expect, vi } from "vitest";
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { screen, fireEvent, waitFor, act } from "@testing-library/react";
+import type { DragEndEvent } from "@dnd-kit/core";
 import { renderWithLocale as render } from "@/test/render";
 import { SongList, SongListItem } from "@/components/songset/SongList";
+import type { ResolvedGlueJunction } from "@/lib/glue/resolve";
 
 // Captured DndContext id values across renders, for hydration-stability assertions.
 const capturedDndContextIds: string[] = [];
+// The current DndContext handler, so a test can complete a drag by hand.
+let capturedOnDragEnd: ((event: DragEndEvent) => void) | null = null;
 
 // Mock dnd-kit
 vi.mock("@dnd-kit/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@dnd-kit/core")>();
   return {
     ...actual,
-    DndContext: ({ id, children }: { id?: string; children: React.ReactNode }) => {
+    DndContext: ({
+      id,
+      children,
+      onDragEnd,
+    }: {
+      id?: string;
+      children: React.ReactNode;
+      onDragEnd?: (event: DragEndEvent) => void;
+    }) => {
       if (id) capturedDndContextIds.push(id);
+      capturedOnDragEnd = onDragEnd ?? null;
       return <div data-testid="dnd-context" data-id={id}>{children}</div>;
     },
     useSensor: vi.fn(() => ({})),
@@ -372,6 +385,88 @@ describe("SongList", () => {
       // mirroring the SSR/hydration invariant that React's useId guarantees.
       rerender(<SongList {...defaultProps} />);
       expect(capturedDndContextIds[1]).toBe(firstId);
+    });
+  });
+
+  describe("reorder confirmation", () => {
+    const thirdItem: SongListItem = {
+      ...mockItems[1],
+      id: "item-3",
+      position: 2,
+      song: { ...mockItems[1].song!, id: "song-3", title: "Be Thou My Vision" },
+    };
+    const ready = { state: "ready" } as ResolvedGlueJunction;
+
+    /** Completes one drag by hand: dnd-kit is mocked to expose its handler. */
+    const drag = (activeId: string, overId: string) => {
+      act(() => {
+        capturedOnDragEnd?.({ active: { id: activeId }, over: { id: overId } } as DragEndEvent);
+      });
+    };
+
+    it("asks first, naming the take and the new pairing, and only then reorders", () => {
+      const onReorder = vi.fn();
+      renderList({
+        onReorder,
+        items: [{ ...mockItems[0], glue: ready }, mockItems[1], thirdItem],
+      });
+
+      drag("item-1", "item-2");
+
+      expect(screen.getByTestId("reorder-confirm")).toBeInTheDocument();
+      expect(screen.getByText("Amazing Grace → How Great Thou Art")).toBeInTheDocument();
+      expect(screen.getByText("Amazing Grace now meets Be Thou My Vision")).toBeInTheDocument();
+      expect(onReorder).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByTestId("reorder-confirm-action"));
+
+      expect(onReorder).toHaveBeenCalledTimes(1);
+      expect(onReorder.mock.calls[0][0].map((item: SongListItem) => item.id)).toEqual([
+        "item-2",
+        "item-1",
+        "item-3",
+      ]);
+      expect(screen.queryByTestId("reorder-confirm")).toBeNull();
+    });
+
+    it("leaves the order untouched when the user keeps it", () => {
+      const onReorder = vi.fn();
+      renderList({
+        onReorder,
+        items: [{ ...mockItems[0], glue: ready }, mockItems[1], thirdItem],
+      });
+
+      drag("item-1", "item-2");
+      fireEvent.click(screen.getByTestId("reorder-cancel"));
+
+      expect(onReorder).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("reorder-confirm")).toBeNull();
+    });
+
+    it("says the song now ends the Songset when the drag makes it last", () => {
+      const onReorder = vi.fn();
+      renderList({ onReorder, items: [{ ...mockItems[0], glue: ready }, mockItems[1]] });
+
+      drag("item-1", "item-2");
+
+      expect(screen.getByText("Amazing Grace now ends the Songset")).toBeInTheDocument();
+      expect(onReorder).not.toHaveBeenCalled();
+    });
+
+    it("reorders immediately when no in-use take depends on the pairing", () => {
+      for (const glue of [undefined, { state: "stale" } as ResolvedGlueJunction]) {
+        const onReorder = vi.fn();
+        const { unmount } = renderList({
+          onReorder,
+          items: [{ ...mockItems[0], glue }, mockItems[1], thirdItem],
+        });
+
+        drag("item-1", "item-2");
+
+        expect(screen.queryByTestId("reorder-confirm")).toBeNull();
+        expect(onReorder).toHaveBeenCalledTimes(1);
+        unmount();
+      }
     });
   });
 
