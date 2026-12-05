@@ -169,6 +169,15 @@ The project consists of **nine architecturally separate components**:
 - **Safety**:
   - Use `run_in_background=True` for long-running analysis tasks.
   - Verify file existence before reading/processing.
+
+### Product changelog
+
+- The changelog is drafted from merged work and published only through the reviewed PR that edits `delivery/changelog/content.json`. Do not hand-edit `content.json`, `review-state.json`, or the generated `CHANGELOG.md` in ordinary feature PRs.
+- Add the `changelog:include` label when a customer-visible change falls outside the automatically covered product paths (`delivery/webapp`, `delivery/render-worker`, `delivery/simdps-worker`, `ops/admin-cli`, `ops/analysis-service`, `reports/`, `docs/reports/`). Use `changelog:skip` for internal, preview-only, or non-customer work. Direct commits use a `Changelog: include` or `Changelog: skip` trailer; skip wins.
+- During a changelog review, keep entry IDs stable, set `highlightId`, and run `pnpm --filter @sow/changelog generate`. CI runs `pnpm --filter @sow/changelog check` and the script tests.
+- Changes under `delivery/changelog/**` trigger both the webapp deploy pipeline and the marketing Vercel build.
+- Architecture: [DEVELOPER.md § Product Changelog](DEVELOPER.md#product-changelog). Runbook: [delivery/changelog/README.md](delivery/changelog/README.md).
+
 ## Webapp visual validation (test user)
 
 Real pages (`/songsets`, `/favorites`, dashboard) are auth-gated — unauthenticated requests get HTTP 307 to `/login?callbackUrl=...`. To visually validate changes in a real browser:

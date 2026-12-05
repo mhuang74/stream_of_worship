@@ -4,18 +4,32 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "CHANGELOG.md"
+      - "delivery/changelog/**"
       - "delivery/webapp/**"
       - "delivery/marketing/**"
       - "delivery/render-worker/**"
       - "delivery/simdps-worker/**"
       - "ops/admin-cli/**"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/changelog.yml"
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changelog:
+    name: Changelog Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node delivery/changelog/scripts/markdown.mjs --check
+      - run: node --test delivery/changelog/scripts/*.test.mjs
+
   webapp-lint-and-test:
     name: Webapp Lint & Test
     runs-on: ubuntu-latest

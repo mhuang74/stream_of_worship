@@ -172,7 +172,7 @@ describe("Deploy workflow", () => {
     const on = workflow.on as Record<string, unknown>;
     const push = on.push as { paths: string[] };
     expect(push.paths).toEqual(
-      expect.arrayContaining(["delivery/webapp/**", "delivery/render-worker/**"]),
+      expect.arrayContaining(["delivery/webapp/**", "delivery/changelog/**", "delivery/render-worker/**"]),
     );
   });
 
@@ -246,6 +246,18 @@ describe("Deploy workflow", () => {
     const steps = jobs["deploy-render-worker"].steps as Array<{ run?: string }>;
     const lambdaStep = steps.find((s) => s.run?.includes("lambda update-function-code"));
     expect(lambdaStep).toBeDefined();
+  });
+});
+
+describe("Changelog workflow", () => {
+  it("keeps an open draft stable and requests a write token only for validated entries", () => {
+    const workflow = loadWorkflow(path.join(REPO_ROOT, ".github", "workflows", "changelog.yml"));
+    const jobs = workflow.jobs as Record<string, { if: string; steps: Array<Record<string, string>> }>;
+    expect(jobs.draft.if).toContain("refs/heads/main");
+    const steps = jobs.draft.steps;
+    expect(steps.find((step) => step.id === "existing")?.run).toContain("gh pr list");
+    expect(steps.find((step) => step.id === "draft")?.if).toBe("steps.existing.outputs.skip != 'true'");
+    expect(steps.find((step) => step.id === "app")?.if).toBe("steps.draft.outputs.ready == 'true'");
   });
 });
 

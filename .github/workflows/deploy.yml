@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "delivery/webapp/**"
+      - "delivery/changelog/**"
       - "delivery/render-worker/**"
 
 jobs:
@@ -32,7 +33,7 @@ jobs:
             webapp=false
             render_worker=false
             for file in $(git diff --name-only "$before" "${{ github.sha }}"); do
-              if [[ "$file" == delivery/webapp/* ]]; then webapp=true; fi
+              if [[ "$file" == delivery/webapp/* || "$file" == delivery/changelog/* ]]; then webapp=true; fi
               if [[ "$file" == delivery/render-worker/* ]]; then render_worker=true; fi
             done
             echo "webapp=$webapp" >> $GITHUB_OUTPUT

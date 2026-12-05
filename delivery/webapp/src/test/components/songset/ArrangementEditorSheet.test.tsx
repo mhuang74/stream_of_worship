@@ -217,18 +217,25 @@ describe("ArrangementEditorSheet", () => {
   });
 
   function renderSheet(
-    overrides: Partial<Parameters<typeof ArrangementEditorSheet>[0]> = {}
+    overrides: Partial<Parameters<typeof ArrangementEditorSheet>[0]> & { arrange?: boolean } = {}
   ) {
-    const item = overrides.item ?? makeItem();
+    // The sheet opens read-only (variant 1 "absence"), so every editing test
+    // enters Arrange mode through the header's Edit control.
+    const { arrange = true, ...propOverrides } = overrides;
+    const item = propOverrides.item ?? makeItem();
     const props = {
       isOpen: true,
       onOpenChange: vi.fn(),
       item,
       items: [item],
       onSave: vi.fn().mockResolvedValue(undefined),
-      ...overrides,
+      ...propOverrides,
     };
-    return { props, ...render(<ArrangementEditorSheet {...props} />) };
+    const view = render(<ArrangementEditorSheet {...props} />);
+    if (arrange && screen.queryByTestId("arrangement-edit")) {
+      fireEvent.click(screen.getByTestId("arrangement-edit"));
+    }
+    return { props, ...view };
   }
 
   /** Re-render after the transport mock moved (position/status are external). */
@@ -1090,7 +1097,10 @@ describe("ArrangementEditorSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: /^reset arrangement$/i }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(null));
-    await waitFor(() => expect(screen.getByTestId("arrangement-save")).toBeEnabled());
+    // A successful Reset ends the arranging session: the sheet is read-only
+    // again with Edit as its only footer-adjacent unlock.
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeEnabled());
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
@@ -1107,10 +1117,11 @@ describe("ArrangementEditorSheet", () => {
       },
       arrangementSteps: null,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
-    expect(screen.getByTestId("arrangement-add-section")).toBeDisabled();
+    // Read-only: the structural affordances are absent, not merely disabled.
+    expect(screen.queryByTestId("arrangement-add-section")).toBeNull();
     expect(screen.queryByTestId("arrangement-add-dialog")).toBeNull();
     expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
     expect(screen.getByTestId("arrangement-close")).toBeEnabled();
@@ -1130,7 +1141,7 @@ describe("ArrangementEditorSheet", () => {
       },
       arrangementSteps: null,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
     expect(
@@ -1147,7 +1158,7 @@ describe("ArrangementEditorSheet", () => {
       arrangedDurationSeconds: null,
       arrangementAnalysisAvailable: true,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.queryAllByTestId("arrangement-draft-step")).toHaveLength(0);
     expect(screen.getByText(/saved arrangement is invalid or stale/i)).toBeInTheDocument();
@@ -1173,7 +1184,7 @@ describe("ArrangementEditorSheet", () => {
       arrangedDurationSeconds: 10,
       arrangementAnalysisAvailable: true,
     });
-    renderSheet({ item, items: [item] });
+    renderSheet({ item, items: [item], arrange: false });
 
     expect(screen.getAllByTestId("arrangement-draft-step")).toHaveLength(1);
     expect(screen.getByText(/unavailable or stale/i)).toBeInTheDocument();
@@ -1210,8 +1221,8 @@ describe("ArrangementEditorSheet", () => {
     );
 
     expect(screen.getByTestId("arrangement-too-many-error")).toBeInTheDocument();
-    expect(screen.queryByTestId("arrangement-save")).not.toBeInTheDocument();
-    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
+    // Arrange mode always renders the single footer Save; over-limit disables it.
+    expect(screen.getByTestId("arrangement-save")).toBeDisabled();
     expect(screen.getByTestId("arrangement-audition-play")).toBeDisabled();
     // Over-limit is a live editing state: the amber step-count message is the
     // only feedback, never a destructive stale/invalid alert.
@@ -1330,5 +1341,180 @@ describe("ArrangementEditorSheet", () => {
     expect(
       screen.getByText(/Saving keeps only these sections; Reset restores the full recording/i)
     ).toBeInTheDocument();
+  });
+
+  it("opens read-only: the step verbs are absent, not merely disabled", () => {
+    renderSheet({ arrange: false });
+
+    // Level 1 "absence": Edit is the only structural control, and the footer
+    // carries exactly one button.
+    expect(screen.getByTestId("arrangement-edit")).toBeEnabled();
+    expect(screen.getByTestId("arrangement-close")).toBeEnabled();
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
+    expect(screen.queryByTestId("arrangement-undo")).toBeNull();
+    expect(screen.queryByTestId("arrangement-reset")).toBeNull();
+    expect(screen.queryByTestId("arrangement-add-section")).toBeNull();
+    expect(screen.queryByRole("button", { name: /reorder step/i })).toBeNull();
+    expect(screen.queryByTestId("arrangement-bounds-trigger-0")).toBeNull();
+    expect(screen.queryByTestId("arrangement-duplicate-0")).toBeNull();
+    expect(screen.queryByTestId("arrangement-remove-0")).toBeNull();
+    // Reading still shows the bounds, the lyrics, and the transition review.
+    expect(screen.getByTestId("arrangement-bounds-readonly-0")).toHaveTextContent(
+      "0:00.0–0:10.0"
+    );
+    expect(screen.getAllByTestId("arrangement-lyric-line").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("arrangement-review-transition-0")).toBeInTheDocument();
+  });
+
+  it("gates only the structural verbs while read-only, not the Generated Transition selection", () => {
+    type SheetProps = Parameters<typeof ArrangementEditorSheet>[0];
+    // The junction section needs a next song, so the sheet holds two items.
+    const saved = JSON.stringify({
+      version: 1,
+      steps: [{ sectionIndex: 0, label: "Verse", startSeconds: 0, endSeconds: 10 }],
+    });
+    const item = makeItem({ id: "item-0", position: 0, arrangementSteps: saved, arrangedDurationSeconds: 10 });
+    const next = makeItem({ id: "item-1", position: 1, songId: "song-2" });
+    const take = (id: string) => ({
+      id,
+      seconds: 3,
+      createdAt: "2026-11-29T10:00:00.000Z",
+      status: "ready" as const,
+      stale: false,
+    });
+    // One take in use plus one candidate: the candidate offers `Use`.
+    const junction = {
+      target: "junction" as const,
+      fromItemId: item.id,
+      toItemId: next.id,
+      inUseTakeId: "take-1",
+      versions: [
+        {
+          jobId: "job-1", mode: "standard" as const, beats: 8, phase: "ready" as const,
+          active: true, elapsedSeconds: 0, createdAt: "2026-11-29T10:00:00.000Z",
+          errorCode: null, errorDetail: null, take: take("take-1"), inUse: true,
+        },
+        {
+          jobId: "job-2", mode: "fast" as const, beats: 8, phase: "ready" as const,
+          active: false, elapsedSeconds: 0, createdAt: "2026-11-29T09:00:00.000Z",
+          errorCode: null, errorDetail: null, take: take("take-2"), inUse: false,
+        },
+      ],
+      history: null,
+      unavailableReason: null,
+    };
+    renderSheet({
+      arrange: false,
+      item,
+      items: [item, next],
+      showBoundaries: false,
+      songsetId: "set-1",
+      glueTarget: junction,
+      glueSlots: {
+        targetFor: () => junction,
+        isGenerating: () => false,
+        historyStatusFor: () => null,
+        isJobPending: () => false,
+        refreshing: false,
+        error: null,
+      } as unknown as SheetProps["glueSlots"],
+      onUpdateGlue: vi.fn(),
+    });
+
+    // Level 1 keeps every affordance that cannot reorder or re-bound the Steps,
+    // so the Generated Transition selection stays usable without pressing Edit.
+    expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /reorder step/i })).toBeNull();
+    expect(screen.queryByTestId("arrangement-bounds-trigger-0")).toBeNull();
+    expect(screen.getByTestId("glue-version-use")).toBeEnabled();
+  });
+
+  it("Edit reveals the step verbs and the single footer Save", () => {
+    renderSheet({ arrange: false });
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
+
+    expect(screen.getByTestId("arrangement-done")).toBeInTheDocument();
+    expect(screen.queryByTestId("arrangement-edit")).toBeNull();
+    expect(screen.getByTestId("arrangement-undo")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-reset")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-add-section")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /reorder step/i })).toHaveLength(3);
+    expect(screen.getByTestId("arrangement-bounds-trigger-0")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-duplicate-1")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-remove-2")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-save")).toBeInTheDocument();
+    expect(screen.queryByTestId("arrangement-close")).toBeNull();
+  });
+
+  it("Done without edits returns to read-only and keeps the sheet open", () => {
+    const onOpenChange = vi.fn();
+    renderSheet({ onOpenChange });
+
+    fireEvent.click(screen.getByTestId("arrangement-done"));
+
+    expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument();
+    expect(screen.getByTestId("arrangement-close")).toBeInTheDocument();
+    expect(screen.queryByText("Discard arrangement changes?")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("Done after manually restoring the saved order clears undo history for the next session", async () => {
+    renderSheet();
+
+    // Duplicate a step, then remove the duplicate: the draft is back at the
+    // saved order with no pending changes, but the history is not empty.
+    fireEvent.click(screen.getByTestId("arrangement-duplicate-1"));
+    expect(draftSectionIndices()).toEqual(["0", "1", "1", "2"]);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/unsaved/i);
+    fireEvent.click(screen.getByTestId("arrangement-remove-2"));
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Suggested arrangement$/);
+
+    fireEvent.click(screen.getByTestId("arrangement-done"));
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument());
+
+    // A fresh session starts with nothing to undo: the previous session's
+    // edits cannot reappear and make the draft dirty.
+    fireEvent.click(screen.getByTestId("arrangement-edit"));
+    expect(screen.getByTestId("arrangement-undo")).toBeDisabled();
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+    expect(screen.getByTestId("arrangement-status")).toHaveTextContent(/^Suggested arrangement$/);
+  });
+
+  it("Done with edits asks to discard, and Discard restores the saved order in place", async () => {
+    const onOpenChange = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderSheet({ onOpenChange, onSave });
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+
+    fireEvent.click(screen.getByTestId("arrangement-remove-2"));
+    expect(draftSectionIndices()).toEqual(["0", "1"]);
+
+    fireEvent.click(screen.getByTestId("arrangement-done"));
+    await waitFor(() =>
+      expect(screen.getByText("Discard arrangement changes?")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^discard$/i }));
+
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument());
+    // Still open, read-only, and the dropped step is back.
+    expect(draftSectionIndices()).toEqual(["0", "1", "2"]);
+    expect(screen.getByTestId("arrangement-close")).toBeInTheDocument();
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("Save persists the draft and returns to read-only", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderSheet({ onSave });
+
+    fireEvent.click(screen.getByTestId("arrangement-remove-2"));
+    fireEvent.click(screen.getByTestId("arrangement-save"));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("arrangement-edit")).toBeInTheDocument());
+    expect(screen.queryByTestId("arrangement-save")).toBeNull();
+    expect(draftSectionIndices()).toEqual(["0", "1"]);
   });
 });

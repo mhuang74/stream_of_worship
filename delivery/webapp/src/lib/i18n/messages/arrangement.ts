@@ -9,7 +9,8 @@ import { bundle } from "../messages";
 export const arrangementBundle = bundle({
   en: {
     // Row action and badge
-    "arrangement.action.edit": "Arrange",
+    "arrangement.action.open": "Arrangement",
+    "arrangement.action.edit": "Edit",
     "arrangement.badge.arranged": "Arranged",
     "arrangement.disabled.noAnalysis":
       "Recording analysis is unavailable, so a new arrangement cannot be created.",
@@ -41,6 +42,7 @@ export const arrangementBundle = bundle({
     "arrangement.action.saving": "Saving...",
     "arrangement.action.cancel": "Cancel",
     "arrangement.action.close": "Close",
+    "arrangement.action.done": "Done",
     "arrangement.action.addSection": "Add section",
     "arrangement.action.duplicateAria": "Duplicate step",
     "arrangement.action.removeAria": "Remove step",
@@ -156,11 +158,16 @@ export const arrangementBundle = bundle({
 
     // Toasts
     "arrangement.toast.saved": "Arrangement saved",
+    "arrangement.toast.savedStale.singular":
+      "Arrangement saved · 1 Generated Transition is stale",
+    "arrangement.toast.savedStale.plural":
+      "Arrangement saved · {count} Generated Transitions are stale",
     "arrangement.toast.reset": "Arrangement reset",
   },
   "zh-Hant": {
     // Row action and badge
-    "arrangement.action.edit": "編排",
+    "arrangement.action.open": "編排",
+    "arrangement.action.edit": "編輯",
     "arrangement.badge.arranged": "已編排",
     "arrangement.disabled.noAnalysis": "錄音分析資料不可用，無法建立新編排。",
     "arrangement.duration.unavailable": "無法計算長度",
@@ -189,6 +196,7 @@ export const arrangementBundle = bundle({
     "arrangement.action.saving": "儲存中...",
     "arrangement.action.cancel": "取消",
     "arrangement.action.close": "關閉",
+    "arrangement.action.done": "完成",
     "arrangement.action.addSection": "加入段落",
     "arrangement.action.duplicateAria": "複製步驟",
     "arrangement.action.removeAria": "移除步驟",
@@ -290,6 +298,8 @@ export const arrangementBundle = bundle({
 
     // Toasts
     "arrangement.toast.saved": "編排已儲存",
+    "arrangement.toast.savedStale.singular": "編排已儲存，1 段生成轉場已過期",
+    "arrangement.toast.savedStale.plural": "編排已儲存，{count} 段生成轉場已過期",
     "arrangement.toast.reset": "已重設編排",
   },
 });

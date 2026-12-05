@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arrangement lock — three UX variations</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1c1f; --muted: #5c636e; --border: #e2e5ea;
+    --surface: #f6f7f9; --ok: #0f7b3f; --bad: #b3261e; --accent: #1a5fb4;
+    --warn: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a; --fg: #e6e8ec; --muted: #9aa2ae; --border: #2b2f36;
+      --surface: #1b1e23; --ok: #6fcf97; --bad: #ff8a80; --accent: #7ab0ff;
+      --warn: #f0b06b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2.5rem 1.5rem 5rem; background: var(--bg); color: var(--fg);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans",
+          "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; }
+  h1 { font-size: 1.65rem; margin: 0 0 .35rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.15rem; margin: 2.6rem 0 .8rem; padding-bottom: .4rem;
+       border-bottom: 1px solid var(--border); }
+  h3 { font-size: 1rem; margin: 1.4rem 0 .4rem; }
+  p { margin: .6rem 0; }
+  .meta { color: var(--muted); font-size: .875rem; margin-bottom: 1.8rem; }
+  .lead { font-size: .95rem; }
+  ul, ol { margin: .5rem 0; padding-left: 1.35rem; }
+  li { margin: .3rem 0; }
+  table { width: 100%; border-collapse: collapse; margin: .8rem 0 1.2rem; font-size: .875rem; }
+  th, td { text-align: left; padding: .45rem .55rem; border-bottom: 1px solid var(--border);
+           vertical-align: top; }
+  th { background: var(--surface); font-weight: 600; font-size: .78rem; text-transform: uppercase;
+       letter-spacing: .03em; color: var(--muted); }
+  tbody tr:hover { background: var(--surface); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem;
+         background: var(--surface); padding: .1rem .3rem; border-radius: 4px; }
+  .ok { color: var(--ok); font-weight: 600; }
+  .warn { color: var(--warn); font-weight: 600; }
+  .note { color: var(--muted); font-size: .8rem; }
+  .variant { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 1.5rem;
+             align-items: start; margin: 1rem 0 2.4rem; }
+  @media (max-width: 860px) { .variant { grid-template-columns: 1fr; } }
+  figure { margin: 0; }
+  figure video { display: block; width: 100%; height: auto; border: 1px solid var(--border);
+                 border-radius: 8px; background: var(--surface); }
+  figcaption { color: var(--muted); font-size: .78rem; margin-top: .35rem; }
+  .concept { font-size: .95rem; margin-top: 0; }
+  .where { color: var(--muted); font-size: .85rem; margin: .2rem 0 .9rem; }
+  .tradeoffs h3 { margin-top: 1.1rem; }
+  footer { margin-top: 3rem; color: var(--muted); font-size: .8rem;
+           border-top: 1px solid var(--border); padding-top: 1rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Arrangement lock — three UX variations</h1>
+<p class="meta">2026-12-04 · prototype <code>prototypes/arrangement-lock/index.html</code> · recordings <code>reports/assets/arrangement-lock-ux-2026-12-04/</code> · phone viewport 390×844, scripted, standalone prototype (no production code touched)</p>
+
+<p class="lead">Dragging song sections in the Arrangement sheet is easy to do by accident. A saved reorder is not cheap either: the Glue descriptor is content-addressed over both sides' arrangement steps, so every Generated Transition at the item's junctions goes stale and the junctions need regeneration before the next render. Today the only recovery is in-sheet undo, which dies the moment the sheet closes.</p>
+
+<h2>Problem and mechanics</h2>
+<p><code>buildGlueDescriptor</code> (<code>delivery/webapp/src/lib/glue/descriptor.ts</code>) folds each side's arrangement steps into the descriptor key, and <code>resolveGlueJunctions</code> (<code>delivery/webapp/src/lib/glue/resolve.ts</code>) compares that key against the stored take. Change the step order and the key no longer matches: the take stays selectable as a listen-only version, but the junction is <span class="warn">stale</span> and needs a fresh take before render. A drag therefore silently converts "arranged" into "arranged, but its transitions no longer describe it".</p>
+<p>The three variations below answer one question differently: <em>where does the lock live?</em> All three share the semantics in the next section, so the comparison is purely about surface and friction.</p>
+
+<h2>Shared semantics</h2>
+<ul>
+  <li><strong>Lock engages on the first successful Save</strong> of an arrangement — always, even when the item has no Generated Transition at its junctions yet. Nothing is locked before the first save; an item with no saved arrangement shows only <code>Arrange</code>.</li>
+  <li><strong>Locked disables every structural edit:</strong> drag reorder, add, duplicate, remove, and time-bounds editing. Drag grips and step icons are not rendered at all, so a drag cannot even begin.</li>
+  <li><strong>Preview, listening, and Reset stay available</strong> while locked.</li>
+  <li><strong>Unlocking is explicit</strong> — a named control, never an accidental gesture.</li>
+  <li><strong>Saving while editing confirms first</strong>, listing the Generated Transitions that will go stale. Confirmed takes stay as listen-only stale versions; the junctions need regeneration before render.</li>
+  <li><strong>Closing an unlocked sheet with unsaved changes</strong> keeps the existing <em>discard changes?</em> confirmation.</li>
+</ul>
+
+<h2>Variant A — Locked score</h2>
+<div class="variant">
+  <figure>
+    <video controls muted loop playsinline width="360" src="assets/arrangement-lock-ux-2026-12-04/variant-a-locked-score.mp4"></video>
+    <figcaption>Variant A · 19.3 s · 390×844</figcaption>
+  </figure>
+  <div>
+    <p class="concept"><strong>One <code>Arrange</code> button; the sheet opens read-only and carries the lock.</strong></p>
+    <p class="where">The lock lives in the sheet header: a <code>Locked</code> chip beside an <code>Edit</code> button, with a hint under the step list.</p>
+    <h3>What the recording shows</h3>
+    <ol>
+      <li>Songset page: three arranged items, two in-use junctions.</li>
+      <li><code>Arrange</code> on <em>全然向祢</em> → sheet opens <code>Locked</code>: chip, hint, no grips, footer reads <code>Close</code>.</li>
+      <li>Drag attempt on <code>chorus 1</code> — the list does not move.</li>
+      <li><code>Edit</code> → chip flips to <code>Editing</code>, amber banner names both transitions that saving will invalidate, grips and step icons appear, footer becomes <code>Save</code>.</li>
+      <li>Drag <code>chorus 1</code> below <code>chorus 2</code>; status turns to <em>Unsaved changes</em>.</li>
+      <li><code>Save</code> → confirm dialog <em>Invalidate 2 Generated Transitions?</em> listing both junctions.</li>
+      <li><code>Save and invalidate</code> → sheet is locked again, toast <em>Arrangement saved · 2 Generated Transitions are stale</em>.</li>
+      <li>Close the sheet → both junctions on the page show <span class="warn">Stale</span> / <em>arrangement changed</em>.</li>
+    </ol>
+    <div class="tradeoffs">
+      <h3>Tradeoffs</h3>
+      <ul>
+        <li><span class="ok">The lock sits exactly where the accident happens</span> — the step list a thumb drags on.</li>
+        <li><span class="ok">Preserves the sheet's single-<code>Save</code> contract</span>: one item, one save, no cross-item bookkeeping.</li>
+        <li><span class="ok">Reading costs nothing extra</span>: <code>Arrange</code> still opens the sheet, just locked.</li>
+        <li><span class="warn">The affordance is inside the sheet</span>, so the row can't tell you an item is locked; discoverability relies on the chip and hint.</li>
+        <li><span class="warn">Two taps to edit</span> (open, then <code>Edit</code>) versus one today.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<h2>Variant B — Split entry</h2>
+<div class="variant">
+  <figure>
+    <video controls muted loop playsinline width="360" src="assets/arrangement-lock-ux-2026-12-04/variant-b-split-entry.mp4"></video>
+    <figcaption>Variant B · 20.0 s · 390×844</figcaption>
+  </figure>
+  <div>
+    <p class="concept"><strong>Two row actions: <code>View</code> reads, a pencil edits.</strong></p>
+    <p class="where">The lock lives at the item row: <code>View</code> as text plus an icon-only pencil (<code>aria-label="Edit"</code>), each 32 px tall; a <code>Locked</code> badge joins the <code>Arranged</code> badge.</p>
+    <h3>What the recording shows</h3>
+    <ol>
+      <li>Page with the <code>View</code>/pencil cluster and <code>Locked</code> badges.</li>
+      <li><code>View</code> → read-only sheet, lock chip, hint, no grips.</li>
+      <li>Drag attempt — nothing moves. <code>Close</code> is immediate (no dirt).</li>
+      <li>Pencil on the row → sheet opens <em>already editing</em>: banner, grips, <code>Save</code>.</li>
+      <li>Drag, <code>Save</code>, confirm, <code>Save and invalidate</code>.</li>
+      <li>Sheet <strong>closes</strong>; the page shows the row <code>Locked</code> badge and both junctions <span class="warn">Stale</span>, toast visible.</li>
+    </ol>
+    <div class="tradeoffs">
+      <h3>Tradeoffs</h3>
+      <ul>
+        <li><span class="ok">Row states the lock before you open anything</span>; reading and editing are visibly different intents.</li>
+        <li><span class="ok">Editing is one tap from the page</span>, faster than A.</li>
+        <li><span class="warn">A second entry affordance per row</span> crowds an already busy action cluster, and the pencil is icon-only.</li>
+        <li><span class="warn">No in-sheet escape</span>: to get back to read-only you close and reopen with <code>View</code>, discarding nothing but losing your place.</li>
+        <li><span class="warn">Two sheet modes must be kept visually distinct</span>, or users can't tell why grips vanished.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<h2>Variant C — Songset edit mode</h2>
+<div class="variant">
+  <figure>
+    <video controls muted loop playsinline width="360" src="assets/arrangement-lock-ux-2026-12-04/variant-c-songset-mode.mp4"></video>
+    <figcaption>Variant C · 18.5 s · 390×844</figcaption>
+  </figure>
+  <div>
+    <p class="concept"><strong>One page-level toggle unlocks every row for a session.</strong></p>
+    <p class="where">The lock lives in the songset toolbar: <code>Edit arrangements</code> off, amber <code>Editing arrangements</code> + <code>Done</code> on. Sheets have no per-sheet Save — the footer is <code>Done</code>.</p>
+    <h3>What the recording shows</h3>
+    <ol>
+      <li>Locked page: toolbar <code>Edit arrangements</code>, every row action is <code>View</code>.</li>
+      <li>Toggle → toolbar turns amber, <code>Editing arrangements</code> + <code>Done</code>, row actions become <code>Arrange</code>.</li>
+      <li><code>Arrange</code> on <em>全然向祢</em> → sheet opens editable with no <code>Save</code>.</li>
+      <li>Drag <code>chorus 1</code> below <code>chorus 2</code> → sticky session bar appears: <em>1 unsaved arrangement</em> + <code>Save all</code> / <code>Discard</code>.</li>
+      <li><code>Done</code> → back to the page, drafts kept, bar still showing one unsaved.</li>
+      <li><code>Save all</code> → confirm listing the union of affected junctions.</li>
+      <li><code>Save and invalidate</code> → mode turns off, bar disappears, toast, both junctions <span class="warn">Stale</span>.</li>
+    </ol>
+    <div class="tradeoffs">
+      <h3>Tradeoffs</h3>
+      <ul>
+        <li><span class="ok">The lock is a mode with one obvious off switch</span>, and it scales to editing several songs back to back.</li>
+        <li><span class="ok">Cross-item drafts</span> let you fix three arrangements and invalidate once.</li>
+        <li><span class="warn">New session state</span>: which drafts are dirty, what <code>Done</code> keeps, what <code>Save all</code> means when one item fails.</li>
+        <li><span class="warn">Bulk-save failure handling</span> does not exist today — partial success would leave the bar showing ambiguous dirt.</li>
+        <li><span class="warn">A mode the user can forget is on</span>, so a later drag is again an accident, just a rarer one.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<h2>Comparison</h2>
+<table>
+  <thead>
+    <tr><th>&nbsp;</th><th>A · Locked score</th><th>B · Split entry</th><th>C · Songset mode</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Accidental-change risk</strong></td>
+      <td class="ok">Lowest — grips only exist after an explicit <code>Edit</code></td>
+      <td class="ok">Low — same in-sheet protection, plus a row-level pencil as the only edit path</td>
+      <td class="warn">Higher — while the mode is on, every sheet in the set is live-editable</td>
+    </tr>
+    <tr>
+      <td><strong>Friction to view</strong></td>
+      <td>One tap (<code>Arrange</code>) — unchanged from today</td>
+      <td>One tap (<code>View</code>)</td>
+      <td>One tap (<code>View</code>)</td>
+    </tr>
+    <tr>
+      <td><strong>Friction to edit</strong></td>
+      <td>Two taps (open, <code>Edit</code>)</td>
+      <td class="ok">One tap (row pencil)</td>
+      <td>Two taps (toggle, <code>Arrange</code>), amortised across many items</td>
+    </tr>
+    <tr>
+      <td><strong>Discoverability of the lock</strong></td>
+      <td class="warn">Inside the sheet — chip + hint only</td>
+      <td class="ok">Row badge + <code>View</code>/pencil split</td>
+      <td class="ok">Persistent toolbar state</td>
+    </tr>
+    <tr>
+      <td><strong>Mobile fit</strong></td>
+      <td class="ok">No new row chrome; the sheet is already a thumb-reach surface</td>
+      <td class="warn">Adds a second 32 px control to every row</td>
+      <td class="ok">No row growth in locked mode; a sticky bar while editing</td>
+    </tr>
+    <tr>
+      <td><strong>Production touchpoints</strong></td>
+      <td class="ok">Sheet only: header chip + <code>Edit</code>, mode gate on grips/icons, save confirm</td>
+      <td>Sheet modes + <code>SongList</code> row cluster + row badge</td>
+      <td class="warn">Sheet + <code>SongList</code> + <code>SongsetEditorClient</code> session state + bulk save</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Recommendation</h2>
+<p><strong>Variant A, the locked score.</strong> The lock sits where the accident happens — the step list — so it protects the gesture that actually costs a Generated Transition. It preserves the sheet's single-Save contract: one item, one save, one confirmation, no cross-item bookkeeping. And it adds one chip and one button to a surface that already exists rather than a new page mode or a second row affordance.</p>
+<p>B's cost is a second entry affordance on every row and no in-sheet escape from editing. C's cost is real session state: cross-item drafts, a bulk-save path with partial-failure semantics, and a mode users can forget is on. Neither is wrong, but both buy convenience A already has, at the price of state it does not need.</p>
+
+<h2>Implementation notes</h2>
+<h3>Variant A</h3>
+<ul>
+  <li><code>ArrangementEditorSheet.tsx</code> — add an <code>arrangementLock</code> mode beside <code>isDirty</code>/<code>hasSavableChanges</code> (computed near <code>hasSavableChanges</code>, ~1077). Lock when <code>initialDraftRef.current</code> reflects a persisted arrangement; unlock only from the header <code>Edit</code> action.</li>
+  <li>Header (~2450–2475): place the <code>Locked</code>/<code>Editing</code> chip next to the existing status dot and the <code>Edit</code> button beside Undo/Reset. Gate Undo and Reset to editable mode (Reset stays available locked, per the shared semantics).</li>
+  <li>Footer (~3010–3030): unchanged shape — <code>Close</code> when locked or clean, <code>Save</code> when dirty. The lock does not add a third state.</li>
+  <li>Step list: render grips, duplicate, remove, add, and the bounds editor only in editable mode; this alone makes a drag impossible (<code>commitDraft</code>/<code>arrayMove</code> at ~2074 are then unreachable from the pointer path).</li>
+  <li><code>handleSave</code> (~2144): when the draft is dirty <em>and</em> the item has junctions, open the invalidate confirmation before <code>persistArrangement</code>; on confirm, persist then mark junctions stale.</li>
+  <li>Staleness comes from <code>buildGlueDescriptor</code> / <code>resolveGlueJunctions</code>; the confirmation list should read the junction targets the sheet already resolves for preview, not a new query.</li>
+  <li><code>lib/i18n/messages/arrangement.ts</code> — new keys: <code>arrangement.lock.locked</code>, <code>arrangement.lock.editing</code>, <code>arrangement.lock.hint</code>, <code>arrangement.action.editArrangement</code>, <code>arrangement.dialog.invalidateTitle</code> (pluralised), <code>arrangement.dialog.invalidateDescription</code>, <code>arrangement.dialog.invalidateConfirm</code>, <code>arrangement.toast.savedStale</code>, <code>arrangement.badge.stale</code>. zh-Hant is compile-enforced by the bundle.</li>
+</ul>
+<h3>Variant B</h3>
+<ul>
+  <li><code>SongList.tsx</code> (~340–355) — replace the single <code>Arrange</code> button with a <code>View</code> text button plus an icon-only pencil (<code>aria-label</code> = edit); add a <code>Locked</code> badge beside <code>arrangement.badge.arranged</code>.</li>
+  <li><code>ArrangementEditorSheet.tsx</code> — accept an <code>initialMode: "view" | "edit"</code> prop; in <code>view</code> render no grips/icons and use the same save confirmation as A.</li>
+</ul>
+<h3>Variant C</h3>
+<ul>
+  <li><code>SongsetEditorClient.tsx</code> — hold <code>songsetMode</code> plus a draft map keyed by item id; <code>Save all</code> persists every dirty item and collects the union of invalidated junctions for one confirmation.</li>
+  <li>Needs explicit partial-failure behaviour: on a per-item error, keep that item dirty and keep the session bar honest.</li>
+  <li><code>ArrangementEditorSheet.tsx</code> — a mode where the footer is <code>Done</code> and drafts are hoisted to the parent instead of persisted in the sheet.</li>
+</ul>
+<p class="note">The prototype's preview rail is static — it draws the transport but plays nothing, so no recording shows audio. The prototype has no build step and is opened straight from <code>file://</code>; <code>?variant=A|B|C</code> selects a variation, <code>&amp;record=1</code> hides the switcher bar.</p>
+
+<footer>Next step: pick a variant; a separate plan implements it in the real editor.</footer>
+</main>
+</body>
+</html>

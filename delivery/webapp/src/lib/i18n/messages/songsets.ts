@@ -43,6 +43,11 @@ export const songsetsBundle = bundle({
     "songsets.toast.itemDuplicated": "Item duplicated",
     "songsets.toast.transitionUpdated": "Transition updated",
     "songsets.toast.descriptionUpdated": "Description updated",
+    "songsets.toast.reordered": "Song order saved",
+    "songsets.toast.reorderedStale.singular":
+      "Song order saved · 1 Generated Transition became stale",
+    "songsets.toast.reorderedStale.plural":
+      "Song order saved · {count} Generated Transitions became stale",
 
     // Toasts (download)
     "songsets.toast.preparingDownload": "Preparing download...",
@@ -135,6 +140,15 @@ export const songsetsBundle = bundle({
     "songsets.dialog.renameTitle": "Rename Songset",
     "songsets.dialog.renameDescription": "Enter a new name for this songset.",
 
+    // Reorder confirmation: a drag that stops an in-use Generated Transition
+    // from being used names the take and the new pairing first.
+    "songsets.reorder.title": "Move {song} to position {position}?",
+    "songsets.reorder.body": "These Generated Transitions will no longer be used:",
+    "songsets.reorder.repaired": "{from} now meets {to}",
+    "songsets.reorder.endsSet": "{from} now ends the Songset",
+    "songsets.reorder.keep": "Keep current order",
+    "songsets.reorder.confirm": "Move song",
+
     // Loading states
     "songsets.loading.songsets": "Loading songsets",
     "songsets.loading.songsetsSr": "Loading songsets…",
@@ -217,6 +231,9 @@ export const songsetsBundle = bundle({
     "songsets.toast.itemDuplicated": "已複製此項",
     "songsets.toast.transitionUpdated": "轉場已更新",
     "songsets.toast.descriptionUpdated": "描述已更新",
+    "songsets.toast.reordered": "歌曲順序已儲存",
+    "songsets.toast.reorderedStale.singular": "歌曲順序已儲存，1 段生成轉場已過期",
+    "songsets.toast.reorderedStale.plural": "歌曲順序已儲存，{count} 段生成轉場已過期",
 
     // Toasts (download)
     "songsets.toast.preparingDownload": "正在準備下載…",
@@ -308,6 +325,15 @@ export const songsetsBundle = bundle({
     "songsets.dialog.deleteNamedDescription": "確定要刪除「{name}」嗎？刪了就救不回來了。",
     "songsets.dialog.renameTitle": "重新命名敬拜歌單",
     "songsets.dialog.renameDescription": "為這個敬拜歌單取個新名字。",
+
+    // Reorder confirmation: a drag that stops an in-use Generated Transition
+    // from being used names the take and the new pairing first.
+    "songsets.reorder.title": "要將「{song}」移到第 {position} 位嗎？",
+    "songsets.reorder.body": "以下生成轉場將不再使用：",
+    "songsets.reorder.repaired": "「{from}」現在接到「{to}」",
+    "songsets.reorder.endsSet": "「{from}」現在是最後一首",
+    "songsets.reorder.keep": "保留目前順序",
+    "songsets.reorder.confirm": "移動歌曲",
 
     // Loading states
     "songsets.loading.songsets": "敬拜歌單載入中",

@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  transpilePackages: ["@sow/changelog"],
   allowedDevOrigins: ["192.168.8.102", "100.121.214.94", '192.168.8.139', 'unoccluded.tailscale'],
   serverExternalPackages: ["openai"],
 

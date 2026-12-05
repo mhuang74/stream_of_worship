@@ -23,7 +23,7 @@ This project consists of several architecturally separate components. Here's how
 | **Admin CLI** | Catalog management, audio download | `uv run --project ops/admin-cli --extra admin sow-admin --help` |
 | **User App** | Interactive TUI for transitions | `uv run --project lab/sow-app sow-app run` |
 | **Web App** | Browser-based worship set editor (login-gated) | `pnpm --filter sow-webapp dev` |
-| **Marketing Site** | Public marketing pages (landing, about, docs) | `pnpm --filter sow-marketing dev` |
+| **Marketing Site** | Public marketing pages (landing, about, docs, changelog) | `pnpm --filter sow-marketing dev` |
 | **Android App** | Native mobile worship set editor/player | `cd delivery/android && ./gradlew assembleDebug` |
 | **Analysis Service** | Audio analysis & stem separation | `cd ops/analysis-service && docker compose up -d` |
 | **Render Worker** | Serverless render processing | `cd delivery/render-worker && docker compose up --build` |
@@ -110,7 +110,7 @@ changes.
 
 ## Web App (`sow-webapp`)
 
-The public marketing pages (landing, about, docs) moved to the separate Marketing Site component (`delivery/marketing`, served at `https://streamofworship.com`). The webapp at `https://app.streamofworship.com` is login-first — unauthenticated visits to any app path redirect to `/login` — and in-app About/Docs links point at the marketing domain via `NEXT_PUBLIC_MARKETING_URL` (issue #213).
+The public marketing pages (landing, about, docs, changelog) moved to the separate Marketing Site component (`delivery/marketing`, served at `https://streamofworship.com`). The webapp at `https://app.streamofworship.com` is login-first — unauthenticated visits to any app path redirect to `/login` — and in-app About/Docs links point at the marketing domain via `NEXT_PUBLIC_MARKETING_URL` (issue #213).
 
 The Web App is the primary end-user interface for worship leaders and media teams. It is a Next.js browser application offering phone-first worship set preparation and playback, with desktop power-mode for advanced editing.
 
@@ -142,6 +142,9 @@ The Web App is the primary end-user interface for worship leaders and media team
 **Sharing & Settings**
 - Generate shareable public player links with configurable expiry
 - User settings (display name, default transition parameters)
+
+**Product Updates**
+- Bilingual `/changelog` page and dashboard highlight from the shared `@sow/changelog` package
 
 ### Prerequisites
 
@@ -244,7 +247,7 @@ See [delivery/webapp/README.md](delivery/webapp/README.md) for full deployment i
 
 ### Marketing Site (`sow-marketing`)
 
-The public marketing surface: landing, about, and docs pages, bilingual (English at root, 繁體中文 under `/zh-Hant`, switched via plain links). Tech: Next.js 16 static export (`output: "export"`), Tailwind v4.
+The public marketing surface: landing, about, docs, and changelog pages, bilingual (English at root, 繁體中文 under `/zh-Hant`, switched via plain links). Tech: Next.js 16 static export (`output: "export"`), Tailwind v4. The changelog archive and landing-page highlight come from the shared `@sow/changelog` package (`delivery/changelog/`), published only through a reviewed changelog PR.
 
 ```bash
 pnpm --filter sow-marketing dev      # dev server on :3001

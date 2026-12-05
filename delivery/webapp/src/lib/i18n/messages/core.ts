@@ -16,6 +16,7 @@ export const core = bundle({
     "nav.worship": "Worship",
     "nav.favorites": "Favorites",
     "nav.about": "About",
+    "nav.changelog": "Changelog",
     "nav.settings": "Settings",
     "nav.signOut": "Sign out",
 
@@ -253,6 +254,7 @@ export const core = bundle({
     "nav.worship": "敬拜",
     "nav.favorites": "我的最愛",
     "nav.about": "關於",
+    "nav.changelog": "更新紀錄",
     "nav.settings": "設定",
     "nav.signOut": "登出",
 

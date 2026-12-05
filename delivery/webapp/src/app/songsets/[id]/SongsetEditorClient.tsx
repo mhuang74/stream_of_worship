@@ -483,6 +483,7 @@ export function SongsetEditorClient({
     enabled: enableGlueVersions,
     songsetName: songset?.name ?? initialData.name,
   });
+  const refreshGlueSlots = glueSlots.refresh;
   const standardInFlight = glueSlots.standardInFlight;
   const [shareDialogOpen, setShareDialogOpen] = useState(searchParams.get("share") === "true");
   const autoOpenDoneRef = useRef(false);
@@ -756,14 +757,15 @@ export function SongsetEditorClient({
     );
   }, [commitItems, edgeCrossfades]);
 
-  const readItemLayout = useCallback(async () => {
+  const readItemLayout = useCallback(async (): Promise<SongListItem[]> => {
     const response = await fetch(`/api/songsets/${songsetId}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) throw new Error("Songset refresh failed");
     const authoritative: ApiResponse = await response.json();
-    commitItems(authoritative.items.map(toSongListItem));
+    const nextItems = authoritative.items.map(toSongListItem);
+    commitItems(nextItems);
     setEdgeCrossfades(authoritative.edgeCrossfades ?? {});
     setSongset((prev) =>
       prev
@@ -779,9 +781,10 @@ export function SongsetEditorClient({
           }
         : prev
     );
+    return nextItems;
   }, [commitItems, enableSongsetBoundaries, songsetId]);
 
-  const refreshItemLayout = useCallback(async () => {
+  const refreshItemLayout = useCallback(async (): Promise<SongListItem[] | null> => {
     const reportRefreshFailure = () =>
       toast.error(t("songsets.error.itemRefreshFailed"), {
         action: {
@@ -791,8 +794,18 @@ export function SongsetEditorClient({
           },
         },
       });
-    await readItemLayout().catch(reportRefreshFailure);
-  }, [readItemLayout, runItemMutation, t]);
+    // Song order and arrangement edits can change which take is in use.
+    let refreshed: SongListItem[] | null = null;
+    await Promise.all([
+      readItemLayout()
+        .then((items) => {
+          refreshed = items;
+        })
+        .catch(reportRefreshFailure),
+      refreshGlueSlots(),
+    ]);
+    return refreshed;
+  }, [readItemLayout, refreshGlueSlots, runItemMutation, t]);
 
   const updateBoundary = useCallback(
     (target: SongsetBoundary, takeId: string | null): Promise<GlueApiError | null> =>
@@ -899,10 +912,31 @@ export function SongsetEditorClient({
           clearTimeout(timeoutId);
         }
         markStale();
-        if (enableSongsetBoundaries || previousItems.some((item) => item.glueEnabled)) await refreshItemLayout();
+        let refreshed: SongListItem[] | null = null;
+        if (enableGlueVersions || enableSongsetBoundaries || previousItems.some((item) => item.glueEnabled)) {
+          refreshed = await refreshItemLayout();
+        }
+        // Only a successful POST reaches here; a failed one already toasted.
+        // A take that merely dissolved (its item became last) leaves
+        // `state === "disabled"` and is not counted; the confirm dialog named it.
+        const staleBefore = new Set(
+          previousItems.filter((item) => item.glue?.state === "stale").map((item) => item.id)
+        );
+        const becameStale =
+          refreshed?.filter((item) => item.glue?.state === "stale" && !staleBefore.has(item.id))
+            .length ?? 0;
+        toast.success(
+          becameStale > 0
+            ? t(
+                becameStale === 1
+                  ? "songsets.toast.reorderedStale.singular"
+                  : "songsets.toast.reorderedStale.plural"
+              ).replace("{count}", String(becameStale))
+            : t("songsets.toast.reordered")
+        );
       });
     },
-    [commitItemLayout, enableSongsetBoundaries, runItemMutation, songsetId, markStale, refreshItemLayout, t]
+    [commitItemLayout, enableGlueVersions, enableSongsetBoundaries, runItemMutation, songsetId, markStale, refreshItemLayout, t]
   );
 
   // Handle item removal
@@ -945,7 +979,7 @@ export function SongsetEditorClient({
           }
 
           touchUpdatedAt();
-          if (enableSongsetBoundaries || currentItems.some((item) => item.glueEnabled)) await refreshItemLayout();
+          if (enableGlueVersions || enableSongsetBoundaries || currentItems.some((item) => item.glueEnabled)) await refreshItemLayout();
         } catch {
           if (hadItem) {
             commitItemLayout(currentItems);
@@ -969,6 +1003,7 @@ export function SongsetEditorClient({
     [
       commitItemLayout,
       refreshItemLayout,
+      enableGlueVersions,
       enableSongsetBoundaries,
       runItemMutation,
       songsetId,
@@ -1110,11 +1145,10 @@ export function SongsetEditorClient({
       });
       if (result === null) {
         await refreshItemLayout();
-        await glueSlots.refresh();
       }
       return result;
     },
-    [commitItemLayout, glueSlots, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   // Save the sheet's draft as this item's arrangement (one PUT; no autosave,
@@ -1183,7 +1217,9 @@ export function SongsetEditorClient({
       // Apply the saved arrangement to the CURRENT items, not a captured
       // snapshot: a transition edit committed while the PUT was in flight must
       // survive. The Songset duration derives from the same next state.
-      await runItemMutation(async () => {
+      // The refresh result names the damage: a stale adjacent take only shows
+      // up after the layout reload, so the toast waits for it.
+      const refreshed = await runItemMutation(async (): Promise<SongListItem[] | null> => {
         const currentItems = itemsRef.current;
         const savedIndex = currentItems.findIndex((item) => item.id === savedItemId);
         const arrangementChanged =
@@ -1204,17 +1240,27 @@ export function SongsetEditorClient({
         });
         commitItemLayout(applyItemWriteDetail(nextItems, savedItemId, detail));
         markStale();
-        if (needsGlueRefresh || (enableSongsetBoundaries && arrangementChanged)) await refreshItemLayout();
+        if (needsGlueRefresh || (enableSongsetBoundaries && arrangementChanged)) return refreshItemLayout();
+        await refreshGlueSlots();
+        return null;
       });
-      if (enableGlueVersions) await glueSlots.refresh();
+      const savedIndex = refreshed?.findIndex((item) => item.id === savedItemId) ?? -1;
+      const adjacent = savedIndex >= 0 ? [refreshed![savedIndex - 1], refreshed![savedIndex]] : [];
+      const staleCount = adjacent.filter((item) => item?.glue?.state === "stale").length;
       toast.success(
         arrangement === null
           ? t("arrangement.toast.reset")
-          : t("arrangement.toast.saved")
+          : staleCount > 0
+            ? t(
+                staleCount === 1
+                  ? "arrangement.toast.savedStale.singular"
+                  : "arrangement.toast.savedStale.plural"
+              ).replace("{count}", String(staleCount))
+            : t("arrangement.toast.saved")
       );
       return savedSteps;
     },
-    [commitItemLayout, editingArrangementItemId, enableSongsetBoundaries, enableGlueVersions, glueSlots, markStale, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, editingArrangementItemId, enableSongsetBoundaries, markStale, refreshGlueSlots, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   // Handle render
@@ -1408,10 +1454,10 @@ export function SongsetEditorClient({
         const nextItems = [...itemsRef.current, toSongListItem(item)];
         commitItemLayout(nextItems);
         markStale();
-        if (enableSongsetBoundaries || nextItems.some((entry) => entry.glueEnabled)) await refreshItemLayout();
+        if (enableGlueVersions || enableSongsetBoundaries || nextItems.some((entry) => entry.glueEnabled)) await refreshItemLayout();
       });
     },
-    [commitItemLayout, enableSongsetBoundaries, isSongsetFull, markStale, refreshItemLayout, runItemMutation, songsetId, t]
+    [commitItemLayout, enableGlueVersions, enableSongsetBoundaries, isSongsetFull, markStale, refreshItemLayout, runItemMutation, songsetId, t]
   );
 
   const editingArrangementItem = editingArrangementItemId

@@ -903,6 +903,106 @@ describe("duplicateSongset", () => {
     const rows = insertedValues[0] as Array<{ arrangementSteps: string | null }>;
     expect(rows[0].arrangementSteps).toBe(raw);
   });
+
+  it("starts a copied Songset with no Generated Transition selections or boundary settings", async () => {
+    const arrangement = JSON.stringify(repeatedIntroArrangement);
+    const sourceItem = (
+      id: string,
+      position: number
+    ): Record<string, unknown> => ({
+      id,
+      songsetId: "songset-1",
+      songId: `song-${position + 1}`,
+      recordingHashPrefix: null,
+      position,
+      gapBeats: 0,
+      crossfadeEnabled: 0,
+      crossfadeDurationSeconds: null,
+      keyShiftSemitones: 0,
+      tempoRatio: 1,
+      arrangementSteps: arrangement,
+      updatedAt: new Date(),
+      glueEnabled: 1,
+      glueBeats: 8,
+      glueActiveTakeId: "take-1",
+      song: null,
+      recording: null,
+    });
+    const boundaryConfig = {
+      enabled: true,
+      beats: 8,
+      takeId: "take-1",
+      selections: { "junction:1": "take-1" },
+    };
+    const sourceRow = {
+      id: "songset-1",
+      userId: 1,
+      name: "Source",
+      description: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      latestRenderJobId: null,
+      lastFailedRenderJobId: null,
+      lastCompletedRenderJobId: null,
+      boundarySettings: { intro: boundaryConfig, outro: boundaryConfig },
+      items: [sourceItem("item-1", 0), sourceItem("item-2", 1)],
+    };
+
+    vi.mocked(db.query.songsets.findFirst)
+      .mockResolvedValueOnce(sourceRow as unknown as SongsFindFirstResult)
+      // computeRenderState inside getSongset
+      .mockResolvedValueOnce({
+        latestRenderJobId: null,
+      } as unknown as SongsFindFirstResult)
+      // getSongset for the fresh duplicate
+      .mockResolvedValueOnce({
+        id: "new-id",
+        userId: 1,
+        name: "Copy",
+        description: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        latestRenderJobId: null,
+        lastFailedRenderJobId: null,
+        lastCompletedRenderJobId: null,
+        items: [],
+      } as unknown as SongsFindFirstResult)
+      // computeRenderState for the fresh duplicate
+      .mockResolvedValueOnce({
+        latestRenderJobId: null,
+      } as unknown as SongsFindFirstResult);
+
+    const songsetInserts: Array<Record<string, unknown>> = [];
+    const itemInserts: Array<Array<Record<string, unknown>>> = [];
+    vi.mocked(db.insert).mockImplementation(((table: unknown) => ({
+      values: (values: unknown) => {
+        if (table === songsets) songsetInserts.push(values as Record<string, unknown>);
+        if (table === songsetItems) {
+          itemInserts.push(values as Array<Record<string, unknown>>);
+        }
+        return {
+          returning: vi.fn().mockResolvedValue([]),
+          then: (resolve: (value: unknown) => unknown) =>
+            Promise.resolve(undefined).then(resolve),
+        };
+      },
+    })) as unknown as typeof db.insert);
+
+    await duplicateSongset("songset-1", 1, "Copy", null);
+
+    // The clone must not inherit the source's Generated Transitions.
+    expect(songsetInserts).toHaveLength(1);
+    expect(songsetInserts[0]).not.toHaveProperty("boundarySettings");
+
+    expect(itemInserts).toHaveLength(1);
+    expect(itemInserts[0]).toHaveLength(2);
+    for (const row of itemInserts[0]) {
+      expect(row.glueEnabled).toBe(false);
+      expect(row.glueActiveTakeId).toBeNull();
+      // Beats are a plain per-item setting, not a take reference: copy them.
+      expect(row.glueBeats).toBe(8);
+    }
+  });
 });
 
 describe("readers expose arranged durations", () => {

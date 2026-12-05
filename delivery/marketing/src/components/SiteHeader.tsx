@@ -23,12 +23,18 @@ export function SiteHeader({ locale, path }: { locale: Locale; path: string }) {
         >
           <span className="text-primary">{t(locale, "brand.name")}</span>
         </Link>
-        <nav className="flex items-center gap-6" aria-label={t(locale, "nav.main.ariaLabel")}>
+        <nav className="flex items-center gap-3 sm:gap-6" aria-label={t(locale, "nav.main.ariaLabel")}>
           <Link
             href={`${base}/about`}
             className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
           >
             {t(locale, "nav.about")}
+          </Link>
+          <Link
+            href={`${base}/changelog`}
+            className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+          >
+            {t(locale, "nav.changelog")}
           </Link>
         </nav>
         <div className="ml-auto flex items-center gap-2">

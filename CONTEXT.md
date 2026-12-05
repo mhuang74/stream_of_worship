@@ -14,6 +14,21 @@ _Avoid_: language, display language, translation
 An email address captured on the marketing site before signup, existing only in Brevo until converted to a User by signing up. A Lead is not an account — conversion is the act of signup. Whether an email belongs to a Lead or a registered User is never distinguishable from the client.
 _Avoid_: contact, subscriber, prospect
 
+**Changelog Entry**:
+A reviewed bilingual update about a feature, fix, or catalog improvement available to Stream of Worship users, grouped by the month it became available.
+
+**Changelog Source**:
+A merged pull request or direct commit that a Changelog Entry cites; each source is considered at most once unless explicitly deferred.
+_Avoid_: change, commit, item
+
+**Changelog Checkpoint**:
+The main commit through which Changelog Sources have been considered; sources after it are eligible for the next draft.
+_Avoid_: cursor, marker
+
+**Changelog Highlight**:
+The single Changelog Entry featured on the webapp dashboard and the marketing landing page.
+_Avoid_: featured entry, banner
+
 ### Catalog
 
 **Song**:
@@ -164,6 +179,10 @@ _Avoid_: play, playback page
 **Arrangement Step**:
 One use of a detected Recording section in a Song Arrangement. Repeating a section creates another Step without increasing the Songset's song count. A Step carries an optional `manualBounds` marker when the user reviewed and accepted its bounds. A Songset-local inferred Intro is also a Step: it has a null section index, starts at zero, and ends at the first LRC timestamp. Both the inferred Intro and manual bounds belong only to the Songset Item and are never written to catalog Recording analysis.
 _Avoid_: song version, section sequence
+
+**Arrange Mode**:
+The explicit state in which a Song Arrangement's Steps can be restructured — reordered, added, duplicated, removed, or re-bounded. Every other time the Arrangement Editor is read-only; leaving with unsaved changes asks to discard them.
+_Avoid_: edit mode, locked arrangement
 
 **Worship Arc**:
 The fixed five-phase liturgy every Songset is constructed against: 讚美 (Call) → 感恩 (Thanksgiving) → 敬拜 (Worship) → 奉獻 (Response) → 差遣 (Commission). A Songset's songs are chosen to follow this arc. The arc is invariant; per-song-count templates select which phases appear (2 songs: Call→Response; 3: Call→Worship→Commission; 4: Call→Worship→Response→Commission; 5: full arc). Currently defined for 2-5 song sets.

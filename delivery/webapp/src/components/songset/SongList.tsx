@@ -21,12 +21,23 @@ import { CSS } from "@dnd-kit/utilities";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { GripVertical, Trash2, Music, Clock, ChevronRight, Play, Pause, Loader2, ListMusic, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSongPlayback } from "@/hooks/useSongPlayback";
 import { useLocale } from "@/hooks/useLocale";
 import type { RecordingSection } from "@/lib/arrangements";
 import type { ResolvedGlueJunction } from "@/lib/glue/resolve";
+import { describeReorderImpact, type ReorderImpactEntry } from "@/lib/glue/reorder-impact";
 import { FavoriteButton } from "./FavoriteButton";
 import { SongsetBoundaryRows, type SongsetBoundaryRowsProps } from "./SongsetBoundaryRows";
 import { ThemeLabel, toSongTheme } from "./ThemeLabel";
@@ -346,12 +357,12 @@ function SortableSongItem({
                 className="shrink-0 text-xs text-muted-foreground"
                 onClick={() => onEditArrangement?.(item.id)}
                 disabled={isArrangeDisabled}
-                title={isArrangeDisabled ? arrangeDisabledReason : t("arrangement.action.edit")}
-                aria-label={`${t("arrangement.action.edit")} ${item.song?.title || t("browse.song")}${isArrangeDisabled ? ` — ${arrangeDisabledReason}` : ""}`}
+                title={isArrangeDisabled ? arrangeDisabledReason : t("arrangement.action.open")}
+                aria-label={`${t("arrangement.action.open")} ${item.song?.title || t("browse.song")}${isArrangeDisabled ? ` — ${arrangeDisabledReason}` : ""}`}
                 data-testid={`arrange-button-${item.id}`}
               >
                 <ListMusic className="size-4 md:mr-1" />
-                <span className="hidden md:inline">{t("arrangement.action.edit")}</span>
+                <span className="hidden md:inline">{t("arrangement.action.open")}</span>
               </Button>
             )}
 
@@ -432,9 +443,20 @@ export function SongList({
   const { t } = useLocale();
   const [localItems, setLocalItems] = useState(items);
   const [previousItems, setPreviousItems] = useState(items);
+  // A drag that would stop an in-use Generated Transition from being used
+  // asks first; this holds the order the confirmation would commit.
+  const [pendingReorder, setPendingReorder] = useState<{
+    nextItems: SongListItem[];
+    fromIndex: number;
+    toIndex: number;
+    impact: ReorderImpactEntry[];
+  } | null>(null);
   if (items !== previousItems) {
     setPreviousItems(items);
     setLocalItems(items);
+    // A parent-driven layout change cannot leave a confirmation armed against
+    // an order that no longer exists.
+    setPendingReorder(null);
   }
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
   const dndContextId = useId();
@@ -533,6 +555,8 @@ export function SongList({
     (event: DragEndEvent) => {
       const { active, over } = event;
       if (isItemMutationPending) return;
+      // An armed confirmation owns the pending order: further drags wait for it.
+      if (pendingReorder) return;
 
       if (over && active.id !== over.id) {
         const oldIndex = localItems.findIndex((item) => item.id === active.id);
@@ -542,11 +566,19 @@ export function SongList({
           ...item,
           position: index,
         }));
+        // Approximate and client-side: only a ready (in-use) take that stops
+        // being in use is named, and dnd-kit has already reverted the row, so
+        // nothing is applied until the user confirms.
+        const impact = describeReorderImpact(localItems, updatedItems);
+        if (impact.length > 0) {
+          setPendingReorder({ nextItems: updatedItems, fromIndex: oldIndex, toIndex: newIndex, impact });
+          return;
+        }
         setLocalItems(updatedItems);
         onReorder(updatedItems);
       }
     },
-    [onReorder, localItems, isItemMutationPending]
+    [onReorder, localItems, isItemMutationPending, pendingReorder]
   );
 
   if (items.length === 0) {
@@ -604,7 +636,65 @@ export function SongList({
     </div>
   );
 
-  return boundaryRows
-    ? <SongsetBoundaryRows {...boundaryRows} items={localItems}>{renderList}</SongsetBoundaryRows>
-    : renderList({});
+  /** Row title for the confirmation copy; unknown items read as "Unknown song". */
+  const titleOf = (itemId: string | null | undefined) =>
+    localItems.find((item) => item.id === itemId)?.song?.title ?? t("browse.unknownSong");
+
+  return (
+    <>
+      {boundaryRows
+        ? <SongsetBoundaryRows {...boundaryRows} items={localItems}>{renderList}</SongsetBoundaryRows>
+        : renderList({})}
+      {pendingReorder && (
+        <AlertDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setPendingReorder(null);
+          }}
+        >
+          <AlertDialogContent data-testid="reorder-confirm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("songsets.reorder.title")
+                  .replace("{song}", titleOf(localItems[pendingReorder.fromIndex]?.id))
+                  .replace("{position}", String(pendingReorder.toIndex + 1))}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t("songsets.reorder.body")}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <ul className="space-y-2 text-sm" data-testid="reorder-confirm-list">
+              {pendingReorder.impact.map((entry) => (
+                <li key={entry.fromItemId}>
+                  <span className="font-medium">
+                    {titleOf(entry.fromItemId)} → {titleOf(entry.previousToItemId)}
+                  </span>
+                  <span className="block text-muted-foreground">
+                    {entry.outcome === "stale"
+                      ? t("songsets.reorder.repaired")
+                          .replace("{from}", titleOf(entry.fromItemId))
+                          .replace("{to}", titleOf(entry.proposedToItemId))
+                      : t("songsets.reorder.endsSet").replace("{from}", titleOf(entry.fromItemId))}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <AlertDialogFooter>
+              <AlertDialogCancel data-testid="reorder-cancel">
+                {t("songsets.reorder.keep")}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                data-testid="reorder-confirm-action"
+                onClick={() => {
+                  setLocalItems(pendingReorder.nextItems);
+                  onReorder(pendingReorder.nextItems);
+                  setPendingReorder(null);
+                }}
+              >
+                {t("songsets.reorder.confirm")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </>
+  );
 }

@@ -18,6 +18,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@sow/changelog": "workspace:*",
     "@aws-sdk/client-s3": "^3.1047.0",
     "@aws-sdk/client-sqs": "^3.1049.0",
     "@aws-sdk/s3-request-presigner": "^3.1047.0",

@@ -1,10 +1,15 @@
 import Link from "next/link";
+import { ChangelogHighlight } from "@sow/changelog";
 import { t, type Locale } from "@/messages";
 import { APP_URL } from "@/lib/urls";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SongsetSignupForm } from "@/components/SongsetSignupForm";
-import { FileMusic, Video, Cast } from "lucide-react";
+import { ArrangementDemo } from "@/components/ArrangementDemo";
+import { MarketingDemoVideo } from "@/components/MarketingDemoVideo";
+import { ArrowUpRight, FileMusic, Video, Cast } from "lucide-react";
+
+const ARRANGED_SONGSET_URL = "https://app.streamofworship.com/share/SSxJTYf37X-eEgNZ-CoTPrz7";
 
 const FEATURES = [
   { icon: FileMusic, titleKey: "home.signedOut.feature.build", descKey: "home.signedOut.feature.buildDesc" },
@@ -26,7 +31,7 @@ export function LandingPage({ locale }: { locale: Locale }) {
 
       {/* Hero */}
       <section className="gradient-hero border-b border-border">
-        <div className="mx-auto max-w-6xl px-4 py-20 md:py-28 grid md:grid-cols-2 gap-12 items-center">
+        <div className="mx-auto max-w-6xl px-4 py-12 md:py-20 grid lg:grid-cols-2 gap-10 items-center">
           <div className="space-y-6">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 px-3 py-1 text-xs font-medium text-muted-foreground">
               <span className="text-base leading-none">✦</span> {t(locale, "home.signedOut.heroTag")}
@@ -56,33 +61,35 @@ export function LandingPage({ locale }: { locale: Locale }) {
             </div>
           </div>
 
-          {/* Static CSS mockup of the projected lyrics screen */}
-          <div className="relative">
-            <div className="rounded-2xl border-4 border-border bg-card shadow-xl overflow-hidden aspect-video">
-              <div className="flex items-center gap-2 px-4 py-2 border-b border-border bg-muted/50">
-                <Cast className="size-4 text-primary" />
-                <span className="text-xs text-muted-foreground">Casting to Living Room TV</span>
-              </div>
-              <div className="px-6 py-8 space-y-3 min-h-[160px] flex flex-col justify-center">
-                <p className="text-sm text-muted-foreground/60">奇妙十架與主恩</p>
-                <p className="text-xl font-semibold gradient-text">奇異恩典 何等甘甜</p>
-                <p className="text-sm text-muted-foreground/60">我罪已得赦免</p>
-              </div>
-              <div className="h-1 bg-muted">
-                <div className="h-1 bg-primary w-2/3" />
-              </div>
+          <ArrangementDemo locale={locale} />
+        </div>
+      </section>
+
+      <section id="arrangement-editor" className="border-b border-border">
+        <div className="mx-auto grid max-w-6xl gap-6 px-4 py-12 md:grid-cols-2 md:items-center md:gap-10 md:py-16">
+          <div className="space-y-3">
+            <h2 className="text-3xl font-bold">{t(locale, "home.arrangement.title")}</h2>
+            <p className="max-w-lg text-muted-foreground">
+              {t(locale, "home.arrangement.description")}
+            </p>
+            <div className="space-y-1">
+              <h3 className="font-semibold">{t(locale, "home.arrangement.transitionsTitle")}</h3>
+              <p className="max-w-lg text-muted-foreground">
+                {t(locale, "home.arrangement.transitionsDescription")}
+              </p>
             </div>
-            <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-              <span>▶</span>
-              <span>小組敬拜 2026-08-23</span>
-            </div>
-            <div className="absolute -bottom-4 -left-4 rounded-lg border border-border bg-card shadow-lg px-3 py-2 flex items-center gap-2">
-              <Cast className="size-4 text-primary" />
-              <div>
-                <div className="text-xs font-semibold">Lyrics on the TV</div>
-                <div className="text-[10px] text-muted-foreground">No awkward interruptions</div>
-              </div>
-            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-muted/50 p-5">
+            <a
+              href={ARRANGED_SONGSET_URL}
+              className="inline-flex items-center gap-2 font-semibold underline underline-offset-4"
+            >
+              {t(locale, "home.arrangement.sample")}
+              <ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
+            </a>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {t(locale, "home.arrangement.sampleDescription")}
+            </p>
           </div>
         </div>
       </section>
@@ -120,14 +127,16 @@ export function LandingPage({ locale }: { locale: Locale }) {
           </p>
         </div>
         <div className="mx-auto max-w-3xl">
-          <iframe
-            src="https://www.youtube-nocookie.com/embed/4X4RQxU7SlU"
-            title={t(locale, "home.signedOut.demoTitle")}
-            loading="lazy"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            className="aspect-video w-full rounded-2xl border border-border shadow-xl"
-          />
+          <MarketingDemoVideo locale={locale} />
+          <p className="mt-6 text-center">
+            <Link
+              href={`${APP_URL}/register`}
+              className="inline-flex min-h-11 items-center gap-2 font-semibold underline underline-offset-4"
+            >
+              {t(locale, "home.signedOut.demoRegister")}
+              <ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
+            </Link>
+          </p>
         </div>
       </section>
 
@@ -151,8 +160,12 @@ export function LandingPage({ locale }: { locale: Locale }) {
         </div>
       </section>
 
+      <div className="mx-auto w-full max-w-3xl px-4 pt-10">
+        <ChangelogHighlight locale={locale} href={locale === "en" ? "/changelog" : "/zh-Hant/changelog"} />
+      </div>
+
       {/* Bottom CTA */}
-      <section className="mx-auto max-w-6xl px-4 py-16 text-center">
+      <section className="mx-auto w-full max-w-6xl px-4 py-16 text-center">
         <h2 className="text-3xl font-bold mb-2">{t(locale, "home.signedOut.ctaBottomTitle")}</h2>
         <p className="text-muted-foreground mb-8 max-w-xl mx-auto">
           {t(locale, "home.signedOut.ctaBottomDesc")}

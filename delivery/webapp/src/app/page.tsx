@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { ChangelogHighlight } from "@sow/changelog";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { resolveUserLocale } from "@/lib/i18n/server";
@@ -34,6 +35,7 @@ export default async function HomePage() {
     <HomePageClient
       enableGlueVersions={isGlueVersionUiEnabled()}
       locale={locale}
+      changelogHighlight={<ChangelogHighlight locale={locale} href="/changelog" />}
       userName={session.user.name}
       stats={stats}
       recentSongsets={recentSongsets.map((songset) => ({
