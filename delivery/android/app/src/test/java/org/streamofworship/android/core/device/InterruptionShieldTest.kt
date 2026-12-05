@@ -93,6 +93,22 @@ class InterruptionShieldTest {
     }
 
     @Test
+    fun `an unknown filter is never reported as armed`() {
+        val policy = FakePolicy(access = true, filterValue = NotificationManager.INTERRUPTION_FILTER_UNKNOWN)
+        val shield = InterruptionShield(policy)
+
+        shield.refresh()
+        assertEquals(ShieldState(access = true, armed = false, owned = false), shield.state.value)
+
+        assertFalse(shield.arm())
+        assertEquals(NotificationManager.INTERRUPTION_FILTER_UNKNOWN, policy.filterValue)
+        assertEquals(ShieldState(access = true, armed = false, owned = false), shield.state.value)
+
+        shield.restore()
+        assertEquals(NotificationManager.INTERRUPTION_FILTER_UNKNOWN, policy.filterValue)
+    }
+
+    @Test
     fun `refresh notices an external return to all`() {
         val policy = FakePolicy(access = true, filterValue = NotificationManager.INTERRUPTION_FILTER_ALL)
         val shield = InterruptionShield(policy)

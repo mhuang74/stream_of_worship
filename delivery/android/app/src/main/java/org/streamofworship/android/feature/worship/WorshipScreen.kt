@@ -255,6 +255,7 @@ private fun WorshipCatalog(
             playback = viewModel.playback,
             shield = shield,
             shieldState = shieldState,
+            setActive = state.source != null,
             onClose = { readiness = false },
         )
     }
@@ -425,6 +426,7 @@ private fun ReadinessCheck(
     playback: WorshipPlayback,
     shield: InterruptionShield,
     shieldState: ShieldState,
+    setActive: Boolean,
     onClose: () -> Unit,
 ) {
     val discovery by playback.discovery.collectAsState()
@@ -455,7 +457,8 @@ private fun ReadinessCheck(
     if (showShield) {
         ShieldSheet(
             shield = shieldState,
-            setActive = false,
+            // Back from the controller keeps the set playing, so the disarm guard still applies.
+            setActive = setActive,
             onArm = { shield.arm() },
             onDisarm = { shield.restore() },
             onOpenAccess = { shield.openAccessSettings(context) },

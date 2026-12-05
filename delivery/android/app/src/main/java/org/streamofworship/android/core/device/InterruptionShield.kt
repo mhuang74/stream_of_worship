@@ -82,6 +82,12 @@ internal class InterruptionShield(private val policy: InterruptionPolicy) {
                 publish()
                 true
             }
+            NotificationManager.INTERRUPTION_FILTER_UNKNOWN -> {
+                // Android knows nothing about the current filter, so nothing is confirmed silenced.
+                armedFrom = null
+                publish()
+                false
+            }
             else -> {
                 // PRIORITY / ALARMS: already quieter than ALL, but not this app's doing.
                 armedFrom = null
@@ -125,10 +131,14 @@ internal class InterruptionShield(private val policy: InterruptionPolicy) {
     ) {
         // Ownership only survives while the filter this process set is still in place.
         if (filter != NotificationManager.INTERRUPTION_FILTER_NONE) armedFrom = null
+        // UNKNOWN means the filter is unavailable, not quieter: never claim silenced.
+        val squelched =
+            filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
         mutableState.value =
             ShieldState(
                 access = access,
-                armed = filter != NotificationManager.INTERRUPTION_FILTER_ALL,
+                armed = squelched,
                 owned = armedFrom != null,
             )
     }
