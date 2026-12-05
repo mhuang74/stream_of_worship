@@ -10,6 +10,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import org.streamofworship.android.core.config.AppConfig
 import org.streamofworship.android.core.device.DeviceSettings
+import org.streamofworship.android.core.device.ShieldState
 import org.streamofworship.android.core.network.SowApiClientFactory
 import org.streamofworship.android.core.session.AndroidSecureSessionCookieStore
 import org.streamofworship.android.core.session.AuthController
@@ -35,6 +36,11 @@ internal fun SowNavGraph(
     onLanguageTag: (String?) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
     onWifiOnlyDownloads: (Boolean) -> Unit,
+    shield: ShieldState,
+    setActive: Boolean,
+    onArmShield: () -> Unit,
+    onDisarmShield: () -> Unit,
+    onOpenShieldAccess: () -> Unit,
     authController: AuthController?,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -61,6 +67,11 @@ internal fun SowNavGraph(
                 onKeepAwakeChange = onKeepAwake,
                 onWifiOnlyDownloadsChange = onWifiOnlyDownloads,
                 onSignOut = onSignOut,
+                shield = shield,
+                setActive = setActive,
+                onArmShield = onArmShield,
+                onDisarmShield = onDisarmShield,
+                onOpenShieldAccess = onOpenShieldAccess,
             )
         }
         composable(SowRoute.Render.pattern) { backStackEntry ->

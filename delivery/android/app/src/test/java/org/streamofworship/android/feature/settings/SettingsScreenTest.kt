@@ -15,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.streamofworship.android.core.design.SowTheme
 import org.streamofworship.android.core.device.DeviceSettings
+import org.streamofworship.android.core.device.ShieldState
 
 @RunWith(AndroidJUnit4::class)
 class SettingsScreenTest {
@@ -61,7 +62,23 @@ class SettingsScreenTest {
         assertEquals("zh-TW", tag)
     }
 
+    @Test
+    fun `shield row opens the shared sheet with the exact promises`() {
+        show(shield = ShieldState(access = true, armed = true, owned = true))
+
+        composeRule.onNodeWithTag("settings-shield").performScrollTo().performClick()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Notification chimes and banner alerts are silenced").assertIsDisplayed()
+        composeRule
+            .onNodeWithText(
+                "Emergency alerts, phone-call audio, and device-manufacturer behavior can still bypass these controls.",
+            ).assertIsDisplayed()
+    }
+
     private fun show(
+        shield: ShieldState = ShieldState(),
         onLanguageTag: (String?) -> Unit = {},
         onKeepAwake: (Boolean) -> Unit = {},
         onWifiOnly: (Boolean) -> Unit = {},
@@ -76,6 +93,7 @@ class SettingsScreenTest {
                     onKeepAwakeChange = onKeepAwake,
                     onWifiOnlyDownloadsChange = onWifiOnly,
                     onSignOut = onSignOut,
+                    shield = shield,
                 )
             }
         }

@@ -12,18 +12,26 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 import org.streamofworship.android.core.device.DeviceSettings
+import org.streamofworship.android.core.device.ShieldState
 import org.streamofworship.android.core.serve.ServingState
 import org.streamofworship.android.feature.auth.LoginScreen
 import org.streamofworship.android.feature.downloads.DownloadsScreen
 import org.streamofworship.android.feature.settings.SettingsScreen
+import org.streamofworship.android.feature.worship.ShieldSheet
 import java.util.Locale
 
+// The whole device reports zh-Hant: the shield sheet opens in its own dialog window, and a dialog
+// built from a configuration-context wrapper never lays out, so localization must hold for the
+// real Activity context rather than through a CompositionLocal override.
+@Config(qualifiers = "zh-rTW")
 @RunWith(AndroidJUnit4::class)
 class SowLocalizationTest {
     @get:Rule
@@ -94,8 +102,30 @@ class SowLocalizationTest {
 
         composeRule.onNodeWithText("播放與 App 偏好設定").assertIsDisplayed()
         composeRule.onNodeWithText("保持螢幕開啟").assertIsDisplayed()
-        composeRule.onNodeWithText("跟隨系統").assertIsDisplayed()
+        composeRule.onNodeWithText("跟隨系統").performScrollTo().assertIsDisplayed()
         composeRule.onAllNodesWithText("語言").assertCountEquals(2)
+    }
+
+    @Test
+    fun `shield sheet is localized`() {
+        composeRule.setContent {
+            SowTheme {
+                ShieldSheet(
+                    shield = ShieldState(access = true, armed = true, owned = true),
+                    setActive = true,
+                    onArm = {},
+                    onDisarm = {},
+                    onOpenAccess = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("通知音效與橫幅提示會靜音").assertIsDisplayed()
+        composeRule.onNodeWithText("緊急警報、通話音訊及裝置製造商的行為仍可能繞過這些控制。").assertIsDisplayed()
+        composeRule.onNodeWithText("請先結束敬拜，再關閉中斷防護。").assertIsDisplayed()
     }
 
     @Composable
