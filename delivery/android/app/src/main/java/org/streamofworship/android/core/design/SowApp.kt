@@ -61,7 +61,7 @@ fun SowApp() {
                         }
                     SowShell(
                         selectedRoutePattern = selected,
-                        showBottomBar = SowNavigation.showTabBar(selected, worshipState.showController),
+                        showBottomBar = SowNavigation.showTabBar(selected, worshipState.fullScreen),
                         onNavigate = { route ->
                             navController.navigate(route.pattern) {
                                 popUpTo(navController.graph.findStartDestination().id) {

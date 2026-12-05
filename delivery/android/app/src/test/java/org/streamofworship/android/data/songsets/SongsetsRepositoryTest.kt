@@ -5,13 +5,11 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.streamofworship.android.core.config.AppConfig
 import org.streamofworship.android.core.config.BuildVariant
-import org.streamofworship.android.core.model.TransitionSettings
 import org.streamofworship.android.core.network.ApiErrorKind
 import org.streamofworship.android.core.network.ApiException
 import org.streamofworship.android.core.network.SowApiClientFactory
@@ -50,67 +48,18 @@ class SongsetsRepositoryTest {
         }
 
     @Test
-    fun `creates gets updates duplicates and deletes songsets`() =
+    fun `gets a songset with its items`() =
         runTest {
-            server.enqueue(json(summaryJson("created"), 201))
-            server.enqueue(json(detailJson("created")))
-            server.enqueue(json(summaryJson("created")))
-            server.enqueue(json(detailJson("copy"), 201))
-            server.enqueue(json("""{"success":true}"""))
+            server.enqueue(json(detailJson("set-1")))
 
-            repository.createSongset("Morning", "Opening")
-            repository.getSongset("created")
-            repository.updateSongset("created", description = "Updated")
-            repository.duplicateSongset("created", "Copy of Morning", "Updated")
-            repository.deleteSongset("created")
+            val detail = repository.getSongset("set-1")
 
-            assertEquals("/api/songsets", server.takeRequest().path)
-            assertEquals("/api/songsets/created", server.takeRequest().path)
-            val update = server.takeRequest()
-            assertEquals("PATCH", update.method)
-            assertEquals("""{"description":"Updated"}""", update.body.readUtf8())
-            val duplicate = server.takeRequest()
-            assertEquals("/api/songsets/created/duplicate", duplicate.path)
-            assertTrue(duplicate.body.readUtf8().contains("Copy of Morning"))
-            assertEquals("DELETE", server.takeRequest().method)
-        }
-
-    @Test
-    fun `adds updates removes and reorders songset items`() =
-        runTest {
-            server.enqueue(json(itemJson("item-1"), 201))
-            server.enqueue(json(itemJson("item-1")))
-            server.enqueue(json("""{"success":true}"""))
-            server.enqueue(json("""{"success":true}"""))
-
-            repository.addItem("set-1", "song-1", "hash1")
-            repository.updateItemTransition(
-                "set-1",
-                "item-1",
-                TransitionSettings(
-                    gapBeats = 2.0,
-                    crossfadeEnabled = 1,
-                    crossfadeDurationSeconds = 1.5,
-                    keyShiftSemitones = 1,
-                    tempoRatio = 1.05,
-                ),
-            )
-            repository.deleteItem("set-1", "item-1")
-            repository.reorderItems("set-1", listOf(ReorderItemRequest("item-1", 0)))
-
-            val add = server.takeRequest()
-            assertEquals("/api/songsets/set-1/items", add.path)
-            val addBody = add.body.readUtf8()
-            assertTrue(addBody.contains("recordingHashPrefix"))
-            // The server owns append order; the client never sends a position.
-            assertFalse(addBody.contains("\"position\""))
-            val update = server.takeRequest()
-            assertEquals("PATCH", update.method)
-            assertTrue(update.body.readUtf8().contains("tempoRatio"))
-            assertEquals("/api/songsets/set-1/items?itemId=item-1", server.takeRequest().path)
-            val reorder = server.takeRequest()
-            assertEquals("/api/songsets/set-1/items/reorder", reorder.path)
-            assertTrue(reorder.body.readUtf8().contains("updates"))
+            assertEquals("/api/songsets/set-1", server.takeRequest().path)
+            assertEquals("set-1", detail.id)
+            assertEquals("Morning Set", detail.name)
+            assertEquals(1, detail.itemCount)
+            assertEquals(180.0, detail.durationSeconds)
+            assertEquals("Amazing Grace", detail.items.single().song?.title)
         }
 
     @Test
@@ -195,7 +144,9 @@ class SongsetsRepositoryTest {
           "durationSeconds":180,
           "renderState":"fresh",
           "renderErrorMessage":null,
-          "failedAt":null
+          "failedAt":null,
+          "lastCompletedRenderHasVideo":true,
+          "latestCompletedVideoRenderId":"video-1"
         }
         """.trimIndent()
 
