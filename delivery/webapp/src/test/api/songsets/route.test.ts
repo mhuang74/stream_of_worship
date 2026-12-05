@@ -113,6 +113,16 @@ describe("GET /api/songsets", () => {
     expect(listSongsetSummaries).toHaveBeenCalledWith(1, 100, 0, undefined);
   });
 
+  it("requests only the owner's completed-video Songsets for Worship", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: 1 } } as any);
+    vi.mocked(listSongsetSummaries).mockResolvedValue({ songsets: [], total: 0 });
+
+    const response = await GET(createMockRequest("http://localhost:3000/api/songsets?worship=true&limit=30&offset=30"));
+
+    expect(response.status).toBe(200);
+    expect(listSongsetSummaries).toHaveBeenCalledWith(1, 30, 30, undefined, true);
+  });
+
   it("returns 500 on error", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValue({
       user: { id: 1 },

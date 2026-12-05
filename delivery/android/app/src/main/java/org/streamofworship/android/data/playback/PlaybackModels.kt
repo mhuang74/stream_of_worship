@@ -33,7 +33,11 @@ data class ChapterDto(
     val startSeconds: Double,
     val endSeconds: Double,
     val lines: List<ChapterLineDto> = emptyList(),
+    val sections: List<ChapterSectionDto> = emptyList(),
 )
+
+@Serializable
+data class ChapterSectionDto(val label: String, val startSeconds: Double)
 
 @Serializable
 data class ChapterLineDto(
@@ -52,6 +56,18 @@ data class PlaybackManifest(
 
     fun currentLineAt(positionMillis: Long): PlaybackLine? =
         chapterAt(positionMillis)?.lines?.lastOrNull { positionMillis >= it.startMillis }
+
+    // The render shows the outgoing Song through the overlap.
+    fun worshipChapterAt(positionMillis: Long): PlaybackChapter? =
+        chapters.firstOrNull { positionMillis >= it.startMillis && positionMillis < it.endMillis }
+
+    fun currentCueAt(positionMillis: Long): PlaybackLine? =
+        worshipChapterAt(positionMillis)?.cueLines?.lastOrNull { positionMillis >= it.startMillis }
+            ?.takeIf { it.text.isNotBlank() }
+
+    fun nextCueAt(positionMillis: Long): PlaybackLine? =
+        chapters.asSequence().flatMap { it.lines.asSequence() }
+            .filter { it.startMillis > positionMillis }.minByOrNull { it.startMillis }
 }
 
 data class PlaybackChapter(
@@ -60,7 +76,11 @@ data class PlaybackChapter(
     val startMillis: Long,
     val endMillis: Long,
     val lines: List<PlaybackLine>,
+    val sections: List<PlaybackSection> = emptyList(),
+    val cueLines: List<PlaybackLine> = lines,
 )
+
+data class PlaybackSection(val label: String, val startMillis: Long)
 
 data class PlaybackLine(
     val text: String,
@@ -73,21 +93,21 @@ fun ChaptersManifestDto.normalized(): PlaybackManifest {
             .filter { it.startSeconds.isFinite() && it.endSeconds.isFinite() && it.endSeconds >= it.startSeconds }
             .sortedWith(compareBy<ChapterDto> { it.startSeconds }.thenBy { it.position })
             .mapIndexed { index, chapter ->
+                val cueLines = chapter.lines
+                    .filter { it.startSeconds.isFinite() }
+                    .sortedBy { it.startSeconds }
+                    .map { PlaybackLine(it.text.trim(), it.startSeconds.secondsToMillis()) }
                 PlaybackChapter(
                     position = chapter.position.takeIf { it > 0 } ?: index + 1,
                     title = chapter.songTitle.ifBlank { "Song ${index + 1}" },
                     startMillis = chapter.startSeconds.secondsToMillis(),
                     endMillis = chapter.endSeconds.secondsToMillis(),
-                    lines =
-                        chapter.lines
-                            .filter { it.startSeconds.isFinite() && it.text.isNotBlank() }
-                            .sortedBy { it.startSeconds }
-                            .map { line ->
-                                PlaybackLine(
-                                    text = line.text.trim(),
-                                    startMillis = line.startSeconds.secondsToMillis(),
-                                )
-                            },
+                    lines = cueLines.filter { it.text.isNotBlank() },
+                    sections = chapter.sections
+                        .filter { it.label.isNotBlank() && it.startSeconds >= chapter.startSeconds && it.startSeconds < chapter.endSeconds }
+                        .sortedBy { it.startSeconds }
+                        .map { PlaybackSection(it.label.trim(), it.startSeconds.secondsToMillis()) },
+                    cueLines = cueLines,
                 )
             }
     val inferredDuration = normalizedChapters.maxOfOrNull { it.endMillis } ?: 0L

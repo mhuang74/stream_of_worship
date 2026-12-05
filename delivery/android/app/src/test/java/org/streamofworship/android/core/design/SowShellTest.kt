@@ -19,33 +19,34 @@ class SowShellTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `renders shell content and bottom navigation`() {
+    fun `renders shell content and the three product tabs`() {
         composeRule.setContent {
             SowTheme {
                 SowShell {
-                    Text("Songset workspace")
+                    Text("Worship sets")
                 }
             }
         }
 
         composeRule.onNodeWithTag("sow-shell").assertIsDisplayed()
-        composeRule.onNodeWithText("Songset workspace").assertIsDisplayed()
-        composeRule.onNodeWithText("Songsets").assertIsDisplayed()
+        composeRule.onNodeWithText("Worship sets").assertIsDisplayed()
+        composeRule.onNodeWithText("Worship").assertIsDisplayed()
+        composeRule.onNodeWithText("Downloads").assertIsDisplayed()
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
     }
 
     @Test
-    fun `bottom navigation invokes concrete top level route callback`() {
+    fun `tab bar invokes the concrete top level route callback`() {
         var selected: SowRoute? = null
         composeRule.setContent {
             SowTheme {
                 SowShell(onNavigate = { selected = it }) {
-                    Text("Songset workspace")
+                    Text("Worship sets")
                 }
             }
         }
 
-        composeRule.onNodeWithText("Settings").performClick()
+        composeRule.onNodeWithTag("sow-tab-settings").performClick()
 
         assertEquals(SowRoute.Settings, selected)
     }
@@ -55,17 +56,16 @@ class SowShellTest {
         composeRule.setContent {
             SowTheme {
                 SowEmptyState(
-                    title = "No songsets",
-                    message = "Create a worship set to begin.",
-                    actionLabel = "Create",
+                    title = "No Offline Copies",
+                    message = "Download a set to begin.",
+                    actionLabel = "Open",
                     onAction = {},
                 )
             }
         }
 
         composeRule.onNodeWithTag("sow-empty-state").assertIsDisplayed()
-        composeRule.onNodeWithText("No songsets").assertIsDisplayed()
-        composeRule.onNodeWithText("Create").assertIsDisplayed()
+        composeRule.onNodeWithText("No Offline Copies").assertIsDisplayed()
+        composeRule.onNodeWithText("Open").assertIsDisplayed()
     }
-
 }

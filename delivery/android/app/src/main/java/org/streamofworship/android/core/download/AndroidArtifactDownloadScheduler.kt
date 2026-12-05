@@ -17,6 +17,7 @@ class AndroidArtifactDownloadScheduler(
 ) : ArtifactDownloadScheduler {
     private val appContext = context.applicationContext
 
+    @Suppress("DEPRECATION")
     override suspend fun enqueue(request: ArtifactDownloadRequest): Long? {
         val downloadRequest =
             DownloadManager.Request(Uri.parse(request.url))
@@ -24,12 +25,19 @@ class AndroidArtifactDownloadScheduler(
                 .setMimeType(request.kind.mimeType)
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(false)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(
-                    appContext,
-                    Environment.DIRECTORY_DOWNLOADS,
-                    "${request.title}.${request.kind.extension}",
-                )
+                .apply {
+                    if (request.privateStaging) {
+                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
+                        setVisibleInDownloadsUi(false)
+                    } else {
+                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        setDestinationInExternalFilesDir(
+                            appContext,
+                            Environment.DIRECTORY_DOWNLOADS,
+                            "${request.title}.${request.kind.extension}",
+                        )
+                    }
+                }
         val manager =
             appContext.getSystemService(DownloadManager::class.java)
                 ?: throw IllegalStateException("DownloadManager system service is unavailable.")

@@ -13,7 +13,7 @@ from typing import Any, Callable
 import psycopg2
 import psycopg2.extras
 
-from sow_render_worker.arrangements import validate_arrangement
+from sow_render_worker.arrangements import parse_recording_sections, validate_arrangement
 from sow_render_worker.asset_fetcher import AssetFetcher, GlueDownloadError
 from sow_render_worker.audio_engine import (
     AudioSegmentInfo,
@@ -185,6 +185,7 @@ def fetch_songset_items(
             recording_content_hash=row["recording_content_hash"],
             deleted_at=row["deleted_at"],
             updated_at=row.get("updated_at"),
+            recording_sections=tuple(parse_recording_sections(row["sections"]) or ()),
         )
         for row in rows
     ]

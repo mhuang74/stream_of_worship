@@ -27,7 +27,10 @@ export async function GET(request: NextRequest) {
     const offset = isNaN(rawOffset) ? 0 : rawOffset;
     const search = searchParams.get("search")?.trim() || undefined;
 
-    const result = await listSongsetSummaries(Number(session.user.id), limit, offset, search);
+    const userId = Number(session.user.id);
+    const result = searchParams.get("worship") === "true"
+      ? await listSongsetSummaries(userId, limit, offset, search, true)
+      : await listSongsetSummaries(userId, limit, offset, search);
 
     return NextResponse.json(result);
   } catch (error) {

@@ -177,12 +177,62 @@ class AuthSessionManagerTest {
             assertTrue("error state should be preserved", manager.authState.value is AuthState.Error)
         }
 
+    @Test
+    fun `offline cold start uses the verified account without sending a session request`() = runTest {
+        val accounts = TestOfflineAccount("42")
+        val api = FakeAuthApi(sessionBody = "null".jsonBody())
+        val manager = AuthSessionManager(
+            AuthRepository(api, InMemorySessionCookieStore()),
+            this,
+            accounts,
+            hasNetwork = { false },
+        )
+
+        manager.restoreSession()
+        advanceUntilIdle()
+        assertEquals(AuthState.Offline("42"), manager.authState.value)
+        assertEquals(0, api.sessionRequests)
+
+        manager.signOut()
+        assertEquals(AuthState.Unauthenticated, manager.authState.value)
+        assertEquals(null, accounts.read())
+    }
+
+    @Test
+    fun `server rejection closes offline access after reconnecting`() = runTest {
+        val accounts = TestOfflineAccount("42")
+        var network = false
+        val manager = AuthSessionManager(
+            AuthRepository(FakeAuthApi(sessionBody = "null".jsonBody()), InMemorySessionCookieStore()),
+            this,
+            accounts,
+            hasNetwork = { network },
+        )
+        manager.restoreSession()
+        assertEquals(AuthState.Offline("42"), manager.authState.value)
+
+        network = true
+        manager.restoreSession()
+        advanceUntilIdle()
+        assertEquals(AuthState.Unauthenticated, manager.authState.value)
+        assertEquals(null, accounts.read())
+    }
+
+    private class TestOfflineAccount(private var accountId: String?) : OfflineAccountStore {
+        override fun read(): String? = accountId
+        override fun write(accountId: String) { this.accountId = accountId }
+        override fun clear() { accountId = null }
+    }
+
     private class FakeAuthApi(
         private val signInResponse: Response<ResponseBody> = Response.success(successSessionBody()),
         private val registerResponse: Response<ResponseBody> = Response.success(successSessionBody()),
         private val signOutResponse: Response<ResponseBody> = Response.success("{}".jsonBody()),
         private val sessionBody: ResponseBody? = null,
     ) : AuthApi {
+        var sessionRequests = 0
+            private set
+
         override suspend fun signIn(request: EmailPasswordRequest): Response<ResponseBody> = signInResponse
 
         override suspend fun register(request: RegisterRequest): Response<ResponseBody> =
@@ -190,8 +240,10 @@ class AuthSessionManagerTest {
 
         override suspend fun signOut(): Response<ResponseBody> = signOutResponse
 
-        override suspend fun getSession(): Response<ResponseBody> =
-            Response.success(sessionBody ?: successSessionBody())
+        override suspend fun getSession(): Response<ResponseBody> {
+            sessionRequests++
+            return Response.success(sessionBody ?: successSessionBody())
+        }
     }
 
     private companion object {

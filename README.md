@@ -101,7 +101,10 @@ The debug API base URL defaults to `http://10.0.2.2:8080` for an Android
 emulator pointed at the local webapp. See
 [delivery/android/README.md](delivery/android/README.md) for physical-device
 networking, Better Auth cookie/origin troubleshooting, signed URL playback, and
-release build notes.
+release build notes. [delivery/android/FEATURES.md](delivery/android/FEATURES.md)
+documents the app's current capabilities and
+[delivery/android/CHANGELOG.md](delivery/android/CHANGELOG.md) tracks released
+changes.
 
 ---
 

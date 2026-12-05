@@ -17,6 +17,8 @@ from sow_render_worker.audio_engine import (
     SongsetItem,
     generate_songset_audio,
 )
+from sow_render_worker.arrangements import RecordingSection
+from sow_render_worker.chapters import generate_chapters_manifest
 from sow_render_worker.video_engine import END_FADE_SECONDS, VideoEngine
 
 FFMPEG_BIN = shutil.which("ffmpeg")
@@ -57,6 +59,7 @@ def _make_item() -> SongsetItem:
         position=0,
         gap_beats=2.0,
         tempo_bpm=120.0,
+        recording_sections=(RecordingSection("Verse", 2.0, 8.0),),
     )
 
 
@@ -132,6 +135,11 @@ def test_card_plays_over_lead_in_silence(tmp_path: Path):
     assert result.total_duration_seconds == pytest.approx(duration + lead_in, abs=0.15)
     assert _mp3_duration_seconds(mix_path) == pytest.approx(duration + lead_in, abs=0.15)
     assert _first_silence_end_seconds(mix_path) == pytest.approx(lead_in, abs=0.15)
+    manifest = generate_chapters_manifest(
+        list(result.segments), fetcher.download_lrc, result.total_duration_seconds, result.lead_in_seconds
+    )
+    assert manifest.chapters[0].sections[0].start_seconds == pytest.approx(5.0)
+    assert manifest.chapters[0].lines[0].start_seconds == pytest.approx(6.0)
 
     # The card overlays the padded mix, so the MP4 keeps the mix's length and the
     # first post-card frame is 2 s into the song, still ahead of the 6 s lyric.

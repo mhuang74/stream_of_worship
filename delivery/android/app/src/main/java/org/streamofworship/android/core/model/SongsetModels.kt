@@ -20,6 +20,8 @@ data class SongsetSummary(
     val renderState: RenderState = RenderState.Unrendered,
     val renderErrorMessage: String? = null,
     val failedAt: String? = null,
+    val lastCompletedRenderHasVideo: Boolean = false,
+    val latestCompletedVideoRenderId: String? = null,
 ) {
     val isArtifactsStale: Boolean
         get() = renderState == RenderState.Stale

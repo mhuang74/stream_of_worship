@@ -1023,12 +1023,17 @@ wrong provider.
 The Android app has no server-side secrets; it talks only to the webapp JSON APIs. Configure the API base URL per build variant in `delivery/android/gradle.properties`:
 
 ```properties
-sow.apiBaseUrl.debug=http://10.0.2.2:8080
+sow.apiBaseUrl.debug=https://app.streamofworship.com
 sow.apiBaseUrl.staging=https://staging.streamofworship.local
-sow.apiBaseUrl.release=https://app.streamofworship.local
+sow.apiBaseUrl.release=https://app.streamofworship.com
 ```
 
-For local development, start the webapp on `0.0.0.0:8080` and use the Android emulator alias (`10.0.2.2`) or your development machine's LAN IP for a physical device. See [delivery/android/README.md](delivery/android/README.md) for full networking, Better Auth cookie, signed-URL playback, and offline-download troubleshooting notes.
+The debug default targets the deployed webapp so a physical device works with no
+extra flags. For local development, start the webapp on `0.0.0.0:8080` and pass
+`-Psow.apiBaseUrl.debug=http://10.0.2.2:8080` for the Android emulator, or
+`-Psow.apiBaseUrl.debug=http://127.0.0.1:8080` together with
+`adb reverse tcp:8080 tcp:8080` for a physical device. See
+[delivery/android/README.md](delivery/android/README.md) for full networking, Better Auth cookie, signed-URL playback, and offline-download troubleshooting notes.
 
 ---
 

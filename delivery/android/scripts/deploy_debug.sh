@@ -12,10 +12,10 @@
 #
 # The debug build's API base URL is taken from SOW_ANDROID_API_BASE_URL (same env
 # var the GitHub Actions workflow uses). It defaults to the deployed webapp:
-#   https://stream-of-worship-webapp.vercel.app
+#   https://app.streamofworship.com
 # Override per-invocation if you need to target a local backend, e.g.
 #   SOW_ANDROID_API_BASE_URL=http://10.0.2.2:8080 scripts/deploy_debug.sh
-DEFAULT_API_BASE_URL="https://stream-of-worship-webapp.vercel.app"
+DEFAULT_API_BASE_URL="https://app.streamofworship.com"
 #
 # Exit codes: 0 = success, non-zero = failure at the corresponding step.
 set -euo pipefail

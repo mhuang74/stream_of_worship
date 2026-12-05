@@ -4,19 +4,14 @@ Native Android client for the Stream of Worship delivery workflows. The app uses
 the existing Next.js webapp as its JSON API backend; it does not connect directly
 to PostgreSQL, Cloudflare R2, or AWS SQS.
 
-## Features
+## Capabilities
 
-- Better Auth email/password login, registration, session restore, and sign-out
-  through the webapp auth APIs.
-- Songset list/detail workflows with create, duplicate, delete, song search,
-  add/remove/reorder, description editing, and transition parameter editing.
-- Render submission and status polling for audio and video jobs, including
-  completed artifact size and availability states.
-- Media3 playback for rendered MP4/MP3 artifacts with signed URL refresh,
-  chapter and lyric navigation, fullscreen video, media controls, and wake-lock
-  handling during playback.
-- Share-token creation, Android share/view intents, user settings editing, and
-  offline artifact downloads tracked in app-private metadata.
+Better Auth accounts and sessions, songset management with catalog search and transition editing,
+render submission and status, Media3 playback with chapters and lyrics, Worship playback with Offline
+Copies and Cast, share links, and user settings.
+
+See [FEATURES.md](FEATURES.md) for the complete capability reference and
+[CHANGELOG.md](CHANGELOG.md) for released changes.
 
 ## Prerequisites
 
@@ -34,15 +29,15 @@ The Android app reads its API base URL from Gradle properties in
 `delivery/android/gradle.properties`:
 
 ```properties
-sow.apiBaseUrl.debug=http://10.0.2.2:8080
+sow.apiBaseUrl.debug=https://app.streamofworship.com
 sow.apiBaseUrl.staging=https://staging.streamofworship.local
-sow.apiBaseUrl.release=https://app.streamofworship.local
+sow.apiBaseUrl.release=https://app.streamofworship.com
 ```
 
 Override these per command when needed:
 
 ```bash
-./gradlew assembleDebug -Psow.apiBaseUrl.debug=http://10.0.2.2:8080
+./gradlew assembleDebug -Psow.apiBaseUrl.debug=http://192.168.1.25:8080
 ./gradlew assembleStaging -Psow.apiBaseUrl.staging=https://staging.example.com
 ./gradlew assembleRelease -Psow.apiBaseUrl.release=https://app.example.com
 ```
@@ -83,10 +78,24 @@ pnpm --filter sow-webapp dev
 
 The webapp dev script listens on `0.0.0.0:8080`.
 
-- Android emulator to local webapp: keep the default
-  `sow.apiBaseUrl.debug=http://10.0.2.2:8080`.
-- Physical Android device to local webapp: use your computer's LAN IP, for
-  example `-Psow.apiBaseUrl.debug=http://192.168.1.25:8080`.
+The default debug URL points at the deployed app, so `assembleDebug` works on a
+physical device with no extra flags.
+
+To target a local webapp instead:
+
+- Android emulator: `-Psow.apiBaseUrl.debug=http://10.0.2.2:8080` (`10.0.2.2` is
+  the emulator's alias for the host loopback and does not resolve on physical
+  devices).
+- Physical device over USB: run `adb reverse tcp:8080 tcp:8080` and override the
+  URL with `-Psow.apiBaseUrl.debug=http://127.0.0.1:8080` (the property must be
+  passed explicitly; the default is the deployed origin). Alternatively use your
+  computer's LAN IP, for example `-Psow.apiBaseUrl.debug=http://192.168.1.25:8080`;
+  the device and computer must then be on the same subnet.
+- The local `dev:https` script serves HTTPS only, with a `mkcert` certificate
+  whose SANs are `localhost`/`127.0.0.1`/`0.0.0.0`. Apps targeting Android 7+
+  ignore user-installed CAs unless a `networkSecurityConfig` opts in with
+  `<certificates src="user" />`, and this app ships no such config, so a physical
+  device cannot use `dev:https`. Use plain `dev` (HTTP) or the deployed origin.
 - HTTPS tunnel or staging backend: point the matching Gradle property at the
   tunnel or staging URL.
 

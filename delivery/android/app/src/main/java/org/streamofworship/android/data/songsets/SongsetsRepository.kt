@@ -64,6 +64,9 @@ interface SongsetsRepository {
 class HttpSongsetsRepository(
     private val api: SongsetsApi,
 ) : SongsetsRepository {
+    suspend fun listWorshipSongsets(limit: Int, offset: Int): SongsetsPage =
+        execute { api.listSongsets(limit = limit, offset = offset, worship = true) }
+
     override suspend fun listSongsets(
         limit: Int,
         offset: Int,
