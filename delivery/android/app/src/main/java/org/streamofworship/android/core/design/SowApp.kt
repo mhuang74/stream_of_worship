@@ -64,6 +64,11 @@ fun SowApp() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
             val account = authState.accountId()
+            // Losing the account — sign-out and an expired session alike — must not leave an
+            // app-owned NONE armed behind the login gate, where no shield UI can undo it.
+            LaunchedEffect(account) {
+                if (account == null) shield.restore()
+            }
             if (account == null) {
                 AuthenticatedAppGate(authController = authController, restoreOnEntry = false) {}
             } else {
@@ -108,10 +113,7 @@ fun SowApp() {
                                 onDisarmShield = { shield.restore() },
                                 onOpenShieldAccess = { shield.openAccessSettings(context) },
                                 authController = authController,
-                                onSignOut = {
-                                    shield.restore()
-                                    authController.signOut()
-                                },
+                                onSignOut = authController::signOut,
                                 modifier = Modifier.fillMaxSize(),
                                 navController = navController,
                                 startRoute = SowNavigation.startDestination,
