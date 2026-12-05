@@ -45,6 +45,21 @@
     <string name="downloads_remove_body">This set will stop working offline.</string>
     <string name="downloads_copy_meta">%1$s GB · works offline</string>
 
+    <string name="downloads_serve_title">Serve to Google Cast</string>
+    <string name="downloads_serve_on">Serving</string>
+    <string name="downloads_serve_off">Off</string>
+    <string name="downloads_serve_address">%1$s · only this Wi-Fi, no broadband needed</string>
+    <string name="downloads_serve_off_note">Off — the TV has nothing to fetch from</string>
+    <string name="downloads_serve_start">Start serving</string>
+    <string name="downloads_serve_stop">Stop serving</string>
+    <string name="serve_error_no_account">Sign in to serve this phone to the TV</string>
+    <string name="serve_error_no_wifi">Join the Wi-Fi the TV is on</string>
+    <string name="serve_error_port_busy">Could not start serving — port 8090 is busy</string>
+    <string name="serve_notification_channel">Serving to TV</string>
+    <string name="serve_notification_title">Serving to TV</string>
+    <string name="serve_notification_off">Preparing the local server</string>
+    <string name="serve_notification_stop">Stop</string>
+
     <string name="worship_subtitle">Sets that play without a connection</string>
     <string name="worship_filter_on_device">On this device</string>
     <string name="worship_filter_all">All sets</string>

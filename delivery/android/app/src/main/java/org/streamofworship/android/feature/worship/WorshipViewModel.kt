@@ -17,6 +17,7 @@ import org.streamofworship.android.core.design.SowToasts
 import org.streamofworship.android.core.model.SongsetSummary
 import org.streamofworship.android.core.network.NetworkAvailability
 import org.streamofworship.android.core.network.SowApiClientFactory
+import org.streamofworship.android.core.serve.Serving
 import org.streamofworship.android.core.session.AndroidSecureSessionCookieStore
 import org.streamofworship.android.core.session.AuthController
 import org.streamofworship.android.core.session.AuthState
@@ -88,7 +89,11 @@ internal class WorshipViewModel(
             auth.authState.collect { snapshot ->
                 val account = snapshot.accountId()
                 if (accountId != account) {
+                    val previous = accountId
                     closeAccount()
+                    // Sign-out, session expiry and account switch drop the LAN server; Back and
+                    // finishing the activity must not, so this is not part of closeAccount().
+                    if (previous != null) Serving.stop(app)
                     accountId = account
                     if (account != null) {
                         val copies = WorshipCopies(app, config.normalizedApiBaseUrl, account)

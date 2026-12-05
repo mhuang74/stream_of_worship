@@ -18,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.streamofworship.android.core.device.DeviceSettings
+import org.streamofworship.android.core.serve.ServingState
 import org.streamofworship.android.feature.auth.LoginScreen
 import org.streamofworship.android.feature.downloads.DownloadsScreen
 import org.streamofworship.android.feature.settings.SettingsScreen
@@ -63,7 +64,13 @@ class SowLocalizationTest {
     fun `downloads screen is localized`() {
         composeRule.setContent {
             Chinese {
-                DownloadsScreen(copies = emptyList(), onRemove = {})
+                DownloadsScreen(
+                    copies = emptyList(),
+                    serving = ServingState(),
+                    onStartServing = {},
+                    onStopServing = {},
+                    onRemove = {},
+                )
             }
         }
 

@@ -1,5 +1,10 @@
 package org.streamofworship.android.feature.downloads
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,22 +20,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import org.streamofworship.android.R
+import org.streamofworship.android.core.design.BadgeTone
+import org.streamofworship.android.core.design.SowBadge
 import org.streamofworship.android.core.design.SowConfirm
 import org.streamofworship.android.core.design.SowEmptyState
 import org.streamofworship.android.core.design.SowGhostButton
 import org.streamofworship.android.core.design.SowPageHead
+import org.streamofworship.android.core.design.SowPanel
 import org.streamofworship.android.core.design.SowRow
+import org.streamofworship.android.core.serve.Serving
+import org.streamofworship.android.core.serve.ServingState
 import org.streamofworship.android.data.offline.WorshipCopy
 import org.streamofworship.android.feature.worship.WorshipViewModel
 import org.streamofworship.android.feature.worship.gb
 
 @Composable
-fun DownloadsScreen(
+internal fun DownloadsScreen(
     copies: List<WorshipCopy>,
+    serving: ServingState,
+    onStartServing: () -> Unit,
+    onStopServing: () -> Unit,
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -40,6 +55,27 @@ fun DownloadsScreen(
             title = stringResource(R.string.downloads_title),
             subtitle = stringResource(R.string.downloads_subtitle),
         )
+        SowPanel(
+            title = stringResource(R.string.downloads_serve_title),
+            subtitle =
+                serving.url?.let { stringResource(R.string.downloads_serve_address, it) }
+                    ?: stringResource(R.string.downloads_serve_off_note),
+            badge = {
+                SowBadge(
+                    text = stringResource(if (serving.running) R.string.downloads_serve_on else R.string.downloads_serve_off),
+                    tone = if (serving.running) BadgeTone.Ok else BadgeTone.Muted,
+                )
+            },
+            action = {
+                SowGhostButton(
+                    text = stringResource(if (serving.running) R.string.downloads_serve_stop else R.string.downloads_serve_start),
+                    onClick = if (serving.running) onStopServing else onStartServing,
+                    small = true,
+                    modifier = Modifier.testTag("downloads-serve-toggle"),
+                )
+            },
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {}
         if (copies.isEmpty()) {
             Box(Modifier.padding(horizontal = 16.dp)) {
                 SowEmptyState(
@@ -86,9 +122,23 @@ fun DownloadsScreen(
 @Composable
 internal fun DownloadsRoute(worship: WorshipViewModel) {
     val state by worship.state.collectAsState()
+    val serving by Serving.state.collectAsState()
+    val context = LocalContext.current
+    // The service starts either way; the permission only decides whether its notification shows.
+    val notificationPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Serving.start(context) }
     LaunchedEffect(Unit) { worship.checkCopies() }
     DownloadsScreen(
         copies = state.copies.ready,
+        serving = serving,
+        onStartServing = {
+            val needsPermission =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+            if (needsPermission) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else Serving.start(context)
+        },
+        onStopServing = { Serving.stop(context) },
         onRemove = { worship.remove(it) },
     )
 }
