@@ -67,6 +67,9 @@ internal class WorshipPlayback(
     private var remote: RemoteMediaClient? = null
     private var transfer: Job? = null
     private var selected: WorshipSource? = null
+    // Set once the receiver confirms this Render is loaded, so an unconfirmed status during
+    // `load` is never mistaken for another sender taking over the media.
+    private var tvMediaConfirmed = false
     val transport = MutableStateFlow(WorshipTransport())
     val discovery = MutableStateFlow(TvDiscovery.Checking)
     val localPlayer = MutableStateFlow<Player?>(null)
@@ -161,6 +164,7 @@ internal class WorshipPlayback(
                 )
                 // Clearing the local item also prevents Android media controls from resuming it.
                 silencePhone()
+                tvMediaConfirmed = false
                 attachRemote(client)
                 val media = MediaInfo.Builder(source.render.jobId)
                     .setContentUrl(signed.url)
@@ -240,6 +244,7 @@ internal class WorshipPlayback(
                 }
                 bindPhone()
                 receiver = null
+                tvMediaConfirmed = false
                 attachRemote(null)
                 transport.value = transport.value.copy(output = PlaybackOutput.Phone, tvName = null, tvVolume = null, busy = false)
                 preparePhone(source, uri, position)
@@ -286,6 +291,7 @@ internal class WorshipPlayback(
         transfer?.cancel()
         selected = null
         receiver = null
+        tvMediaConfirmed = false
         attachRemote(null)
         silencePhone()
         transport.value = WorshipTransport()
@@ -322,7 +328,19 @@ internal class WorshipPlayback(
     private fun syncTv(freshStatus: Boolean = false) {
         val state = transport.value
         if (state.output != PlaybackOutput.Tv && !(state.output == PlaybackOutput.Reconnecting && freshStatus)) return
-        val client = activeRemote() ?: return
+        val source = selected ?: return
+        if (receiver?.isConnected != true) return
+        val client = remote ?: return
+        val contentId = client.mediaInfo?.contentId
+        if (contentId == source.render.jobId) {
+            tvMediaConfirmed = true
+        } else if (contentId != null && tvMediaConfirmed) {
+            // Another Cast sender replaced the media. Hand back without touching their playback.
+            putPlaybackOnHold(PlaybackOutput.HandBack, "The TV started playing a different video.")
+            return
+        } else {
+            return
+        }
         if (client.playerState == MediaStatus.PLAYER_STATE_IDLE) {
             when (client.idleReason) {
                 MediaStatus.IDLE_REASON_ERROR -> putPlaybackOnHold(PlaybackOutput.HandBack, "The TV could not continue playback.")
