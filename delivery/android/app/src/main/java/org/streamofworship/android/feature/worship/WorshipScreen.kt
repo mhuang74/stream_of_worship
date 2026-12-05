@@ -2,11 +2,9 @@
 
 package org.streamofworship.android.feature.worship
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -49,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +80,9 @@ import org.streamofworship.android.core.design.SowType
 import org.streamofworship.android.data.offline.WorshipCopy
 import org.streamofworship.android.data.offline.WorshipRender
 import org.streamofworship.android.data.playback.PlaybackManifest
+import org.streamofworship.android.SowApplication
+import org.streamofworship.android.core.device.InterruptionShield
+import org.streamofworship.android.core.device.ShieldState
 import org.streamofworship.android.feature.player.configureSowPlayerView
 
 @Composable
@@ -89,6 +91,9 @@ internal fun WorshipScreen(
     onRender: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+    val shield = remember(context) { (context.applicationContext as SowApplication).shield }
+    val shieldState by shield.state.collectAsState()
     // Returning to the catalog — after submitting a Render, or from another tab — must not show
     // stale rows: refresh the page and let the ViewModel restart job polling for active renders.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -100,9 +105,9 @@ internal fun WorshipScreen(
     val source = state.source
     if (source != null && state.showController) {
         BackHandler { viewModel.showController(false) }
-        WorshipController(source, state.online, viewModel)
+        WorshipController(source, state.online, viewModel, shield, shieldState)
     } else {
-        WorshipCatalog(state, viewModel, onRender)
+        WorshipCatalog(state, viewModel, shield, shieldState, onRender)
     }
 }
 
@@ -110,6 +115,8 @@ internal fun WorshipScreen(
 private fun WorshipCatalog(
     state: WorshipState,
     viewModel: WorshipViewModel,
+    shield: InterruptionShield,
+    shieldState: ShieldState,
     onRender: (String) -> Unit,
 ) {
     var readiness by rememberSaveable { mutableStateOf(false) }
@@ -242,7 +249,16 @@ private fun WorshipCatalog(
         }
         item { Spacer(Modifier.size(8.dp)) }
     }
-    if (readiness) ReadinessCheck(state.copies.ready, viewModel.playback, onClose = { readiness = false })
+    if (readiness) {
+        ReadinessCheck(
+            copies = state.copies.ready,
+            playback = viewModel.playback,
+            shield = shield,
+            shieldState = shieldState,
+            setActive = state.source != null,
+            onClose = { readiness = false },
+        )
+    }
     removal?.let { songsetId ->
         SowConfirm(
             title = stringResource(R.string.downloads_remove_title),
@@ -405,9 +421,17 @@ private fun badgeTone(badge: RowBadge): BadgeTone =
     }
 
 @Composable
-private fun ReadinessCheck(copies: List<WorshipCopy>, playback: WorshipPlayback, onClose: () -> Unit) {
+private fun ReadinessCheck(
+    copies: List<WorshipCopy>,
+    playback: WorshipPlayback,
+    shield: InterruptionShield,
+    shieldState: ShieldState,
+    setActive: Boolean,
+    onClose: () -> Unit,
+) {
     val discovery by playback.discovery.collectAsState()
     val context = LocalContext.current
+    var showShield by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Readiness check") },
@@ -420,28 +444,44 @@ private fun ReadinessCheck(copies: List<WorshipCopy>, playback: WorshipPlayback,
                     TvDiscovery.None -> "Cast TV · No devices found"
                     TvDiscovery.Unsupported -> "Cast TV · Unavailable on this phone"
                 })
-                OutlinedButton(onClick = { openDoNotDisturb(context) }) { Text("Do Not Disturb settings") }
+                TextButton(
+                    onClick = { showShield = true },
+                    modifier = Modifier.testTag("worship-shield"),
+                ) {
+                    Text("${stringResource(R.string.settings_shield)} · ${shieldStateLabel(shieldState)}")
+                }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
     )
-}
-
-private fun openDoNotDisturb(context: Context) {
-    val actions = listOf("android.settings.ZEN_MODE_SETTINGS", Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS, Settings.ACTION_SETTINGS)
-    for (action in actions) {
-        if (runCatching { context.startActivity(Intent(action)) }.isSuccess) return
+    if (showShield) {
+        ShieldSheet(
+            shield = shieldState,
+            // Back from the controller keeps the set playing, so the disarm guard still applies.
+            setActive = setActive,
+            onArm = { shield.arm() },
+            onDisarm = { shield.restore() },
+            onOpenAccess = { shield.openAccessSettings(context) },
+            onDismiss = { showShield = false },
+        )
     }
 }
 
 @Composable
 @OptIn(UnstableApi::class)
-private fun WorshipController(source: WorshipSource, online: Boolean, viewModel: WorshipViewModel) {
+private fun WorshipController(
+    source: WorshipSource,
+    online: Boolean,
+    viewModel: WorshipViewModel,
+    shield: InterruptionShield,
+    shieldState: ShieldState,
+) {
     val playback = viewModel.playback
     val transport by playback.transport.collectAsState()
     val player by playback.localPlayer.collectAsState()
     val discovery by playback.discovery.collectAsState()
     val castConnected by playback.castConnected.collectAsState()
+    val context = LocalContext.current
     val view = LocalView.current
     DisposableEffect(view) {
         val previous = view.keepScreenOn
@@ -450,6 +490,12 @@ private fun WorshipController(source: WorshipSource, online: Boolean, viewModel:
     }
     var confirmStopped by rememberSaveable { mutableStateOf(false) }
     var jumpPicker by rememberSaveable { mutableStateOf(false) }
+    var showShield by rememberSaveable { mutableStateOf(false) }
+    // End set is the last moment the app can prove it owns the filter, so restore before leaving.
+    val endSet: () -> Unit = {
+        viewModel.finish()
+        shield.restore()
+    }
     val phone = transport.output == PlaybackOutput.Phone
     val tv = transport.output == PlaybackOutput.Tv
     val controls = (phone || tv) && !transport.busy
@@ -462,6 +508,12 @@ private fun WorshipController(source: WorshipSource, online: Boolean, viewModel:
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { viewModel.showController(false) }) { Text("‹ Worship") }
                 Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = { showShield = true },
+                    modifier = Modifier.testTag("console-shield"),
+                ) {
+                    Text("${stringResource(R.string.settings_shield)} · ${shieldStateLabel(shieldState)}")
+                }
                 if (phone && online && discovery in listOf(TvDiscovery.Available, TvDiscovery.None)) {
                     if (castConnected) {
                         TextButton(onClick = playback::playOnTv, enabled = !transport.busy) { Text("Play on TV") }
@@ -544,13 +596,23 @@ private fun WorshipController(source: WorshipSource, online: Boolean, viewModel:
                 }
                 PlaybackOutput.Phone -> {
                     if (transport.error != null) TextButton(onClick = playback::retryPhone, enabled = !transport.busy) { Text("Retry playback") }
-                    TextButton(onClick = viewModel::finish, enabled = !transport.busy) { Text("End Worship") }
+                    TextButton(onClick = endSet, enabled = !transport.busy) { Text("End Worship") }
                 }
                 else -> Unit
             }
-            if (transport.output == PlaybackOutput.HandBack) TextButton(onClick = viewModel::finish) { Text("End Worship") }
+            if (transport.output == PlaybackOutput.HandBack) TextButton(onClick = endSet) { Text("End Worship") }
         }
         item { Spacer(Modifier.size(8.dp)) }
+    }
+    if (showShield) {
+        ShieldSheet(
+            shield = shieldState,
+            setActive = true,
+            onArm = { shield.arm() },
+            onDisarm = { shield.restore() },
+            onOpenAccess = { shield.openAccessSettings(context) },
+            onDismiss = { showShield = false },
+        )
     }
     if (jumpPicker && controls) {
         JumpPicker(manifest, onClose = { jumpPicker = false }, onJump = { playback.seek(it); jumpPicker = false })
