@@ -60,7 +60,7 @@ internal class TvPreflightController(
         this.request = request
         val current = mutableState.value
         if (current.matches(request.songsetId, request.renderJobId, request.castDeviceId, request.serverAddress)) return
-        if (current.state == TvPreflightState.Testing) cancel()
+        if (current.state.holdsProbe()) cancel()
         generation++
         job?.cancel()
         job = null
@@ -199,9 +199,9 @@ internal class TvPreflightController(
         stopJob?.cancel()
         stopJob = null
         val active = client
-        val testing = mutableState.value.state == TvPreflightState.Testing
+        val probeLoaded = mutableState.value.state.holdsProbe()
         detach()
-        if (testing && active != null) runCatching { active.stop() }
+        if (probeLoaded && active != null) runCatching { active.stop() }
         request = null
         mutableState.value = TvPreflight()
     }
@@ -345,7 +345,9 @@ internal class TvPreflightController(
     ) {
         if (generation != this.generation) return
         val position = client.approximateStreamPosition.coerceAtLeast(0)
-        detach()
+        // The callback is no longer needed, but this client is: it is the only handle that can stop
+        // the paused probe when the operator dismisses the sheet without starting.
+        runCatching { client.unregisterCallback(callback) }
         job = null
         mutableState.value =
             mutableState.value.copy(

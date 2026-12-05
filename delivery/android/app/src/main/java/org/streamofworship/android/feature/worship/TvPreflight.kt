@@ -6,6 +6,14 @@ import org.streamofworship.android.data.playback.PlaybackManifest
 internal enum class TvPreflightState { Idle, Testing, Ready, Failed }
 
 /**
+ * Whether the receiver still holds the probe frame from this test. `Ready` counts: the probe is
+ * paused mid-set on the TV until Start replaces it, so every path that closes the gate must stop it
+ * instead of leaving a half-played set on the screen.
+ */
+internal fun TvPreflightState.holdsProbe(): Boolean =
+    this == TvPreflightState.Testing || this == TvPreflightState.Ready
+
+/**
  * Everything the readiness sheet and the runner need to know about the current test. The four ids
  * are the invalidation keys: when any of them changes, a `Ready` result no longer describes the TV
  * that will play this set, so it is discarded.

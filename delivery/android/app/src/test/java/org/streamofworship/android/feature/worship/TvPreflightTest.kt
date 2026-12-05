@@ -83,6 +83,16 @@ class TvPreflightTest {
     }
 
     @Test
+    fun `every state where the receiver holds the probe is closed and stopped`() {
+        // Ready is the state the operator most often dismisses from, and the probe is still paused
+        // mid-set on the TV then, so it must be treated exactly like a running test.
+        assertTrue(TvPreflightState.Testing.holdsProbe())
+        assertTrue(TvPreflightState.Ready.holdsProbe())
+        assertFalse(TvPreflightState.Idle.holdsProbe())
+        assertFalse(TvPreflightState.Failed.holdsProbe())
+    }
+
+    @Test
     fun `idle matches its own empty keys`() {
         assertTrue(TvPreflight().matches(null, null, null, null))
     }

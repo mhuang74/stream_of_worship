@@ -346,7 +346,9 @@ internal class WorshipViewModel(
     }
 
     fun closeReadiness() {
-        if (playback.preflight.state.value.state == TvPreflightState.Testing) playback.preflight.cancel()
+        // Dismissing the sheet after a passing test is the common exit: the receiver is paused
+        // mid-song on the probe frame and must be stopped, exactly as during a running test.
+        if (playback.preflight.state.value.state.holdsProbe()) playback.preflight.cancel()
         inspect?.cancel()
         state.value = state.value.copy(readiness = null)
     }
