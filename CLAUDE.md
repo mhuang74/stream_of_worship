@@ -216,7 +216,7 @@ Rules:
 - Before answering architecture or codebase questions, read graphify-out/GRAPH_REPORT.md for god nodes and community structure
 - If graphify-out/wiki/index.md exists, navigate it instead of reading raw files
 - For cross-module "how does X relate to Y" questions, prefer `graphify query "<question>"`, `graphify path "<A>" "<B>"`, or `graphify explain "<concept>"` over grep — these traverse the graph's EXTRACTED + INFERRED edges instead of scanning files
-- After modifying code files in this session, run `graphify update .` to keep the graph current (AST-only, no API cost)
+- Refresh the committed graph on demand, never inside a code change: read `built_at_commit` from graphify-out/graph.json, run `git rev-list --count <built_at_commit>..HEAD`, and when that exceeds 30 (or the base commit no longer exists) run `GRAPHIFY_NO_BACKUP=1 graphify update .`, committing the result as a standalone `chore(graphify):` commit
 
 ## Agent skills
 
