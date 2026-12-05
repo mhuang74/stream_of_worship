@@ -14,6 +14,14 @@ export interface GlueTakeObjectKeySource {
   rawResponseR2Key: string | null;
 }
 
+/**
+ * Canonical stored-audio key for a ready take. The Glue worker writes staged
+ * audio here; a Songset copy writes the same shape under the recipient's id.
+ */
+export function glueTakeR2Key(userId: number, descriptorKey: string, takeId: string): string {
+  return `glues/${userId}/${descriptorKey}/take-${takeId}.wav`;
+}
+
 export function glueJobObjectKeys(
   job: GlueJobObjectKeySource,
   take?: GlueTakeObjectKeySource
