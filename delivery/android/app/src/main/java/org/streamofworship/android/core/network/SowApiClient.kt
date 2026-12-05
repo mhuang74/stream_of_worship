@@ -5,6 +5,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import org.streamofworship.android.core.config.AppConfig
 import org.streamofworship.android.core.session.SessionCookieStore
+import org.streamofworship.android.core.session.AuthState
 import org.streamofworship.android.core.session.PersistentSessionCookieJar
 import retrofit2.Retrofit
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -29,6 +30,7 @@ object SowApiClientFactory {
         config: AppConfig,
         cookieStore: SessionCookieStore,
         onUnauthorized: (() -> Unit)? = null,
+        sessionState: (() -> AuthState)? = null,
     ): SowApiClient {
         val cookieJar = PersistentSessionCookieJar(cookieStore)
         val okHttpClient =
@@ -40,8 +42,10 @@ object SowApiClientFactory {
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .callTimeout(45, TimeUnit.SECONDS)
                 .addInterceptor { chain ->
+                    val session = sessionState?.invoke()
                     val response = chain.proceed(chain.request())
-                    if (response.code == 401) {
+                    // A response from before sign-out or an account switch cannot revoke the new session.
+                    if (response.code == 401 && session === sessionState?.invoke()) {
                         cookieStore.clear()
                         // Surface the session invalidation so the auth gate can transition
                         // Authenticated -> Unauthenticated and return the user to sign-in.

@@ -8,6 +8,7 @@ data class ArtifactDownloadRequest(
     val url: String,
     val expiresAt: String?,
     val title: String,
+    val privateStaging: Boolean = false,
 ) {
     companion object {
         const val TITLE_PREFIX = "stream-of-worship-"

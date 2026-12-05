@@ -13,6 +13,11 @@ import org.streamofworship.android.BuildConfig
 
 private const val SOW_VIDEO_LOG_TAG = "SowVideo"
 
+internal enum class PlaybackArtifact {
+    Video,
+    Audio,
+}
+
 internal data class PlaybackDiagnostics(
     val renderJobId: String? = null,
     val artifact: PlaybackArtifact? = null,

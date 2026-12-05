@@ -5,6 +5,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -15,7 +16,7 @@ import org.streamofworship.android.core.session.InMemorySessionCookieStore
 
 class PlaybackRepositoryTest {
     private lateinit var server: MockWebServer
-    private lateinit var repository: PlaybackRepository
+    private lateinit var repository: HttpPlaybackRepository
 
     @Before
     fun setUp() {
@@ -27,6 +28,19 @@ class PlaybackRepositoryTest {
                 InMemorySessionCookieStore(),
             )
         repository = HttpPlaybackRepository(client.create<PlaybackApi>())
+    }
+
+    @Test
+    fun `mints a fresh Cast URL for the selected Render without overriding its expiry`() = runTest {
+        repeat(2) {
+            server.enqueue(json("""{"url":"https://r2/receiver-$it","expiresAt":"2026-01-01T04:00:00.000Z"}"""))
+            assertEquals("https://r2/receiver-$it", repository.castVideoUrl("selected-render").url)
+            val url = server.takeRequest().requestUrl!!
+            assertEquals("selected-render", url.queryParameter("renderJobId"))
+            assertEquals("video", url.queryParameter("fileType"))
+            assertEquals("true", url.queryParameter("cast"))
+            assertNull(url.queryParameter("expiresInSeconds"))
+        }
     }
 
     @After
@@ -87,8 +101,32 @@ class PlaybackRepositoryTest {
             assertEquals("/api/r2/artifact/job-1/chapters.json", server.takeRequest().path)
             assertEquals(130_500L, manifest.totalDurationMillis)
             assertEquals("First", manifest.chapters[0].title)
+            assertTrue(manifest.chapters[0].sections.isEmpty())
             assertEquals("line two", manifest.currentLineAt(70_250)?.text)
         }
+
+    @Test
+    fun `Worship cues retain repeated sections and clear the sung line during gaps`() {
+        val manifest = ChaptersManifestDto(
+            totalDurationSeconds = 52.0,
+            chapters = listOf(
+                ChapterDto(
+                    1, "Song", 5.0, 24.0,
+                    lines = listOf(ChapterLineDto("First", 7.0), ChapterLineDto("", 11.0), ChapterLineDto("Reprise", 16.0)),
+                    sections = listOf(ChapterSectionDto("Verse", 5.0), ChapterSectionDto("Verse", 15.0)),
+                ),
+                ChapterDto(2, "Song (2)", 29.0, 52.0, lines = listOf(ChapterLineDto("First", 32.0))),
+            ),
+        ).normalized()
+
+        assertEquals(listOf(5_000L, 15_000L), manifest.chapters.first().sections.map { it.startMillis })
+        assertNull(manifest.currentCueAt(4_000))
+        assertEquals("First", manifest.currentCueAt(8_000)?.text)
+        assertNull(manifest.currentCueAt(12_000))
+        assertEquals("Reprise", manifest.nextCueAt(12_000)?.text)
+        assertNull(manifest.currentCueAt(26_000))
+        assertEquals(32_000L, manifest.nextCueAt(26_000)?.startMillis)
+    }
 
     private fun json(body: String): MockResponse =
         MockResponse().setHeader("Content-Type", "application/json").setBody(body)

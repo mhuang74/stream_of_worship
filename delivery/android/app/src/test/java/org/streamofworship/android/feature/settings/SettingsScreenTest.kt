@@ -2,18 +2,19 @@ package org.streamofworship.android.feature.settings
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import kotlinx.coroutines.test.TestScope
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.streamofworship.android.core.design.SowTheme
-import org.streamofworship.android.data.settings.SettingsRepository
-import org.streamofworship.android.data.settings.UserSettings
+import org.streamofworship.android.core.device.DeviceSettings
 
 @RunWith(AndroidJUnit4::class)
 class SettingsScreenTest {
@@ -22,27 +23,62 @@ class SettingsScreenTest {
 
     @Test
     fun `sign out button is surfaced and invokes the sign out callback`() {
-        val scope = TestScope()
-        val viewModel = SettingsViewModel(FakeSettingsScreenRepository(), scope)
         var signOutCalls = 0
-
-        composeRule.setContent {
-            SowTheme {
-                SettingsScreen(viewModel = viewModel, onSignOut = { signOutCalls += 1 })
-            }
-        }
-        composeRule.waitForIdle()
-        scope.testScheduler.advanceUntilIdle()
-        composeRule.waitForIdle()
+        show { signOutCalls += 1 }
 
         composeRule.onNodeWithTag("settings-sign-out").performScrollTo().assertIsDisplayed().performClick()
 
-        assertTrue(signOutCalls == 1)
+        assertEquals(1, signOutCalls)
     }
-}
 
-private class FakeSettingsScreenRepository : SettingsRepository {
-    override suspend fun getSettings(): UserSettings = UserSettings()
+    @Test
+    fun `playback switches report their new values`() {
+        var keepAwake: Boolean? = null
+        var wifiOnly: Boolean? = null
+        show(onKeepAwake = { keepAwake = it }, onWifiOnly = { wifiOnly = it })
 
-    override suspend fun saveSettings(settings: UserSettings): UserSettings = settings
+        composeRule.onNodeWithTag("settings-keep-awake").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings-wifi-only").performScrollTo().performClick()
+
+        assertEquals(false, keepAwake)
+        assertEquals(false, wifiOnly)
+    }
+
+    @Test
+    fun `language sheet returns the chosen tag`() {
+        var tag: String? = "unchanged"
+        show(onLanguageTag = { tag = it })
+
+        composeRule.onNodeWithTag("settings-language").performScrollTo().performClick()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-language-traditionalchinese").assertIsDisplayed()
+        // The Material3 sheet lives in its own dialog window, which Robolectric's touch
+        // injection does not reach; trigger the row's onClick semantics instead.
+        composeRule.onNodeWithText("繁體中文").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals("zh-TW", tag)
+    }
+
+    private fun show(
+        onLanguageTag: (String?) -> Unit = {},
+        onKeepAwake: (Boolean) -> Unit = {},
+        onWifiOnly: (Boolean) -> Unit = {},
+        onSignOut: () -> Unit = {},
+    ) {
+        composeRule.setContent {
+            SowTheme {
+                SettingsScreen(
+                    settings = DeviceSettings(),
+                    accountLabel = "Tester",
+                    onLanguageTag = onLanguageTag,
+                    onKeepAwakeChange = onKeepAwake,
+                    onWifiOnlyDownloadsChange = onWifiOnly,
+                    onSignOut = onSignOut,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
 }

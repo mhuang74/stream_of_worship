@@ -1,4 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Stream of Worship</string>
+
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+
+    <string name="tab_worship">Worship</string>
+    <string name="tab_downloads">Downloads</string>
+    <string name="tab_settings">Settings</string>
+
+    <string name="auth_sign_in_title">Sign in</string>
+    <string name="auth_sign_in_subtitle">Access Stream of Worship</string>
+    <string name="auth_email">Email</string>
+    <string name="auth_password">Password</string>
+    <string name="auth_sign_in">Sign in</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_create_account">Create account</string>
+    <string name="auth_register_title">Create account</string>
+    <string name="auth_register_subtitle">Set up your worship planning workspace</string>
+    <string name="auth_name">Name</string>
+    <string name="auth_confirm_password">Confirm password</string>
+    <string name="auth_creating_account">Creating account…</string>
+    <string name="auth_restoring_session">Restoring session</string>
+    <string name="auth_restoring_body">Checking your saved session.</string>
+    <string name="auth_error_email_required">Email is required</string>
+    <string name="auth_error_email_invalid">Enter a valid email address</string>
+    <string name="auth_error_password_required">Password is required</string>
+    <string name="auth_error_password_short">Password must be at least 8 characters</string>
+    <string name="auth_error_name_required">Name is required</string>
+    <string name="auth_error_confirm_required">Please confirm your password</string>
+    <string name="auth_error_passwords_mismatch">Passwords do not match</string>
+    <string name="auth_error_network">Unable to reach Stream of Worship.</string>
+    <string name="auth_error_server">Stream of Worship is temporarily unavailable.</string>
+    <string name="auth_error_malformed">The server returned an unreadable response.</string>
+    <string name="auth_error_unauthorized">Your session has expired. Please sign in again.</string>
+    <string name="auth_error_unknown">Authentication failed.</string>
+
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_subtitle">Verified Offline Copies on this phone</string>
+    <string name="downloads_empty_title">No Offline Copies yet</string>
+    <string name="downloads_empty_message">Download a set from Worship → All sets.</string>
+    <string name="downloads_remove">Remove</string>
+    <string name="downloads_remove_title">Remove Offline Copy?</string>
+    <string name="downloads_remove_body">This set will stop working offline.</string>
+    <string name="downloads_copy_meta">%1$s GB · works offline</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Playback and app preferences</string>
+    <string name="settings_during_playback">During playback</string>
+    <string name="settings_keep_awake">Keep screen awake</string>
+    <string name="settings_keep_awake_note">The screen stays on while a set plays</string>
+    <string name="settings_wifi_only">Wi-Fi-only downloads</string>
+    <string name="settings_wifi_only_note">Avoid mobile data when downloading Offline Copies</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_note">Language of the app interface</string>
+    <string name="settings_language_system">System default</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_traditional_chinese">繁體中文</string>
+    <string name="settings_app">App</string>
+    <string name="settings_version">Version</string>
+    <string name="settings_account">Account</string>
+    <string name="settings_account_offline">Offline</string>
+    <string name="settings_sign_out">Sign out</string>
 </resources>

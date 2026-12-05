@@ -12,10 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Cancel
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -53,14 +49,11 @@ import org.streamofworship.android.data.render.RenderJobStatus
 import org.streamofworship.android.data.render.RenderResolution
 import org.streamofworship.android.data.render.RenderTemplate
 import org.streamofworship.android.data.render.RenderTitleCardDurations
-import org.streamofworship.android.feature.player.PlaybackArtifact
 
 @Composable
 fun RenderScreen(
     viewModel: RenderViewModel,
     onBack: () -> Unit,
-    onPlay: (String, PlaybackArtifact) -> Unit,
-    onDownload: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -114,17 +107,9 @@ fun RenderScreen(
             config = state.config,
             isSubmitting = state.isSubmitting,
             hasPreviousRender = state.requiresPreviousRenderConfirmation,
-            canReviewPrevious = state.reviewableCompletedJob != null,
             onConfigChange = viewModel::updateConfig,
             onSubmit = viewModel::requestRender,
             onConfirmPrevious = viewModel::confirmPreviousRenderAndStart,
-            onReviewPrevious = {
-                state.reviewableCompletedJob?.let { reviewableJob ->
-                    reviewableJob.preferredPlaybackArtifact()?.let { artifact ->
-                        onPlay(reviewableJob.id, artifact)
-                    }
-                }
-            },
         )
 
         state.currentJob?.let { job ->
@@ -135,30 +120,19 @@ fun RenderScreen(
                 isPolling = state.isPolling,
                 retryCount = state.retryCount,
                 onCancel = viewModel::cancelRender,
-                onPlay = {
-                    job.preferredPlaybackArtifact()?.let { artifact ->
-                        onPlay(job.id, artifact)
-                    }
-                },
-                onDownload = { onDownload(job.id) },
             )
         }
     }
 }
-
-private fun RenderJob.preferredPlaybackArtifact(): PlaybackArtifact? =
-    if (mp4R2Key != null) PlaybackArtifact.Video else null
 
 @Composable
 fun RenderForm(
     config: RenderFormConfig,
     isSubmitting: Boolean,
     hasPreviousRender: Boolean,
-    canReviewPrevious: Boolean,
     onConfigChange: (RenderFormConfig) -> Unit,
     onSubmit: () -> Unit,
     onConfirmPrevious: () -> Unit,
-    onReviewPrevious: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.testTag("render-form")) {
         RenderSection("Output Options") {
@@ -249,17 +223,8 @@ fun RenderForm(
         if (hasPreviousRender) {
             RenderSection("Previous Render") {
                 Text("A previous render exists for this songset.")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = onReviewPrevious,
-                        enabled = canReviewPrevious,
-                        modifier = Modifier.weight(1f).testTag("render-review-previous-button"),
-                    ) {
-                        Text("Review")
-                    }
-                    Button(onClick = onConfirmPrevious, enabled = !isSubmitting, modifier = Modifier.weight(1f)) {
-                        Text("Start new")
-                    }
+                Button(onClick = onConfirmPrevious, enabled = !isSubmitting, modifier = Modifier.fillMaxWidth()) {
+                    Text("Start new")
                 }
             }
         } else {
@@ -283,8 +248,6 @@ private fun RenderStatusPanel(
     isPolling: Boolean,
     retryCount: Int,
     onCancel: () -> Unit,
-    onPlay: () -> Unit,
-    onDownload: () -> Unit,
 ) {
     RenderSection("Render Status") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -321,35 +284,8 @@ private fun RenderStatusPanel(
                     modifier = Modifier.testTag("render-offline-cache-state"),
                 )
             }
-            val playArtifact = job.preferredPlaybackArtifact()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                if (playArtifact != null) {
-                    Button(onClick = onPlay, modifier = Modifier.weight(1f).testTag("render-play-button")) {
-                        Icon(Icons.Outlined.PlayArrow, contentDescription = null)
-                        Text("Play")
-                    }
-                } else {
-                    // Audio-only render: explain why Play is absent. The worship screen is
-                    // video-only, so audio-only renders cannot be played in-app.
-                    AssistChip(
-                        onClick = {},
-                        label = { Text("Audio only") },
-                        leadingIcon = { Icon(Icons.Outlined.MusicNote, contentDescription = null) },
-                        modifier = Modifier.testTag("render-audio-only-chip"),
-                    )
-                }
-                OutlinedButton(onClick = onDownload, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Outlined.Download, contentDescription = null)
-                    Text("Download")
-                }
-            }
         } else if (job.status == RenderJobStatus.Completed) {
             Text("Completed, but no artifacts are available.", color = MaterialTheme.colorScheme.error)
-        } else if (!job.isActive) {
-            OutlinedButton(onClick = onDownload, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Refresh, contentDescription = null)
-                Text("Refresh artifacts")
-            }
         }
     }
 }

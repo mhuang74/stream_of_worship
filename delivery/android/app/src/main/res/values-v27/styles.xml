@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.StreamOfWorship" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:colorAccent">#262626</item>
+    <style name="Theme.StreamOfWorship" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#0B0E13</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#F6B445</item>
+        <item name="colorAccent">#F6B445</item>
     </style>
 </resources>

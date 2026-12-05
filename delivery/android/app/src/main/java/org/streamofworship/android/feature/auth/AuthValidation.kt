@@ -1,17 +1,20 @@
 package org.streamofworship.android.feature.auth
 
+import androidx.annotation.StringRes
+import org.streamofworship.android.R
+
 data class LoginValidationErrors(
-    val email: String? = null,
-    val password: String? = null,
+    @StringRes val email: Int? = null,
+    @StringRes val password: Int? = null,
 ) {
     val isValid: Boolean = email == null && password == null
 }
 
 data class RegisterValidationErrors(
-    val name: String? = null,
-    val email: String? = null,
-    val password: String? = null,
-    val confirmPassword: String? = null,
+    @StringRes val name: Int? = null,
+    @StringRes val email: Int? = null,
+    @StringRes val password: Int? = null,
+    @StringRes val confirmPassword: Int? = null,
 ) {
     val isValid: Boolean = name == null && email == null && password == null && confirmPassword == null
 }
@@ -35,28 +38,28 @@ object AuthValidation {
         confirmPassword: String,
     ): RegisterValidationErrors =
         RegisterValidationErrors(
-            name = if (name.isBlank()) "Name is required" else null,
+            name = if (name.isBlank()) R.string.auth_error_name_required else null,
             email = validateEmail(email),
             password = validatePassword(password),
             confirmPassword =
                 when {
-                    confirmPassword.isBlank() -> "Please confirm your password"
-                    confirmPassword != password -> "Passwords do not match"
+                    confirmPassword.isBlank() -> R.string.auth_error_confirm_required
+                    confirmPassword != password -> R.string.auth_error_passwords_mismatch
                     else -> null
                 },
         )
 
-    private fun validateEmail(email: String): String? =
+    private fun validateEmail(email: String): Int? =
         when {
-            email.isBlank() -> "Email is required"
-            !emailPattern.matches(email) -> "Enter a valid email address"
+            email.isBlank() -> R.string.auth_error_email_required
+            !emailPattern.matches(email) -> R.string.auth_error_email_invalid
             else -> null
         }
 
-    private fun validatePassword(password: String): String? =
+    private fun validatePassword(password: String): Int? =
         when {
-            password.isBlank() -> "Password is required"
-            password.length < 8 -> "Password must be at least 8 characters"
+            password.isBlank() -> R.string.auth_error_password_required
+            password.length < 8 -> R.string.auth_error_password_short
             else -> null
         }
 }

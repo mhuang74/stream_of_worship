@@ -1,18 +1,18 @@
 package org.streamofworship.android.core.design
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,17 +25,18 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun SowLoadingState(
-    label: String = "Loading",
+    label: String,
+    body: String? = null,
     modifier: Modifier = Modifier,
 ) {
     StatePanel(
         modifier = modifier.testTag("sow-loading-state"),
         icon = null,
         title = label,
-        body = "Preparing the latest worship data.",
+        body = body,
         action = null,
     ) {
-        CircularProgressIndicator()
+        CircularProgressIndicator(color = SowColors.Cue, modifier = Modifier.size(28.dp))
     }
 }
 
@@ -50,11 +51,12 @@ fun SowErrorState(
     StatePanel(
         modifier = modifier.testTag("sow-error-state"),
         icon = Icons.Outlined.ErrorOutline,
+        iconTint = SowColors.Bad,
         title = title,
         body = message,
         action =
             if (actionLabel != null && onAction != null) {
-                { OutlinedButton(onClick = onAction) { Text(actionLabel) } }
+                { SowGhostButton(text = actionLabel, onClick = onAction) }
             } else {
                 null
             },
@@ -72,11 +74,12 @@ fun SowEmptyState(
     StatePanel(
         modifier = modifier.testTag("sow-empty-state"),
         icon = Icons.Outlined.Inbox,
+        iconTint = SowColors.Fg3,
         title = title,
         body = message,
         action =
             if (actionLabel != null && onAction != null) {
-                { Button(onClick = onAction) { Text(actionLabel) } }
+                { SowPrimaryButton(text = actionLabel, onClick = onAction) }
             } else {
                 null
             },
@@ -86,17 +89,18 @@ fun SowEmptyState(
 @Composable
 private fun StatePanel(
     title: String,
-    body: String,
+    body: String?,
     icon: ImageVector?,
     modifier: Modifier = Modifier,
     action: (@Composable () -> Unit)?,
+    iconTint: androidx.compose.ui.graphics.Color = SowColors.Fg3,
     leading: (@Composable () -> Unit)? = null,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        shape = MaterialTheme.shapes.medium,
+        color = SowColors.Surface,
+        shape = RoundedCornerShape(SowDims.RadiusMd),
+        border = BorderStroke(1.dp, SowColors.LineSoft),
     ) {
         Column(
             modifier = Modifier.padding(PaddingValues(horizontal = 20.dp, vertical = 28.dp)),
@@ -105,23 +109,12 @@ private fun StatePanel(
         ) {
             leading?.invoke()
             if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Icon(imageVector = icon, contentDescription = null, tint = iconTint)
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = body,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-            )
+            Text(text = title, style = SowType.RowLabel, color = SowColors.Fg, textAlign = TextAlign.Center)
+            if (body != null) {
+                Text(text = body, style = SowType.Meta, textAlign = TextAlign.Center)
+            }
             action?.invoke()
         }
     }

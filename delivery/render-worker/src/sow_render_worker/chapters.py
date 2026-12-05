@@ -39,12 +39,19 @@ class ChapterLine:
 
 
 @dataclass(frozen=True)
+class ChapterSection:
+    label: str
+    start_seconds: float
+
+
+@dataclass(frozen=True)
 class Chapter:
     position: int
     song_title: str
     start_seconds: float
     end_seconds: float
     lines: tuple[ChapterLine, ...] = field(default_factory=tuple)
+    sections: tuple[ChapterSection, ...] = field(default_factory=tuple)
 
     def to_camel_case_dict(self) -> dict:
         return dataclass_to_camel_case_dict(self)
@@ -122,6 +129,23 @@ def chapter_titles(segments: Sequence[SegmentInfo]) -> list[str]:
     return titles
 
 
+def _section_cues(segment: SegmentInfo) -> tuple[ChapterSection, ...]:
+    steps = getattr(segment.item, "arrangement_steps", None)
+    if steps:
+        return tuple(
+            ChapterSection(step.label, clip.start_time_seconds)
+            for step, clip in zip(steps, segment.clips, strict=True)
+        )
+
+    sections = getattr(segment.item, "recording_sections", ())
+    return tuple(
+        ChapterSection(section.label, clip.start_time_seconds + section.start - clip.source_start_seconds)
+        for clip in segment.clips
+        for section in sorted(sections, key=lambda section: section.start)
+        if section.label.strip() and clip.source_start_seconds <= section.start < clip.source_end_seconds
+    )
+
+
 def build_chapters_from_segments(
     segments: list[SegmentInfo],
     get_lyrics: Callable[[str, SegmentInfo], list[ChapterLine] | object],
@@ -151,6 +175,7 @@ def build_chapters_from_segments(
             start_seconds=start_seconds,
             end_seconds=end_seconds,
             lines=tuple(lines),
+            sections=_section_cues(segment),
         )
 
     return [_build_chapter(i, seg) for i, seg in enumerate(segments)]
@@ -285,6 +310,10 @@ def parse_chapters_manifest(json_str: str) -> ChaptersManifest:
                 start_seconds=float(chapter_data["startSeconds"]),
                 end_seconds=float(chapter_data["endSeconds"]),
                 lines=tuple(chapter_lines),
+                sections=tuple(
+                    ChapterSection(section["label"], float(section["startSeconds"]))
+                    for section in chapter_data.get("sections", [])
+                ),
             )
         )
 
