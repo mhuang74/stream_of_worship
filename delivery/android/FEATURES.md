@@ -38,8 +38,8 @@ calls `AuthController.onSessionExpired`.
 
 **Offline session.** The signed-in account id is stored per server origin
 (`AndroidOfflineAccountStore`, keyed by a SHA-256 of the origin). When the network is down and a stored
-account exists, the app enters `AuthState.Offline` and shows the Worship screen's offline copy list with
-`Reconnect` and `Sign out`.
+account exists, the app enters `AuthState.Offline` and starts on the same Worship screen, which offers
+`Reconnect`; signing out lives on the Settings tab.
 
 **Language.** The interface ships in English and Traditional Chinese (`values/` and
 `values-zh-rTW/`), applied through per-app locales (`AppCompatDelegate.setApplicationLocales`) from the
@@ -113,8 +113,10 @@ Offline Copies belong to a specific render job and stay until replaced or remove
 Playback and app preferences are stored on device in `sow_device_settings`
 (`core/device/DeviceSettings.kt`) and never leave the phone:
 
-- **Keep screen awake** — persisted `keepAwake` flag (default on).
-- **Wi-Fi-only downloads** — persisted `wifiOnlyDownloads` flag (default on).
+- **Keep screen awake** — persisted `keepAwake` flag (default on). Stored only for now; the playback
+  path that reads it is not wired yet, so the Worship controller keeps the screen on unconditionally.
+- **Wi-Fi-only downloads** — persisted `wifiOnlyDownloads` flag (default on). Also stored only: the
+  DownloadManager enqueues do not consult it yet.
 - **Language** — `System default`, `English`, or `繁體中文`; stored as a BCP-47 tag and applied through
   per-app locales. A missing or blank tag means system default.
 - **App** — read-only version name and account label, plus `Sign out`, which ends the session.

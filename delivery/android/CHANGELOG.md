@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - App-wide dark design tokens and shared primitives replace the light Material theme, with dark system
   bars and edge-to-edge layout.
 - Render keeps its form and artifact status but no longer offers Play or Download.
+- `scripts/deploy_debug.sh` now defaults to the production webapp origin
+  (`https://app.streamofworship.com`) instead of a local/LAN URL.
 
 ### Removed
 
@@ -32,11 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`songsets`, `songsets/{songsetId}`, `songsets/{songsetId}/render`, `player/{jobId}/{artifact}`,
   `share/{token}`).
 - The server-backed settings screen and its `/api/settings` client.
-
-### Changed (previous)
-
-- `scripts/deploy_debug.sh` now defaults to the production webapp origin
-  (`https://app.streamofworship.com`) instead of a local/LAN URL.
 
 ## [0.2.0] - 2026-12-03
 
