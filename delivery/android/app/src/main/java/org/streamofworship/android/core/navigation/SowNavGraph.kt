@@ -46,7 +46,12 @@ internal fun SowNavGraph(
         startDestination = startRoute.pattern,
         modifier = modifier,
     ) {
-        composable(SowRoute.Worship.pattern) { WorshipScreen(worship) }
+        composable(SowRoute.Worship.pattern) {
+            WorshipScreen(
+                worship,
+                onRender = { navController.navigate(SowRoute.Render.createRoute(it)) },
+            )
+        }
         composable(SowRoute.Downloads.pattern) { DownloadsRoute(worship) }
         composable(SowRoute.Settings.pattern) {
             SettingsScreen(

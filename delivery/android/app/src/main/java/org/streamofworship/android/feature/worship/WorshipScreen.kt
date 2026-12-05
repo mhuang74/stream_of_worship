@@ -1,27 +1,36 @@
+@file:kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package org.streamofworship.android.feature.worship
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -29,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,153 +49,330 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.mediarouter.app.MediaRouteButton
 import com.google.android.gms.cast.framework.CastButtonFactory
+import org.streamofworship.android.R
+import org.streamofworship.android.core.config.AppConfig
+import org.streamofworship.android.core.design.BadgeTone
+import org.streamofworship.android.core.design.SowBadge
+import org.streamofworship.android.core.design.SowColors
+import org.streamofworship.android.core.design.SowEmptyState
+import org.streamofworship.android.core.design.SowErrorState
+import org.streamofworship.android.core.design.SowFilterChip
+import org.streamofworship.android.core.design.SowGhostButton
+import org.streamofworship.android.core.design.SowLoadingState
+import org.streamofworship.android.core.design.SowPageHead
+import org.streamofworship.android.core.design.SowPrimaryButton
+import org.streamofworship.android.core.design.SowProgress
+import org.streamofworship.android.core.design.SowToasts
+import org.streamofworship.android.core.design.SowType
 import org.streamofworship.android.data.offline.WorshipCopy
 import org.streamofworship.android.data.offline.WorshipRender
 import org.streamofworship.android.data.playback.PlaybackManifest
 import org.streamofworship.android.feature.player.configureSowPlayerView
-import java.util.Locale
 
 @Composable
-internal fun WorshipScreen(viewModel: WorshipViewModel) {
+internal fun WorshipScreen(
+    viewModel: WorshipViewModel,
+    onRender: (String) -> Unit = {},
+) {
     val state by viewModel.state.collectAsState()
     val source = state.source
     if (source != null && state.showController) {
         BackHandler { viewModel.showController(false) }
         WorshipController(source, state.online, viewModel)
     } else {
-        WorshipCatalog(state, viewModel)
+        WorshipCatalog(state, viewModel, onRender)
     }
 }
 
 @Composable
-private fun WorshipCatalog(state: WorshipState, viewModel: WorshipViewModel) {
+private fun WorshipCatalog(
+    state: WorshipState,
+    viewModel: WorshipViewModel,
+    onRender: (String) -> Unit,
+) {
     var readiness by rememberSaveable { mutableStateOf(false) }
-    var removal by rememberSaveable { mutableStateOf<String?>(null) }
-    val copies = state.copies.ready.associateBy { it.render.songsetId }
-    val pending = state.copies.pending.associateBy { it.render.songsetId }
-    val rendered = state.rendered.associateBy { it.songsetId }
-    val all = state.all && state.online
-    val rows = if (all) state.rendered else state.copies.ready.map { it.render }
-    val statusRows = (state.copies.pending.map { it.render } + state.rendered.filter {
-        it.songsetId in state.requestingDownload
-    }).distinctBy { it.songsetId }.filter { download -> rows.none { it.songsetId == download.songsetId } }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val transport by viewModel.playback.transport.collectAsState()
+    val playing =
+        freshPlayingSongset(
+            state.source?.render?.songsetId,
+            transport,
+            SystemClock.elapsedRealtime(),
+        )
+    val rows = worshipRows(state, playingOnTvSongsetId = playing)
+    val context = LocalContext.current
+    val config = remember { AppConfig.fromBuildConfig() }
+    val preview: (String) -> Unit = { songsetId ->
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(previewUrl(config.normalizedApiBaseUrl, songsetId)))
+        runCatching { context.startActivity(intent) }
+            .onFailure { SowToasts.show(context.getString(R.string.worship_preview_unavailable)) }
+    }
+    LaunchedEffect(state.error) {
+        state.error?.let {
+            SowToasts.show(it)
+            viewModel.clearError()
+        }
+    }
+    val onDevice = state.filter == WorshipFilter.OnDevice
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                Text("Worship", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { viewModel.checkCopies(); readiness = true }) { Text("Readiness check") }
+            SowPageHead(
+                title = stringResource(R.string.tab_worship),
+                subtitle = stringResource(R.string.worship_subtitle),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { viewModel.checkCopies(); readiness = true }) {
+                    Text(stringResource(R.string.worship_readiness))
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !all, onClick = { viewModel.showAll(false) }, label = { Text("Ready for Offline Worship") })
-                FilterChip(selected = all, onClick = { viewModel.showAll(true) }, enabled = state.online, label = { Text("All") })
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SowFilterChip(
+                    label = stringResource(R.string.worship_filter_on_device),
+                    selected = onDevice,
+                    onClick = { viewModel.setFilter(WorshipFilter.OnDevice) },
+                )
+                SowFilterChip(
+                    label = stringResource(R.string.worship_filter_all),
+                    selected = !onDevice,
+                    onClick = { viewModel.setFilter(WorshipFilter.All) },
+                )
             }
-            if (state.source != null) {
-                Button(onClick = { viewModel.showController(true) }) { Text("Return to Worship") }
-            }
+            Text(
+                text = stringResource(R.string.worship_preview_note),
+                style = SowType.Meta,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
             if (!state.online) {
-                Text("Offline Copies are available on this phone.")
-                TextButton(onClick = viewModel::reconnect) { Text("Reconnect") }
-            } else {
-                TextButton(onClick = { viewModel.loadPage(reset = true) }, enabled = !state.loadingPage) { Text("Refresh") }
+                Text(
+                    text = stringResource(
+                        if (onDevice) R.string.worship_offline_on_device else R.string.worship_offline_all,
+                    ),
+                    style = SowType.Meta,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                if (onDevice) {
+                    TextButton(onClick = viewModel::reconnect) { Text(stringResource(R.string.worship_reconnect)) }
+                }
             }
             if (state.preparing) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Opening selected Render" })
+                val preparingLabel = stringResource(R.string.worship_preparing)
+                SowProgress(
+                    percent = null,
+                    modifier =
+                        Modifier.padding(horizontal = 16.dp).semantics {
+                            contentDescription = preparingLabel
+                        },
+                )
             }
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            state.catalogError?.takeIf { state.online }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-        if (rows.isEmpty() && (!all || !state.loadingPage)) {
-            item { Text(if (all) "No rendered Songsets." else "No Offline Copies yet.") }
-        }
-        items(rows + statusRows, key = { it.songsetId }) { render ->
-            val id = render.songsetId
-            val copy = copies[id]
-            val latest = rendered[id]
-            val download = pending[id]
-            val requesting = id in state.requestingDownload
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(render.title, style = MaterialTheme.typography.titleLarge)
-                    if (copy != null) Text("Ready for Offline Worship", style = MaterialTheme.typography.bodyMedium)
-                    if (download?.error != null) Text(download.error, color = MaterialTheme.colorScheme.error)
-                    if ((download != null && download.error == null) || requesting) {
-                        val percent = download?.progress
-                        Text(if (percent == null) "Downloading…" else "Downloading · $percent%")
-                        if (percent == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+        if (state.catalogError != null) {
+            item {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    SowErrorState(
+                        title = stringResource(R.string.worship_catalog_error_title),
+                        message = state.catalogError.orEmpty(),
+                        actionLabel = stringResource(R.string.worship_retry),
+                        onAction = { viewModel.loadPage(reset = true) },
+                    )
+                }
+            }
+        } else if (rows.isEmpty()) {
+            item {
+                if (state.loadingPage) {
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        SowLoadingState(stringResource(R.string.worship_loading))
                     }
-                    if (copy != null || latest != null && state.online) {
-                        Button(onClick = { viewModel.chooseVersion(id) }, enabled = !state.preparing && state.source == null) {
-                            Text("Start Worship")
-                        }
-                    }
-                    val canDownload = state.online && !requesting && (download == null || download.error != null)
-                    val update = latest?.takeIf { it.jobId != copy?.render?.jobId }
-                    val target = download?.takeIf { it.error != null }?.let { update ?: it.render } ?: update
-                    if (canDownload && target != null) {
-                        OutlinedButton(onClick = { viewModel.download(target) }) {
-                            Text(when {
-                                download?.error != null -> "Retry download"
-                                copy != null -> "Download Latest Render"
-                                else -> "Download for Offline"
-                            })
-                        }
-                    }
-                    if (download != null || requesting) {
-                        TextButton(onClick = { viewModel.remove(id, keepReady = true) }) {
-                            Text(if (download?.error == null) "Cancel download" else "Dismiss download error")
-                        }
-                    }
-                    if (copy != null) {
-                        TextButton(onClick = { removal = id }) { Text("Remove Offline Copy") }
+                } else {
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        SowEmptyState(
+                            title = stringResource(
+                                if (onDevice) R.string.worship_empty_on_device_title else R.string.worship_empty_all_title,
+                            ),
+                            message = stringResource(
+                                if (onDevice) R.string.worship_empty_on_device else R.string.worship_empty_all,
+                            ),
+                        )
                     }
                 }
             }
         }
-        if (state.loadingPage && all) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if (all && state.more && !state.loadingPage) {
-            item { OutlinedButton(onClick = { viewModel.loadPage() }) { Text("Load more Songsets") } }
+        itemsIndexed(rows, key = { _, row -> row.songsetId }) { index, row ->
+            WorshipSetRow(
+                row = row,
+                viewModel = viewModel,
+                onRender = onRender,
+                onPreview = { preview(row.songsetId) },
+            )
+            if (state.filter == WorshipFilter.All &&
+                state.more &&
+                !state.loadingPage &&
+                index >= rows.lastIndex - 2
+            ) {
+                LaunchedEffect(rows.size) { viewModel.loadPage() }
+            }
         }
         item { Spacer(Modifier.size(8.dp)) }
     }
-
-    state.choice?.let { choice ->
-        AlertDialog(
-            onDismissRequest = viewModel::dismissChoice,
-            title = { Text("Choose a Render") },
-            text = { Text("A newer Lyrics Video is available for ${choice.latest.title}.") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.start(choice.latest) }, enabled = state.online) { Text("Latest Render") }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.start(choice.downloaded.render, choice.downloaded) }) { Text("Downloaded version") }
-            },
-        )
-    }
-    removal?.let { id ->
-        AlertDialog(
-            onDismissRequest = { removal = null },
-            title = { Text("Remove Offline Copy?") },
-            text = { Text(copies[id]?.render?.title.orEmpty()) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.remove(id); removal = null }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } },
-        )
-    }
     if (readiness) ReadinessCheck(state.copies.ready, viewModel.playback, onClose = { readiness = false })
 }
+
+@Composable
+private fun WorshipSetRow(
+    row: WorshipRow,
+    viewModel: WorshipViewModel,
+    onRender: (String) -> Unit,
+    onPreview: () -> Unit,
+) {
+    val primary = rowPrimaryAction(row)
+    val secondary = rowSecondaryAction(row)
+    val busy = primary.isBusy() || secondary?.isBusy() == true
+    val onAction: (RowAction) -> Unit = { action ->
+        when (action.kind) {
+            RowActionKind.OpenConsole -> viewModel.openConsole(row.songsetId)
+            RowActionKind.Worship -> viewModel.start(row.songsetId)
+            RowActionKind.Download -> row.latestVideoJobId?.let {
+                viewModel.download(WorshipRender(row.songsetId, row.title, it))
+            }
+            RowActionKind.RetryDownload -> row.download?.render?.let(viewModel::download)
+            RowActionKind.Render, RowActionKind.RetryRender -> onRender(row.songsetId)
+            RowActionKind.Downloading, RowActionKind.Rendering -> Unit
+        }
+    }
+    val meta =
+        listOfNotNull(
+            row.songs?.let { stringResource(R.string.worship_meta_songs, it) },
+            row.durationMillis?.let { mmss(it) },
+            row.copyBytes?.let { stringResource(R.string.worship_meta_size, gb(it)) },
+        ).joinToString(" · ")
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = row.title,
+                    style = SowType.RowLabel,
+                    color = SowColors.Fg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (meta.isNotEmpty()) Text(text = meta, style = SowType.Meta)
+                val badges = rowBadges(row)
+                if (badges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        badges.forEach { badge -> SowBadge(text = badgeLabel(badge), tone = badgeTone(badge)) }
+                    }
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                RowActionButton(action = primary, onClick = { onAction(primary) })
+                secondary?.let { action -> RowActionButton(action = action, onClick = { onAction(action) }) }
+            }
+        }
+        if (busy) {
+            Spacer(Modifier.height(6.dp))
+            SowProgress(percent = (secondary?.takeIf { it.isBusy() } ?: primary).percent, small = true)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onPreview) { Text(stringResource(R.string.worship_preview)) }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(SowColors.LineSoft))
+    }
+}
+
+@Composable
+private fun RowActionButton(
+    action: RowAction,
+    onClick: () -> Unit,
+) {
+    val label = actionLabel(action)
+    when (action.kind) {
+        RowActionKind.OpenConsole, RowActionKind.Worship ->
+            SowPrimaryButton(
+                text = label,
+                onClick = onClick,
+                enabled = action.enabled,
+                minHeight = 44.dp,
+                modifier = Modifier.widthIn(min = 104.dp),
+            )
+        else -> SowGhostButton(text = label, onClick = onClick, enabled = action.enabled, small = true)
+    }
+}
+
+private fun RowAction.isBusy(): Boolean =
+    kind == RowActionKind.Downloading || kind == RowActionKind.Rendering
+
+@Composable
+private fun actionLabel(action: RowAction): String =
+    when (action.kind) {
+        RowActionKind.OpenConsole -> stringResource(R.string.worship_action_open_console)
+        RowActionKind.Worship -> stringResource(R.string.worship_action_worship)
+        RowActionKind.Download -> stringResource(R.string.worship_action_download)
+        RowActionKind.RetryDownload -> stringResource(R.string.worship_action_retry_download)
+        RowActionKind.Render -> stringResource(R.string.worship_action_render)
+        RowActionKind.RetryRender -> stringResource(R.string.worship_action_retry_render)
+        RowActionKind.Downloading ->
+            action.percent?.let { stringResource(R.string.worship_action_downloading_percent, it) }
+                ?: stringResource(R.string.worship_action_downloading)
+        RowActionKind.Rendering ->
+            action.percent?.let { stringResource(R.string.worship_action_rendering_percent, it) }
+                ?: stringResource(R.string.worship_action_rendering)
+    }
+
+@Composable
+private fun badgeLabel(badge: RowBadge): String =
+    when (badge.kind) {
+        RowBadgeKind.OnDevice -> stringResource(R.string.worship_badge_on_device)
+        RowBadgeKind.PlayingOnTv -> stringResource(R.string.worship_badge_playing_on_tv)
+        RowBadgeKind.DownloadFailed -> stringResource(R.string.worship_badge_download_failed)
+        RowBadgeKind.Downloading ->
+            badge.percent?.let { stringResource(R.string.worship_badge_downloading_percent, it) }
+                ?: stringResource(R.string.worship_badge_downloading)
+        RowBadgeKind.Rendering ->
+            badge.percent?.let { stringResource(R.string.worship_badge_rendering_percent, it) }
+                ?: stringResource(R.string.worship_badge_rendering)
+        RowBadgeKind.RenderFailed -> stringResource(R.string.worship_badge_render_failed)
+        RowBadgeKind.OutOfDate -> stringResource(R.string.worship_badge_out_of_date)
+        RowBadgeKind.ReadyToDownload -> stringResource(R.string.worship_badge_ready_to_download)
+        RowBadgeKind.NotRendered -> stringResource(R.string.worship_badge_not_rendered)
+    }
+
+private fun badgeTone(badge: RowBadge): BadgeTone =
+    when (badge.kind) {
+        RowBadgeKind.OnDevice, RowBadgeKind.PlayingOnTv -> BadgeTone.Ok
+        RowBadgeKind.DownloadFailed, RowBadgeKind.RenderFailed -> BadgeTone.Bad
+        RowBadgeKind.Downloading,
+        RowBadgeKind.Rendering,
+        RowBadgeKind.OutOfDate,
+        RowBadgeKind.ReadyToDownload,
+        -> BadgeTone.Warn
+        RowBadgeKind.NotRendered -> BadgeTone.Muted
+    }
 
 @Composable
 private fun ReadinessCheck(copies: List<WorshipCopy>, playback: WorshipPlayback, onClose: () -> Unit) {
@@ -370,8 +557,8 @@ private fun PositionScrubber(transport: WorshipTransport, enabled: Boolean, onSe
     val fraction = (transport.position.toDouble() / transport.duration.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
     val elapsed = scrub?.let { (it * transport.duration).toLong() } ?: transport.position
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("${formatTime(elapsed)} elapsed")
-        Text("${formatTime(transport.duration - elapsed)} remaining")
+        Text("${mmss(elapsed)} elapsed")
+        Text("${mmss(transport.duration - elapsed)} remaining")
     }
     Slider(
         value = scrub ?: fraction,
@@ -421,7 +608,7 @@ private fun JumpPicker(manifest: PlaybackManifest, onClose: () -> Unit, onJump: 
                             TextButton(onClick = { onJump(time) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(label, modifier = Modifier.weight(1f))
-                                    Text(formatTime(time))
+                                    Text(mmss(time))
                                 }
                             }
                         }
@@ -431,9 +618,4 @@ private fun JumpPicker(manifest: PlaybackManifest, onClose: () -> Unit, onJump: 
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
-}
-
-private fun formatTime(millis: Long): String {
-    val seconds = millis.coerceAtLeast(0) / 1000
-    return String.format(Locale.getDefault(), "%d:%02d", seconds / 60, seconds % 60)
 }

@@ -18,7 +18,6 @@ import org.streamofworship.android.core.model.SongsetItemRecording
 import org.streamofworship.android.core.model.SongsetItemSong
 import org.streamofworship.android.core.model.SongsetSummary
 import org.streamofworship.android.core.model.SongsetsPage
-import org.streamofworship.android.core.model.TransitionSettings
 import org.streamofworship.android.data.render.ActiveRenderConflict
 import org.streamofworship.android.data.render.ActiveRenderConflictException
 import org.streamofworship.android.data.render.ArtifactSizes
@@ -26,7 +25,6 @@ import org.streamofworship.android.data.render.RenderFormConfig
 import org.streamofworship.android.data.render.RenderJob
 import org.streamofworship.android.data.render.RenderJobStatus
 import org.streamofworship.android.data.render.RenderRepository
-import org.streamofworship.android.data.songsets.ReorderItemRequest
 import org.streamofworship.android.data.songsets.SongsetsRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -329,33 +327,7 @@ internal class FakeRenderSongsetsRepository(
     override suspend fun listSongsets(limit: Int, offset: Int): SongsetsPage =
         SongsetsPage(songsets = listOf(detail.summary()), total = 1)
 
-    override suspend fun createSongset(name: String, description: String?): SongsetSummary =
-        detail.summary().copy(name = name, description = description)
-
     override suspend fun getSongset(id: String): SongsetDetail = detail
-
-    override suspend fun updateSongset(id: String, name: String?, description: String?): SongsetSummary =
-        detail.summary()
-
-    override suspend fun deleteSongset(id: String) = Unit
-
-    override suspend fun duplicateSongset(id: String, name: String, description: String?): SongsetDetail = detail
-
-    override suspend fun addItem(
-        songsetId: String,
-        songId: String,
-        recordingHashPrefix: String?,
-    ): SongsetItem = item("new", 0, 60.0)
-
-    override suspend fun updateItemTransition(
-        songsetId: String,
-        itemId: String,
-        settings: TransitionSettings,
-    ): SongsetItem = detail.items.first()
-
-    override suspend fun deleteItem(songsetId: String, itemId: String) = Unit
-
-    override suspend fun reorderItems(songsetId: String, updates: List<ReorderItemRequest>) = Unit
 }
 
 internal fun detail(items: List<SongsetItem> = listOf(item("item-1", 0, 60.0))): SongsetDetail =

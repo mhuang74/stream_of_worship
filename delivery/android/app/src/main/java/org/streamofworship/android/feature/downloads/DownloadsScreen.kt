@@ -26,7 +26,7 @@ import org.streamofworship.android.core.design.SowPageHead
 import org.streamofworship.android.core.design.SowRow
 import org.streamofworship.android.data.offline.WorshipCopy
 import org.streamofworship.android.feature.worship.WorshipViewModel
-import java.util.Locale
+import org.streamofworship.android.feature.worship.gb
 
 @Composable
 fun DownloadsScreen(
@@ -92,5 +92,3 @@ internal fun DownloadsRoute(worship: WorshipViewModel) {
         onRemove = { worship.remove(it) },
     )
 }
-
-private fun gb(bytes: Long): String = String.format(Locale.US, "%.1f", bytes / 1_000_000_000.0)

@@ -3,6 +3,7 @@ package org.streamofworship.android.feature.worship
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -17,6 +18,7 @@ import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +50,7 @@ internal data class WorshipTransport(
     val tvVolume: Int? = null,
     val error: String? = null,
     val busy: Boolean = false,
+    val lastStatusAtMillis: Long = 0L,
 ) {
     fun canResumeOnPhone(tvStopped: Boolean): Boolean =
         !busy && (output == PlaybackOutput.HandBack || (output == PlaybackOutput.Reconnecting && tvStopped))
@@ -88,13 +91,29 @@ internal class WorshipPlayback(
         override fun onStatusUpdated() = syncTv(freshStatus = true)
     }
 
+    private var lastStatusRequestAtMillis = 0L
+
     init {
         scope.launch {
             while (true) {
                 if (transport.value.output == PlaybackOutput.Phone) syncPhone() else syncTv()
+                requestTvStatus()
                 delay(250)
             }
         }
+    }
+
+    /**
+     * Asks the receiver for a status at most once a second while casting, so the `Playing on TV`
+     * badge reflects a receiver that stopped on its own. The Cast SDK requires the main thread.
+     */
+    private fun requestTvStatus() {
+        if (transport.value.output != PlaybackOutput.Tv) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastStatusRequestAtMillis != 0L && now - lastStatusRequestAtMillis < 1_000L) return
+        val client = activeRemote() ?: return
+        lastStatusRequestAtMillis = now
+        scope.launch(Dispatchers.Main) { client.requestStatus() }
     }
 
     suspend fun start(source: WorshipSource) {
@@ -292,6 +311,7 @@ internal class WorshipPlayback(
         selected = null
         receiver = null
         tvMediaConfirmed = false
+        lastStatusRequestAtMillis = 0L
         attachRemote(null)
         silencePhone()
         transport.value = WorshipTransport()
@@ -360,6 +380,7 @@ internal class WorshipPlayback(
             playing = client.isPlaying || client.isBuffering,
             tvVolume = ((receiver?.volume ?: 0.0) * 100).toInt(),
             error = if (state.output == PlaybackOutput.Reconnecting) null else state.error,
+            lastStatusAtMillis = if (freshStatus) SystemClock.elapsedRealtime() else state.lastStatusAtMillis,
         )
     }
 
@@ -392,6 +413,7 @@ internal class WorshipPlayback(
     }
 
     private fun putPlaybackOnHold(output: PlaybackOutput, error: String? = null) {
-        transport.value = transport.value.copy(output = output, playing = false, busy = false, error = error)
+        transport.value =
+            transport.value.copy(output = output, playing = false, busy = false, error = error, lastStatusAtMillis = 0L)
     }
 }
