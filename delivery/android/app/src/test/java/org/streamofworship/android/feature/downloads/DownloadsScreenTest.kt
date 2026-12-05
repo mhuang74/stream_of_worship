@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.streamofworship.android.core.design.SowTheme
+import org.streamofworship.android.core.serve.ServingState
 import org.streamofworship.android.data.offline.WorshipCopy
 import org.streamofworship.android.data.offline.WorshipRender
 
@@ -45,7 +46,13 @@ class DownloadsScreenTest {
         var removed: String? = null
         composeRule.setContent {
             SowTheme {
-                DownloadsScreen(copies = listOf(copy("set-1", "Sunday Morning")), onRemove = { removed = it })
+                DownloadsScreen(
+                    copies = listOf(copy("set-1", "Sunday Morning")),
+                    serving = ServingState(),
+                    onStartServing = {},
+                    onStopServing = {},
+                    onRemove = { removed = it },
+                )
             }
         }
 
@@ -69,10 +76,81 @@ class DownloadsScreenTest {
         composeRule.onNodeWithText("Download a set from Worship → All sets.").assertIsDisplayed()
     }
 
-    private fun show(copies: List<WorshipCopy>) {
+    @Test
+    fun `stopped serving offers to start and says the tv cannot fetch`() {
+        show(emptyList(), serving = ServingState())
+
+        composeRule.onNodeWithText("Off").assertIsDisplayed()
+        composeRule.onNodeWithText("Off — the TV has nothing to fetch from").assertIsDisplayed()
+        composeRule.onNodeWithText("Start serving").assertIsDisplayed()
+    }
+
+    @Test
+    fun `running serving shows the lan url and offers to stop`() {
+        show(emptyList(), serving = ServingState(running = true, address = "192.168.1.24"))
+
+        composeRule.onNodeWithText("Serving").assertIsDisplayed()
+        composeRule.onNodeWithText("http://192.168.1.24:8090 · only this Wi-Fi, no broadband needed").assertIsDisplayed()
+        composeRule.onNodeWithText("Stop serving").assertIsDisplayed()
+    }
+
+    @Test
+    fun `the serve toggle starts when off and stops when on`() {
+        var started = 0
+        var stopped = 0
         composeRule.setContent {
             SowTheme {
-                DownloadsScreen(copies = copies, onRemove = {})
+                DownloadsScreen(
+                    copies = emptyList(),
+                    serving = ServingState(),
+                    onStartServing = { started++ },
+                    onStopServing = { stopped++ },
+                    onRemove = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("downloads-serve-toggle").performClick()
+
+        assertEquals(1, started)
+        assertEquals(0, stopped)
+    }
+
+    @Test
+    fun `the serve toggle stops a running server`() {
+        var started = 0
+        var stopped = 0
+        composeRule.setContent {
+            SowTheme {
+                DownloadsScreen(
+                    copies = emptyList(),
+                    serving = ServingState(running = true, address = "192.168.1.24"),
+                    onStartServing = { started++ },
+                    onStopServing = { stopped++ },
+                    onRemove = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("downloads-serve-toggle").performClick()
+
+        assertEquals(0, started)
+        assertEquals(1, stopped)
+    }
+
+    private fun show(
+        copies: List<WorshipCopy>,
+        serving: ServingState = ServingState(),
+    ) {
+        composeRule.setContent {
+            SowTheme {
+                DownloadsScreen(
+                    copies = copies,
+                    serving = serving,
+                    onStartServing = {},
+                    onStopServing = {},
+                    onRemove = {},
+                )
             }
         }
         composeRule.waitForIdle()

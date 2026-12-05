@@ -128,6 +128,16 @@ class WorshipCopies(private val context: Context, server: String, accountId: Str
         file(copy.key, OfflineArtifactKind.Video) to readChapters(file(copy.key, OfflineArtifactKind.Chapters))
     }
 
+    /**
+     * The verified Lyrics Video of the Offline Copy rendered by [renderJobId], for serving it to a
+     * Cast receiver. Keyed by render job id, never by songset: one set can be rendered repeatedly.
+     */
+    suspend fun videoFor(renderJobId: String): File? = transaction {
+        val copy = read().ready.firstOrNull { it.render.jobId == renderJobId } ?: return@transaction null
+        if (!filesMatch(copy)) return@transaction null
+        file(copy.key, OfflineArtifactKind.Video)
+    }
+
     private suspend fun enqueueFile(pending: WorshipDownload, kind: OfflineArtifactKind, url: String) {
         scheduler.enqueue(ArtifactDownloadRequest(
             renderJobId = pending.render.jobId,

@@ -45,6 +45,21 @@
     <string name="downloads_remove_body">移除後，這個歌單就無法離線播放。</string>
     <string name="downloads_copy_meta">%1$s GB · 可離線播放</string>
 
+    <string name="downloads_serve_title">提供給 Google Cast</string>
+    <string name="downloads_serve_on">提供中</string>
+    <string name="downloads_serve_off">未提供</string>
+    <string name="downloads_serve_address">%1$s · 僅限此 Wi-Fi，不需要寬頻</string>
+    <string name="downloads_serve_off_note">未提供 — 電視沒有可讀取的內容</string>
+    <string name="downloads_serve_start">開始提供</string>
+    <string name="downloads_serve_stop">停止提供</string>
+    <string name="serve_error_no_account">請先登入，才能讓這支手機為電視提供影片</string>
+    <string name="serve_error_no_wifi">請連上電視所在的 Wi-Fi</string>
+    <string name="serve_error_port_busy">無法開始提供 — 連接埠 8090 已被佔用</string>
+    <string name="serve_notification_channel">提供給電視</string>
+    <string name="serve_notification_title">正在提供給電視</string>
+    <string name="serve_notification_off">正在準備本機伺服器</string>
+    <string name="serve_notification_stop">停止</string>
+
     <string name="worship_subtitle">無需連線也能播放的敬拜歌單</string>
     <string name="worship_filter_on_device">此裝置</string>
     <string name="worship_filter_all">所有歌單</string>
