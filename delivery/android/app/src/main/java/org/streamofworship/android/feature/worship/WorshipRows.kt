@@ -26,7 +26,10 @@ internal data class WorshipRow(
     val activeSource: Boolean,
     val otherSourceActive: Boolean,
     val playingOnTv: Boolean,
-)
+) {
+    /** One definition of a failed Render, shared by the row action, badge and readiness gate. */
+    val renderFailed: Boolean get() = job?.status == RenderJobStatus.Failed || renderState == RenderState.Failed
+}
 
 internal enum class RowBadgeKind {
     OnDevice,
@@ -114,9 +117,7 @@ internal fun rowBadges(row: WorshipRow): List<RowBadge> = buildList {
     if (row.job?.isActive == true || row.renderState == RenderState.Rendering) {
         add(RowBadge(RowBadgeKind.Rendering, renderPercent(row.job)))
     }
-    if (row.job?.status == RenderJobStatus.Failed || row.renderState == RenderState.Failed) {
-        add(RowBadge(RowBadgeKind.RenderFailed))
-    }
+    if (row.renderFailed) add(RowBadge(RowBadgeKind.RenderFailed))
     if (row.renderState == RenderState.Stale) add(RowBadge(RowBadgeKind.OutOfDate))
     if (row.copy == null) {
         if (row.latestVideoJobId != null) add(RowBadge(RowBadgeKind.ReadyToDownload))
@@ -127,14 +128,14 @@ internal fun rowBadges(row: WorshipRow): List<RowBadge> = buildList {
 internal fun rowPrimaryAction(row: WorshipRow): RowAction =
     when {
         row.activeSource -> RowAction(RowActionKind.OpenConsole, enabled = true)
-        // Starting another set while one is loaded is a no-op in the ViewModel, so do not offer it.
-        row.copy != null -> RowAction(RowActionKind.Worship, enabled = !row.otherSourceActive)
+        // The catalog gates another loaded set with an End current set confirmation, so this stays
+        // enabled: readiness needs a way into a second set.
+        row.copy != null -> RowAction(RowActionKind.Worship, enabled = true)
         row.download?.error != null -> RowAction(RowActionKind.RetryDownload, enabled = row.online)
         row.download != null -> RowAction(RowActionKind.Downloading, enabled = false, percent = row.download.progress)
         row.job?.isActive == true || row.renderState == RenderState.Rendering ->
             RowAction(RowActionKind.Rendering, enabled = false, percent = renderPercent(row.job))
-        row.job?.status == RenderJobStatus.Failed || row.renderState == RenderState.Failed ->
-            RowAction(RowActionKind.RetryRender, enabled = row.online)
+        row.renderFailed -> RowAction(RowActionKind.RetryRender, enabled = row.online)
         row.latestVideoJobId != null -> RowAction(RowActionKind.Download, enabled = row.online)
         else -> RowAction(RowActionKind.Render, enabled = row.online)
     }

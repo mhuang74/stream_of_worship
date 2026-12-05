@@ -83,8 +83,9 @@ Behaviour:
 The primary use case, as the flow it is:
 
 1. **Catalog.** The Worship screen defaults to the `Ready for Offline Worship` filter, with an `All`
-   filter for every songset that has a completed video render. Actions: `Start Worship`,
-   download/`Retry download`/`Cancel download`, and `Remove Offline Copy` behind a confirmation.
+   filter for every songset that has a completed video render. Actions: `Worship` (opens the
+   readiness gate for that set), download/`Retry download`/`Cancel download`, and
+   `Remove Offline Copy` behind a confirmation.
 2. **Downloading** stores the MP4 **and** its chapters JSON under app-private `noBackupFilesDir`,
    scoped by a SHA-256 of server origin + account id, and tracked in an atomically written
    `copies.json`. Progress is reported as a percentage. Completion is verified with
@@ -98,14 +99,43 @@ The primary use case, as the flow it is:
 4. **Controller.** 16:9 video surface, chapter title, current lyric cue and next cue, scrubber with
    elapsed/remaining, ±10 s, `Pause`/`Resume`, `Jump to cue` (Song / Section / Lyric tabs),
    `End Worship`, and the screen kept on.
-   **Cast:** `CastButton` (MediaRouteButton), `Play on TV` (transfers position and play state via the
-   default Cast media receiver), TV volume ±5 %, `Stop Casting`, reconnect handling with an explicit
-   "Has playback stopped on the TV?" confirmation before `Resume on phone`. Offline mode hides Cast and
-   network-dependent actions.
-5. **Readiness check dialog** — count of ready offline copies, Cast TV discovery state (Checking /
-   Available / No devices found / Unavailable on this phone), and the interruption shield state
-   (`Armed` / `Off` / `Needs access`) that opens the same shield sheet as Settings. The controller
-   header carries the same row.
+   **Cast:** `CastRouteButton` (MediaRouteButton), `Play on TV` (transfers position and play state via
+   the default Cast media receiver), `Stop Casting`, `End Worship` while a receiver is connected,
+   reconnect handling with an explicit "Has playback stopped on the TV?" confirmation before
+   `Resume on phone`. There is no TV volume control in the console; volume is trimmed only during the
+   TV preflight. Offline mode hides Cast and network-dependent actions.
+
+   **Receiver truth:** the console polls the receiver at most once a second while the TV owns
+   playback. Scrubber, ±10 s and `Jump to cue` stay enabled only while a receiver reply is younger
+   than 3 s (`positionFresh`); past that they disable, the cues freeze on the last proven position,
+   and `Cues may be behind the TV` explains why. `TV buffering` holds the cue while the receiver is
+   buffering. Play/Pause stays enabled while connected, since the receiver still answers commands.
+5. **Readiness gate and TV preflight.** `Worship` on a downloaded set opens a five-check gate for
+   exactly that set, in this order: `Video on this device`, `Lyric chapter manifest`,
+   `Cast receiver`, `Local artifact server`, `Interruption shield`. Each row reads `Ready` or
+   `Needs attention` and offers the one action that repairs it: `Download`, `Render now`,
+   `Retry render`, the Cast route button, `Turn on` (restarts the LAN artifact server so a changed
+   Wi-Fi address is re-published), `Arm shield`, or `Allow access` for notification-policy access.
+   The video and manifest checks are one decision with one fix, and a readable manifest is the only
+   proof the chapters check accepts — a completed Render on the server never substitutes for it.
+   `Test TV` needs all five green and no other set active; `Start worship` needs a confirmed test.
+
+   `Test TV` asks the receiver, at 00:00, for this copy from this phone's artifact server
+   (`http://<lan-ip>:8090/video/<renderJobId>`) and waits for the second non-blank lyric line, then
+   pauses and requires the receiver to confirm `PAUSED` before reporting ready. The operator can trim
+   the TV volume with `Volume −`/`Volume +` during the window. A 30 s deadline reports
+   `The TV did not reach the second lyric line within 30 seconds`; any other load/play failure
+   reports `The TV could not play this set`; both stop the receiver and never auto-reload. If the LAN
+   fetch fails once the test issues `The TV could not fetch from this phone — testing cloud playback`
+   and retries the same media from a signed cloud URL, so sound and pause are still verified. The
+   cloud fallback URL is cached per account and Render (`CastFallbackStore`) and refreshed in the
+   background when under 30 minutes remain.
+
+   The verdict is invalidated by any change to the set, its Render job, the receiver, or the phone's
+   served address, so `Ready` never describes a TV that will not play this set. Another active set
+   blocks the gate and the row's `Worship` asks `End the current set?` first. A Wi-Fi change fails
+   the artifact-server check instead of serving an unreachable URL. The gate replaces the former
+   count/discovery dialog; the shield row still opens the same shield sheet as Settings.
 
 Offline Copies belong to a specific render job and stay until replaced or removed.
 

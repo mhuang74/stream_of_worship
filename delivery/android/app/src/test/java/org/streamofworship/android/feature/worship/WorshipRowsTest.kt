@@ -115,8 +115,8 @@ class WorshipRowsTest {
         assertEquals(RowActionKind.OpenConsole, rowPrimaryAction(active.first()).kind)
         assertEquals(RowActionKind.Worship, rowPrimaryAction(active.last()).kind)
         assertTrue(rowBadges(inactive.first()).none { it.kind == RowBadgeKind.PlayingOnTv })
-        // Another loaded set blocks starting this one: the ViewModel would ignore the tap.
-        assertFalse(rowPrimaryAction(active.last()).enabled)
+        // Another loaded set no longer blocks the tap: the catalog asks to End current set first.
+        assertTrue(rowPrimaryAction(active.last()).enabled)
         assertTrue(rowPrimaryAction(inactive.last()).enabled)
         assertTrue(rowPrimaryAction(active.first()).enabled)
         assertTrue(

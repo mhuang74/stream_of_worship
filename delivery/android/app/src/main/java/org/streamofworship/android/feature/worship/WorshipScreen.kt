@@ -59,8 +59,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
-import androidx.mediarouter.app.MediaRouteButton
-import com.google.android.gms.cast.framework.CastButtonFactory
 import org.streamofworship.android.R
 import org.streamofworship.android.core.config.AppConfig
 import org.streamofworship.android.core.design.BadgeTone
@@ -77,7 +75,7 @@ import org.streamofworship.android.core.design.SowPrimaryButton
 import org.streamofworship.android.core.design.SowProgress
 import org.streamofworship.android.core.design.SowToasts
 import org.streamofworship.android.core.design.SowType
-import org.streamofworship.android.data.offline.WorshipCopy
+import org.streamofworship.android.core.serve.Serving
 import org.streamofworship.android.data.offline.WorshipRender
 import org.streamofworship.android.data.playback.PlaybackManifest
 import org.streamofworship.android.SowApplication
@@ -119,9 +117,14 @@ private fun WorshipCatalog(
     shieldState: ShieldState,
     onRender: (String) -> Unit,
 ) {
-    var readiness by rememberSaveable { mutableStateOf(false) }
     var removal by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmEndCurrent by rememberSaveable { mutableStateOf<String?>(null) }
     val transport by viewModel.playback.transport.collectAsState()
+    val preflight by viewModel.playback.preflight.state.collectAsState()
+    val castConnected by viewModel.playback.castConnected.collectAsState()
+    val discovery by viewModel.playback.discovery.collectAsState()
+    val serving by Serving.state.collectAsState()
+    val readiness = state.readiness
     val playing =
         freshPlayingSongset(
             state.source?.render?.songsetId,
@@ -149,14 +152,6 @@ private fun WorshipCatalog(
                 title = stringResource(R.string.tab_worship),
                 subtitle = stringResource(R.string.worship_subtitle),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = { viewModel.checkCopies(); readiness = true }) {
-                    Text(stringResource(R.string.worship_readiness))
-                }
-            }
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -238,6 +233,7 @@ private fun WorshipCatalog(
                 onRender = onRender,
                 onPreview = { preview(row.songsetId) },
                 onRemove = { removal = row.songsetId },
+                confirmEndCurrent = { confirmEndCurrent = it },
             )
             if (state.filter == WorshipFilter.All &&
                 state.more &&
@@ -249,14 +245,75 @@ private fun WorshipCatalog(
         }
         item { Spacer(Modifier.size(8.dp)) }
     }
-    if (readiness) {
-        ReadinessCheck(
-            copies = state.copies.ready,
-            playback = viewModel.playback,
-            shield = shield,
-            shieldState = shieldState,
-            setActive = state.source != null,
-            onClose = { readiness = false },
+    if (readiness != null) {
+        val row = rows.firstOrNull { it.songsetId == readiness.songsetId }
+        val inputs =
+            readiness.toInputs(
+                castConnected = castConnected,
+                castAvailable = discovery in listOf(TvDiscovery.Available, TvDiscovery.None),
+                serving = serving,
+                shield = shieldState,
+                online = state.online,
+                latestVideoJobId = row?.latestVideoJobId,
+                renderFailed = row?.renderFailed == true,
+            )
+        val checks = readinessChecks(inputs)
+        val context = LocalContext.current
+        // Everything the sheet reads can change while it is open; keep the request in step.
+        LaunchedEffect(
+            readiness.songsetId,
+            readiness.copy?.render?.jobId,
+            readiness.manifest,
+            castConnected,
+            viewModel.playback.connectedDeviceId,
+            serving.address,
+        ) {
+            viewModel.syncPreflight()
+        }
+        ReadinessSheet(
+            view = readiness,
+            checks = checks,
+            preflight = preflight,
+            targetMillis = readiness.manifest?.let(::preflightTargetMillis) ?: 0,
+            otherSetActive = state.source != null,
+            onFix = { fix ->
+                when (fix) {
+                    ReadinessFix.Download -> {
+                        readiness.copy?.render?.let(viewModel::download)
+                        viewModel.closeReadiness()
+                    }
+                    ReadinessFix.RenderNow, ReadinessFix.RetryRender -> {
+                        viewModel.closeReadiness()
+                        onRender(readiness.songsetId)
+                    }
+                    ReadinessFix.TurnOnServing -> Serving.restart(context)
+                    ReadinessFix.ArmShield -> shield.arm()
+                    ReadinessFix.AllowShieldAccess -> shield.openAccessSettings(context)
+                    // The embedded Cast route picker is the reconnect control.
+                    ReadinessFix.Reconnect -> Unit
+                }
+            },
+            onTest = viewModel::testTv,
+            onCancelTest = viewModel::cancelPreflight,
+            onStart = viewModel::startFromReadiness,
+            onVolume = viewModel::changePreflightVolume,
+            onDismiss = viewModel::closeReadiness,
+        )
+    }
+    confirmEndCurrent?.let { songsetId ->
+        SowConfirm(
+            title = stringResource(R.string.readiness_end_current_title),
+            body = stringResource(R.string.readiness_end_current_body),
+            confirmLabel = stringResource(R.string.readiness_end_current),
+            onConfirm = {
+                confirmEndCurrent = null
+                // The same acknowledged sequence the console runs: end the set, then restore the
+                // interruption filter this app armed, before preparing another set.
+                viewModel.finish()
+                shield.restore()
+                viewModel.openReadiness(songsetId)
+            },
+            onDismiss = { confirmEndCurrent = null },
         )
     }
     removal?.let { songsetId ->
@@ -280,6 +337,7 @@ private fun WorshipSetRow(
     onRender: (String) -> Unit,
     onPreview: () -> Unit,
     onRemove: () -> Unit,
+    confirmEndCurrent: (String) -> Unit,
 ) {
     val primary = rowPrimaryAction(row)
     val secondary = rowSecondaryAction(row)
@@ -287,7 +345,10 @@ private fun WorshipSetRow(
     val onAction: (RowAction) -> Unit = { action ->
         when (action.kind) {
             RowActionKind.OpenConsole -> viewModel.openConsole(row.songsetId)
-            RowActionKind.Worship -> viewModel.start(row.songsetId)
+            RowActionKind.Worship -> {
+                if (row.otherSourceActive) confirmEndCurrent(row.songsetId)
+                else viewModel.openReadiness(row.songsetId)
+            }
             RowActionKind.Download -> row.latestVideoJobId?.let {
                 viewModel.download(WorshipRender(row.songsetId, row.title, it))
             }
@@ -421,53 +482,6 @@ private fun badgeTone(badge: RowBadge): BadgeTone =
     }
 
 @Composable
-private fun ReadinessCheck(
-    copies: List<WorshipCopy>,
-    playback: WorshipPlayback,
-    shield: InterruptionShield,
-    shieldState: ShieldState,
-    setActive: Boolean,
-    onClose: () -> Unit,
-) {
-    val discovery by playback.discovery.collectAsState()
-    val context = LocalContext.current
-    var showShield by rememberSaveable { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Readiness check") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (copies.isEmpty()) "Offline Copies · None ready" else "Offline Copies · ${copies.size} ready")
-                Text(when (discovery) {
-                    TvDiscovery.Checking -> "Cast TV · Checking"
-                    TvDiscovery.Available -> "Cast TV · Available"
-                    TvDiscovery.None -> "Cast TV · No devices found"
-                    TvDiscovery.Unsupported -> "Cast TV · Unavailable on this phone"
-                })
-                TextButton(
-                    onClick = { showShield = true },
-                    modifier = Modifier.testTag("worship-shield"),
-                ) {
-                    Text("${stringResource(R.string.settings_shield)} · ${shieldStateLabel(shieldState)}")
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
-    )
-    if (showShield) {
-        ShieldSheet(
-            shield = shieldState,
-            // Back from the controller keeps the set playing, so the disarm guard still applies.
-            setActive = setActive,
-            onArm = { shield.arm() },
-            onDisarm = { shield.restore() },
-            onOpenAccess = { shield.openAccessSettings(context) },
-            onDismiss = { showShield = false },
-        )
-    }
-}
-
-@Composable
 @OptIn(UnstableApi::class)
 private fun WorshipController(
     source: WorshipSource,
@@ -499,6 +513,9 @@ private fun WorshipController(
     val phone = transport.output == PlaybackOutput.Phone
     val tv = transport.output == PlaybackOutput.Tv
     val controls = (phone || tv) && !transport.busy
+    // Seeking and jumping need a proven position; a stale receiver reply cannot place a cue.
+    val navigation = controls && (phone || transport.positionFresh)
+    val cuesStale = tv && !transport.positionFresh
     val manifest = source.manifest
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -518,7 +535,7 @@ private fun WorshipController(
                     if (castConnected) {
                         TextButton(onClick = playback::playOnTv, enabled = !transport.busy) { Text("Play on TV") }
                     } else {
-                        CastButton()
+                        CastRouteButton()
                     }
                 }
             }
@@ -551,12 +568,12 @@ private fun WorshipController(
             next?.let { Text("Next · ${it.text}", style = MaterialTheme.typography.bodyLarge) }
         }
         item {
-            PositionScrubber(transport, controls, playback::seek)
+            PositionScrubber(transport, navigation, playback::seek)
             if (controls || phone || tv) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { playback.seek(transport.position - 10_000) },
-                        enabled = controls,
+                        enabled = navigation,
                         modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                     ) { Text("−10 sec") }
                     Button(
@@ -566,28 +583,21 @@ private fun WorshipController(
                     ) { Text(if (transport.playing) "Pause" else "Resume") }
                     OutlinedButton(
                         onClick = { playback.seek(transport.position + 10_000) },
-                        enabled = controls,
+                        enabled = navigation,
                         modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                     ) { Text("+10 sec") }
                 }
                 OutlinedButton(
                     onClick = { jumpPicker = true },
-                    enabled = controls,
+                    enabled = navigation,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 ) { Text("Jump to cue") }
             }
             if (tv) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { playback.changeTvVolume(-0.05) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Volume −")
-                    }
-                    transport.tvVolume?.let { Text("$it%") }
-                    OutlinedButton(onClick = { playback.changeTvVolume(0.05) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Volume +")
-                    }
-                }
                 TextButton(onClick = playback::stopCasting, enabled = !transport.busy) { Text("Stop Casting") }
             }
+            if (cuesStale) Text(stringResource(R.string.console_cues_stale), style = MaterialTheme.typography.bodyMedium)
+            if (tv && transport.buffering) Text(stringResource(R.string.console_buffering), style = MaterialTheme.typography.bodyMedium)
             transport.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             when (transport.output) {
                 PlaybackOutput.Reconnecting -> Button(onClick = { confirmStopped = true }) { Text("Resume on phone") }
@@ -601,6 +611,7 @@ private fun WorshipController(
                 else -> Unit
             }
             if (transport.output == PlaybackOutput.HandBack) TextButton(onClick = endSet) { Text("End Worship") }
+            if (tv && castConnected) TextButton(onClick = endSet, modifier = Modifier.testTag("console-end-worship")) { Text("End Worship") }
         }
         item { Spacer(Modifier.size(8.dp)) }
     }
@@ -628,19 +639,6 @@ private fun WorshipController(
             dismissButton = { TextButton(onClick = { confirmStopped = false }) { Text("Keep reconnecting") } },
         )
     }
-}
-
-@Composable
-private fun CastButton() {
-    AndroidView(
-        factory = { context ->
-            MediaRouteButton(context).also {
-                it.contentDescription = "Choose a Cast TV"
-                CastButtonFactory.setUpMediaRouteButton(context, castExecutor, it)
-            }
-        },
-        modifier = Modifier.size(52.dp),
-    )
 }
 
 @Composable

@@ -15,7 +15,8 @@ import java.io.IOException
  * against a freshly observed [lanIpv4] and notice a Wi-Fi change. [url] is what the TV is given.
  */
 internal data class ServingState(val running: Boolean = false, val address: String? = null) {
-    val url: String? get() = address?.let { "http://$it:$ServePort" }
+    val serverAddress: String? get() = address?.let { "$it:$ServePort" }
+    val url: String? get() = serverAddress?.let { "http://$it" }
 }
 
 internal enum class ServingFailure(@StringRes val messageRes: Int) {
@@ -38,6 +39,12 @@ internal object Serving {
         val app = context.applicationContext
         mutableState.value = ServingState()
         app.stopService(Intent(app, ArtifactServerService::class.java))
+    }
+
+    /** Restarts serving so a stale Wi-Fi address is replaced by the current one. */
+    fun restart(context: Context) {
+        stop(context)
+        start(context)
     }
 
     internal fun update(state: ServingState) {
