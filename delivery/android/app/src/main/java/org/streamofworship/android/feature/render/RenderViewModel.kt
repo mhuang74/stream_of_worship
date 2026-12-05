@@ -1,5 +1,6 @@
 package org.streamofworship.android.feature.render
 
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
@@ -9,10 +10,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.streamofworship.android.R
 import org.streamofworship.android.core.model.SongsetDetail
 import org.streamofworship.android.core.model.SongsetMaxDurationSeconds
 import org.streamofworship.android.core.model.SongsetMaxSongs
-import org.streamofworship.android.core.network.ApiException
 import org.streamofworship.android.data.offline.CompletedRenderArtifacts
 import org.streamofworship.android.data.offline.OfflineArtifactMetadata
 import org.streamofworship.android.data.offline.OfflineCacheRepository
@@ -22,6 +23,7 @@ import org.streamofworship.android.data.render.RenderFormConfig
 import org.streamofworship.android.data.render.RenderJob
 import org.streamofworship.android.data.render.RenderJobStatus
 import org.streamofworship.android.data.render.RenderRepository
+import org.streamofworship.android.data.render.normalizeTitleCardLines
 import org.streamofworship.android.data.songsets.SongsetsRepository
 
 data class RenderUiState(
@@ -36,8 +38,9 @@ data class RenderUiState(
     val retryCount: Int = 0,
     val offlineArtifacts: List<OfflineArtifactMetadata> = emptyList(),
     val requiresPreviousRenderConfirmation: Boolean = false,
-    val validationMessage: String? = null,
+    @StringRes val validationMessageRes: Int? = null,
     val serverMessage: String? = null,
+    @StringRes val fallbackMessageRes: Int? = null,
 ) {
     val canStartRender: Boolean
         get() = validationError(config, songset) == null && !isSubmitting
@@ -78,7 +81,9 @@ class RenderViewModel(
 
     fun load() {
         launchScope.launch {
-            mutableState.update { it.copy(isLoadingSongset = true, serverMessage = null) }
+            mutableState.update {
+                it.copy(isLoadingSongset = true, serverMessage = null, fallbackMessageRes = null)
+            }
             runCatching { songsetsRepository.getSongset(songsetId) }
                 .onSuccess { songset ->
                     mutableState.update {
@@ -93,7 +98,8 @@ class RenderViewModel(
                     mutableState.update {
                         it.copy(
                             isLoadingSongset = false,
-                            serverMessage = error.message ?: "Failed to load songset",
+                            serverMessage = error.message,
+                            fallbackMessageRes = R.string.render_error_load,
                         )
                     }
                 }
@@ -102,7 +108,7 @@ class RenderViewModel(
 
     fun updateConfig(config: RenderFormConfig) {
         mutableState.update {
-            it.copy(config = config, validationMessage = validationError(config, it.songset))
+            it.copy(config = config, validationMessageRes = validationError(config, it.songset))
         }
     }
 
@@ -110,11 +116,13 @@ class RenderViewModel(
         val state = mutableState.value
         val validation = validationError(state.config, state.songset)
         if (validation != null) {
-            mutableState.update { it.copy(validationMessage = validation) }
+            mutableState.update { it.copy(validationMessageRes = validation) }
             return
         }
         if (state.requiresPreviousRenderConfirmation) {
-            mutableState.update { it.copy(validationMessage = "Confirm before replacing the previous render.") }
+            mutableState.update {
+                it.copy(validationMessageRes = R.string.render_validation_confirm_previous)
+            }
             return
         }
         submitRender()
@@ -124,10 +132,12 @@ class RenderViewModel(
         val state = mutableState.value
         val validation = validationError(state.config, state.songset)
         if (validation != null) {
-            mutableState.update { it.copy(validationMessage = validation) }
+            mutableState.update { it.copy(validationMessageRes = validation) }
             return
         }
-        mutableState.update { it.copy(requiresPreviousRenderConfirmation = false, validationMessage = null) }
+        mutableState.update {
+            it.copy(requiresPreviousRenderConfirmation = false, validationMessageRes = null)
+        }
         submitRender()
     }
 
@@ -138,7 +148,14 @@ class RenderViewModel(
         pollJob?.cancel()
         pollJob =
             launchScope.launch {
-                mutableState.update { it.copy(isPolling = true, retryCount = 0, serverMessage = initialMessage) }
+                mutableState.update {
+                    it.copy(
+                        isPolling = true,
+                        retryCount = 0,
+                        serverMessage = initialMessage,
+                        fallbackMessageRes = null,
+                    )
+                }
                 var retries = 0
                 // Track whether the initial conflict message has been shown for exactly one
                 // iteration so it does not persist for the entire render lifetime.
@@ -154,6 +171,7 @@ class RenderViewModel(
                                 isPolling = job.isActive,
                                 retryCount = 0,
                                 serverMessage = if (firstResponse && initialMessage != null) it.serverMessage else null,
+                                fallbackMessageRes = null,
                             )
                         }
                         firstResponse = false
@@ -172,9 +190,8 @@ class RenderViewModel(
                                 it.copy(
                                     isPolling = false,
                                     retryCount = retries,
-                                    serverMessage =
-                                        result.exceptionOrNull()?.statusMessage()
-                                            ?: "Status unavailable. Retry manually.",
+                                    serverMessage = result.exceptionOrNull()?.message,
+                                    fallbackMessageRes = R.string.render_error_status_retry,
                                 )
                             }
                             break
@@ -186,7 +203,8 @@ class RenderViewModel(
                             it.copy(
                                 isPolling = true,
                                 retryCount = retries,
-                                serverMessage = result.exceptionOrNull()?.statusMessage() ?: "Render status unavailable",
+                                serverMessage = result.exceptionOrNull()?.message,
+                                fallbackMessageRes = R.string.render_error_status_unavailable,
                             )
                         }
                         delay(backoff)
@@ -207,9 +225,16 @@ class RenderViewModel(
             runCatching { renderRepository.cancelRenderJob(jobId) }
                 .onSuccess { cancelled ->
                     stopPolling()
-                    mutableState.update { it.copy(currentJob = cancelled, serverMessage = null) }
+                    mutableState.update {
+                        it.copy(currentJob = cancelled, serverMessage = null, fallbackMessageRes = null)
+                    }
                 }.onFailure { error ->
-                    mutableState.update { it.copy(serverMessage = error.statusMessage()) }
+                    mutableState.update {
+                        it.copy(
+                            serverMessage = error.message,
+                            fallbackMessageRes = R.string.render_error_cancel,
+                        )
+                    }
                 }
         }
     }
@@ -220,7 +245,14 @@ class RenderViewModel(
 
     private fun submitRender() {
         if (mutableState.value.isSubmitting) return
-        mutableState.update { it.copy(isSubmitting = true, validationMessage = null, serverMessage = null) }
+        mutableState.update {
+            it.copy(
+                isSubmitting = true,
+                validationMessageRes = null,
+                serverMessage = null,
+                fallbackMessageRes = null,
+            )
+        }
         launchScope.launch {
             runCatching { renderRepository.createRenderJob(songsetId, mutableState.value.config) }
                 .onSuccess { job ->
@@ -232,12 +264,17 @@ class RenderViewModel(
                             it.copy(
                                 isSubmitting = false,
                                 serverMessage = error.conflict.message,
+                                fallbackMessageRes = null,
                             )
                         }
                         startPolling(error.conflict.jobId, initialMessage = error.conflict.message)
                     } else {
                         mutableState.update {
-                            it.copy(isSubmitting = false, serverMessage = error.statusMessage())
+                            it.copy(
+                                isSubmitting = false,
+                                serverMessage = error.message,
+                                fallbackMessageRes = R.string.render_error_request,
+                            )
                         }
                     }
                 }
@@ -258,7 +295,14 @@ class RenderViewModel(
                         ).orEmpty()
                     mutableState.update { it.copy(artifactSizes = sizes, offlineArtifacts = artifacts) }
                 }
-                .onFailure { error -> mutableState.update { it.copy(serverMessage = error.statusMessage()) } }
+                .onFailure { error ->
+                    mutableState.update {
+                        it.copy(
+                            serverMessage = error.message,
+                            fallbackMessageRes = R.string.render_error_artifacts,
+                        )
+                    }
+                }
         }
     }
 
@@ -302,24 +346,20 @@ class RenderViewModel(
 fun validationError(
     config: RenderFormConfig,
     songset: SongsetDetail?,
-): String? =
-    when {
-        !config.audioEnabled && !config.videoEnabled -> "Select audio, video, or both."
+): Int? {
+    val titleCardLines = normalizeTitleCardLines(config.titleCardLines)
+    return when {
+        !config.audioEnabled && !config.videoEnabled -> R.string.render_validation_outputs
         songset == null -> null
-        songset.items.size > SongsetMaxSongs -> "Songset exceeds maximum of $SongsetMaxSongs songs."
+        songset.items.size > SongsetMaxSongs -> R.string.render_validation_too_many_songs
         (songset.durationSeconds ?: 0.0) > SongsetMaxDurationSeconds ->
-            "Songset exceeds maximum duration of 25 minutes."
+            R.string.render_validation_too_long
         config.includeTitleCard && config.titleCardDurationSeconds !in 5..15 ->
-            "Title card duration must be between 5 and 15 seconds."
-        config.includeTitleCard && config.titleCardLines.any { it.length > 200 } ->
-            "Title card lines must be 200 characters or fewer."
-        config.includeTitleCard && config.titleCardLines.size > 20 ->
-            "Title card supports up to 20 lines."
+            R.string.render_validation_title_card_duration
+        config.includeTitleCard && titleCardLines.any { it.length > 200 } ->
+            R.string.render_validation_title_card_line_length
+        config.includeTitleCard && titleCardLines.size > 20 ->
+            R.string.render_validation_title_card_lines
         else -> null
     }
-
-private fun Throwable.statusMessage(): String =
-    when (this) {
-        is ApiException -> error.message
-        else -> message ?: "Render request failed"
-    }
+}

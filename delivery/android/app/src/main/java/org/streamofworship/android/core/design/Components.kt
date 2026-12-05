@@ -31,6 +31,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -291,6 +293,28 @@ fun SowGhostButton(
     ) {
         Text(text = text, style = if (small) SowType.ButtonSmall else SowType.Button)
     }
+}
+
+@Composable
+fun SowSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors =
+            SwitchDefaults.colors(
+                checkedThumbColor = SowColors.CueInk,
+                checkedTrackColor = SowColors.Cue,
+                checkedBorderColor = SowColors.Cue,
+                uncheckedThumbColor = SowColors.Fg3,
+                uncheckedTrackColor = SowColors.Surface3,
+                uncheckedBorderColor = SowColors.Line,
+            ),
+        modifier = modifier,
+    )
 }
 
 @Composable

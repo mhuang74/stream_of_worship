@@ -15,6 +15,7 @@ import org.streamofworship.android.data.offline.WorshipDownload
 import org.streamofworship.android.data.offline.WorshipRender
 import org.streamofworship.android.data.render.RenderJob
 import org.streamofworship.android.data.render.RenderJobStatus
+import org.streamofworship.android.data.render.renderPercent
 
 /** [Uri.encode] inside [previewUrl] needs the Android runtime, hence Robolectric for the whole class. */
 @RunWith(AndroidJUnit4::class)

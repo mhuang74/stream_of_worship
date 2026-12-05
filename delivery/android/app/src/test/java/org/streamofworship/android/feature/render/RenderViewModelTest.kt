@@ -12,10 +12,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.streamofworship.android.core.model.RenderState
+import org.streamofworship.android.R
 import org.streamofworship.android.core.model.SongsetDetail
 import org.streamofworship.android.core.model.SongsetItem
 import org.streamofworship.android.core.model.SongsetItemRecording
 import org.streamofworship.android.core.model.SongsetItemSong
+import org.streamofworship.android.core.model.SongsetMaxDurationSeconds
 import org.streamofworship.android.core.model.SongsetsPage
 import org.streamofworship.android.data.render.ActiveRenderConflict
 import org.streamofworship.android.data.render.ActiveRenderConflictException
@@ -37,7 +39,7 @@ class RenderViewModelTest {
 
             viewModel.updateConfig(RenderFormConfig(audioEnabled = false, videoEnabled = false))
 
-            assertEquals("Select audio, video, or both.", viewModel.uiState.value.validationMessage)
+            assertEquals(R.string.render_validation_outputs, viewModel.uiState.value.validationMessageRes)
 
             val oversized = detail(items = (0..5).map { item("item-$it", it, 30.0) })
             val oversizedVm = viewModel(this, songsets = FakeRenderSongsetsRepository(oversized))
@@ -45,7 +47,10 @@ class RenderViewModelTest {
             advanceUntilIdle()
             oversizedVm.requestRender()
 
-            assertEquals("Songset exceeds maximum of 5 songs.", oversizedVm.uiState.value.validationMessage)
+            assertEquals(
+                R.string.render_validation_too_many_songs,
+                oversizedVm.uiState.value.validationMessageRes,
+            )
         }
 
     @Test
@@ -58,20 +63,61 @@ class RenderViewModelTest {
             viewModel.updateConfig(
                 RenderFormConfig(includeTitleCard = true, titleCardDurationSeconds = 5),
             )
-            assertEquals(null, viewModel.uiState.value.validationMessage)
+            assertEquals(null, viewModel.uiState.value.validationMessageRes)
 
             viewModel.updateConfig(
                 RenderFormConfig(includeTitleCard = true, titleCardDurationSeconds = 15),
             )
-            assertEquals(null, viewModel.uiState.value.validationMessage)
+            assertEquals(null, viewModel.uiState.value.validationMessageRes)
 
             viewModel.updateConfig(
                 RenderFormConfig(includeTitleCard = true, titleCardDurationSeconds = 20),
             )
             assertEquals(
-                "Title card duration must be between 5 and 15 seconds.",
-                viewModel.uiState.value.validationMessage,
+                R.string.render_validation_title_card_duration,
+                viewModel.uiState.value.validationMessageRes,
             )
+        }
+
+    @Test
+    fun `local validation maps the remaining limits to string resources`() =
+        runTest {
+            val tooLong = detail(items = listOf(item("item-1", 0, SongsetMaxDurationSeconds + 1.0)))
+            val tooLongVm = viewModel(this, songsets = FakeRenderSongsetsRepository(tooLong))
+            tooLongVm.load()
+            advanceUntilIdle()
+            tooLongVm.updateConfig(RenderFormConfig())
+
+            assertEquals(
+                R.string.render_validation_too_long,
+                tooLongVm.uiState.value.validationMessageRes,
+            )
+
+            val viewModel = viewModel(this)
+            viewModel.load()
+            advanceUntilIdle()
+
+            viewModel.updateConfig(
+                RenderFormConfig(includeTitleCard = true, titleCardLines = listOf("a".repeat(201))),
+            )
+            assertEquals(
+                R.string.render_validation_title_card_line_length,
+                viewModel.uiState.value.validationMessageRes,
+            )
+
+            viewModel.updateConfig(
+                RenderFormConfig(includeTitleCard = true, titleCardLines = List(21) { "line $it" }),
+            )
+            assertEquals(
+                R.string.render_validation_title_card_lines,
+                viewModel.uiState.value.validationMessageRes,
+            )
+
+            // Blank lines alone normalise away, so they cannot push the card over its line limit.
+            viewModel.updateConfig(
+                RenderFormConfig(includeTitleCard = true, titleCardLines = List(21) { "" }),
+            )
+            assertEquals(null, viewModel.uiState.value.validationMessageRes)
         }
 
     @Test
@@ -87,7 +133,10 @@ class RenderViewModelTest {
             advanceUntilIdle()
 
             assertEquals(0, render.createCalls)
-            assertEquals("Confirm before replacing the previous render.", viewModel.uiState.value.validationMessage)
+            assertEquals(
+                R.string.render_validation_confirm_previous,
+                viewModel.uiState.value.validationMessageRes,
+            )
 
             viewModel.confirmPreviousRenderAndStart()
             runCurrent()
@@ -111,7 +160,7 @@ class RenderViewModelTest {
 
             assertEquals(0, render.createCalls)
             assertTrue(viewModel.uiState.value.requiresPreviousRenderConfirmation)
-            assertEquals("Select audio, video, or both.", viewModel.uiState.value.validationMessage)
+            assertEquals(R.string.render_validation_outputs, viewModel.uiState.value.validationMessageRes)
         }
 
     @Test
