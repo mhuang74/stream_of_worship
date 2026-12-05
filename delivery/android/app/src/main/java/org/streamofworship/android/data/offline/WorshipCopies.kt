@@ -18,7 +18,6 @@ import org.streamofworship.android.data.playback.PlaybackManifest
 import org.streamofworship.android.data.playback.normalized
 import java.io.File
 import java.io.FileNotFoundException
-import java.security.MessageDigest
 import java.util.UUID
 
 @Serializable
@@ -41,9 +40,11 @@ data class WorshipCopyIndex(
     val pending: List<WorshipDownload> = emptyList(),
 )
 
+/** What a readiness gate can prove about a copy without starting playback. */
+data class CopyInspection(val video: Boolean, val manifest: PlaybackManifest?)
+
 class WorshipCopies(private val context: Context, server: String, accountId: String) {
-    private val scopeKey = MessageDigest.getInstance("SHA-256")
-        .digest("$server\n$accountId".toByteArray()).joinToString("") { "%02x".format(it) }
+    private val scopeKey = accountScopeKey(server, accountId)
     private val root = File(context.noBackupFilesDir, "worship/$scopeKey")
     private val index = AtomicFile(File(root, "copies.json"))
     private val manager = context.getSystemService(DownloadManager::class.java)
@@ -138,6 +139,25 @@ class WorshipCopies(private val context: Context, server: String, accountId: Str
         file(copy.key, OfflineArtifactKind.Video)
     }
 
+    /**
+     * What the readiness gate can prove about [copy] without starting playback: the video's byte
+     * count still matches the index, and the lyric manifest still parses. An unreadable manifest is
+     * reported as absent rather than thrown, so the gate can offer a fix.
+     */
+    suspend fun inspect(copy: WorshipCopy): CopyInspection = transaction {
+        if (read().ready.none { it.key == copy.key }) return@transaction CopyInspection(false, null)
+        // The two checks are independent: a good video with a damaged manifest must still report
+        // its video, so the gate can name the manifest rather than the whole copy as broken.
+        val video = videoMatches(copy)
+        val manifest =
+            if (video) {
+                runCatching { readChapters(file(copy.key, OfflineArtifactKind.Chapters)) }.getOrNull()
+            } else {
+                null
+            }
+        CopyInspection(video, manifest)
+    }
+
     private suspend fun enqueueFile(pending: WorshipDownload, kind: OfflineArtifactKind, url: String) {
         scheduler.enqueue(ArtifactDownloadRequest(
             renderJobId = pending.render.jobId,
@@ -188,8 +208,11 @@ class WorshipCopies(private val context: Context, server: String, accountId: Str
     }
 
     private fun filesMatch(copy: WorshipCopy): Boolean =
-        file(copy.key, OfflineArtifactKind.Video).length() == copy.videoBytes && copy.videoBytes > 0 &&
+        videoMatches(copy) &&
             file(copy.key, OfflineArtifactKind.Chapters).length() == copy.chaptersBytes && copy.chaptersBytes > 0
+
+    private fun videoMatches(copy: WorshipCopy): Boolean =
+        file(copy.key, OfflineArtifactKind.Video).length() == copy.videoBytes && copy.videoBytes > 0
 
     private fun file(key: String, kind: OfflineArtifactKind): File = File(root, "files/$key.${kind.extension}")
 

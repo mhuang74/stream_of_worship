@@ -47,14 +47,28 @@ internal data class WorshipTransport(
     val duration: Long = 0,
     val playing: Boolean = false,
     val tvName: String? = null,
-    val tvVolume: Int? = null,
     val error: String? = null,
     val busy: Boolean = false,
     val lastStatusAtMillis: Long = 0L,
+    // True only while a receiver reply proves the position; a stale position must not drive cues.
+    val positionFresh: Boolean = false,
+    val mediaSource: TvMediaSource? = null,
+    val buffering: Boolean = false,
+    val finished: Boolean = false,
 ) {
     fun canResumeOnPhone(tvStopped: Boolean): Boolean =
         !busy && (output == PlaybackOutput.HandBack || (output == PlaybackOutput.Reconnecting && tvStopped))
 }
+
+/** Where the TV is fetching from: this phone's artifact server, or the cloud fallback URL. */
+internal enum class TvMediaSource { Lan, Cloud }
+
+/** A receiver status older than this can no longer be trusted for position or playing state. */
+internal const val CueStaleAfterMillis = 3_000L
+
+internal fun WorshipTransport.cuesStale(nowMillis: Long): Boolean =
+    output == PlaybackOutput.Tv &&
+        (lastStatusAtMillis <= 0L || nowMillis - lastStatusAtMillis > CueStaleAfterMillis)
 
 internal class WorshipPlayback(
     context: Context,
@@ -78,6 +92,14 @@ internal class WorshipPlayback(
     val localPlayer = MutableStateFlow<Player?>(null)
     val castConnected = MutableStateFlow(false)
     private val cast = WorshipCast(context, { discovery.value = it }, ::connected, ::disconnected)
+
+    /** The audible TV test the readiness gate runs; one instance per playback owner. */
+    internal val preflight by lazy {
+        TvPreflightController(context.applicationContext, scope, { cast.session?.takeIf { it.isConnected } })
+    }
+
+    internal val connectedDeviceId: String?
+        get() = cast.session?.takeIf { it.isConnected }?.castDevice?.deviceId
 
     private val phoneListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = syncPhone()
@@ -104,16 +126,20 @@ internal class WorshipPlayback(
     }
 
     /**
-     * Asks the receiver for a status at most once a second while casting, so the `Playing on TV`
-     * badge reflects a receiver that stopped on its own. The Cast SDK requires the main thread.
+     * Asks the receiver for a status at most once a second while the TV owns playback, so the badge
+     * and the cues track a receiver that stopped, stalled or finished on its own. The Cast SDK
+     * requires the main thread.
      */
     private fun requestTvStatus() {
-        if (transport.value.output != PlaybackOutput.Tv) return
+        if (transport.value.output !in listOf(PlaybackOutput.Transferring, PlaybackOutput.Tv, PlaybackOutput.Reconnecting)) return
+        if (receiver?.isConnected != true) return
         val now = SystemClock.elapsedRealtime()
         if (lastStatusRequestAtMillis != 0L && now - lastStatusRequestAtMillis < 1_000L) return
-        val client = activeRemote() ?: return
+        val client = activeRemote() ?: remote ?: return
         lastStatusRequestAtMillis = now
-        scope.launch(Dispatchers.Main) { client.requestStatus() }
+        scope.launch(Dispatchers.Main) {
+            client.requestStatus().setResultCallback { if (it.status.isSuccess) syncTv(freshStatus = true) }
+        }
     }
 
     suspend fun start(source: WorshipSource) {
@@ -180,6 +206,8 @@ internal class WorshipPlayback(
                     playing = false,
                     tvName = session.castDevice?.friendlyName,
                     busy = false,
+                    // This path loads the signed R2 URL, not the phone's artifact server.
+                    mediaSource = TvMediaSource.Cloud,
                 )
                 // Clearing the local item also prevents Android media controls from resuming it.
                 silencePhone()
@@ -265,7 +293,15 @@ internal class WorshipPlayback(
                 receiver = null
                 tvMediaConfirmed = false
                 attachRemote(null)
-                transport.value = transport.value.copy(output = PlaybackOutput.Phone, tvName = null, tvVolume = null, busy = false)
+                transport.value =
+                    transport.value.copy(
+                        output = PlaybackOutput.Phone,
+                        tvName = null,
+                        busy = false,
+                        mediaSource = null,
+                        positionFresh = false,
+                        buffering = false,
+                    )
                 preparePhone(source, uri, position)
             } catch (error: CancellationException) {
                 throw error
@@ -299,12 +335,6 @@ internal class WorshipPlayback(
         }
     }
 
-    fun changeTvVolume(delta: Double) {
-        receiver?.takeIf { transport.value.output == PlaybackOutput.Tv && it.isConnected }?.let { session ->
-            runCatching { session.setVolume((session.volume + delta).coerceIn(0.0, 1.0)) }
-        }
-    }
-
     fun finish() {
         val hadReceiver = receiver != null
         transfer?.cancel()
@@ -319,6 +349,7 @@ internal class WorshipPlayback(
     }
 
     fun close() {
+        preflight.close()
         finish()
         cast.close()
         phone?.removeListener(phoneListener)
@@ -366,21 +397,43 @@ internal class WorshipPlayback(
                 MediaStatus.IDLE_REASON_ERROR -> putPlaybackOnHold(PlaybackOutput.HandBack, "The TV could not continue playback.")
                 MediaStatus.IDLE_REASON_CANCELED, MediaStatus.IDLE_REASON_INTERRUPTED -> putPlaybackOnHold(PlaybackOutput.HandBack)
                 MediaStatus.IDLE_REASON_FINISHED -> {
-                    transport.value = state.copy(position = state.duration)
+                    // A finished set is not a lost one: record the end before handing back.
+                    transport.value = state.copy(
+                        playing = false,
+                        position = state.duration,
+                        positionFresh = false,
+                        buffering = false,
+                        finished = true,
+                    )
                     putPlaybackOnHold(PlaybackOutput.HandBack, "Playback finished on the TV.")
                 }
             }
             return
         }
         if (client.playerState !in listOf(MediaStatus.PLAYER_STATE_PLAYING, MediaStatus.PLAYER_STATE_PAUSED, MediaStatus.PLAYER_STATE_BUFFERING)) return
+        val now = SystemClock.elapsedRealtime()
+        val last = if (freshStatus) now else state.lastStatusAtMillis
+        // A reply older than CueStaleAfterMillis can only be extrapolated so far; past that the cues
+        // freeze on the last proven position instead of drifting ahead of the TV.
+        val fresh = last > 0 && now - last <= CueStaleAfterMillis
+        val position =
+            when {
+                // Buffering reports where the receiver actually stalled; extrapolating a stall would
+                // run the cues past the frame the TV is showing.
+                freshStatus -> client.approximateStreamPosition
+                fresh && client.isBuffering -> state.position
+                fresh -> client.approximateStreamPosition
+                else -> state.position
+            }
         transport.value = state.copy(
             output = if (state.busy) state.output else PlaybackOutput.Tv,
-            position = client.approximateStreamPosition,
+            position = position.coerceAtLeast(0),
             duration = client.streamDuration.takeIf { it > 0 } ?: state.duration,
-            playing = client.isPlaying || client.isBuffering,
-            tvVolume = ((receiver?.volume ?: 0.0) * 100).toInt(),
+            playing = if (fresh) client.isPlaying || client.isBuffering else state.playing,
             error = if (state.output == PlaybackOutput.Reconnecting) null else state.error,
-            lastStatusAtMillis = if (freshStatus) SystemClock.elapsedRealtime() else state.lastStatusAtMillis,
+            lastStatusAtMillis = last,
+            positionFresh = fresh,
+            buffering = if (fresh) client.isBuffering else state.buffering,
         )
     }
 
@@ -414,6 +467,15 @@ internal class WorshipPlayback(
 
     private fun putPlaybackOnHold(output: PlaybackOutput, error: String? = null) {
         transport.value =
-            transport.value.copy(output = output, playing = false, busy = false, error = error, lastStatusAtMillis = 0L)
+            transport.value.copy(
+                output = output,
+                playing = false,
+                busy = false,
+                error = error,
+                lastStatusAtMillis = 0L,
+                // Nothing is proven about the receiver once we hand back, so cues stop advancing.
+                positionFresh = false,
+                buffering = false,
+            )
     }
 }
