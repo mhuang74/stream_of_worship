@@ -54,19 +54,19 @@ import org.streamofworship.android.feature.player.configureSowPlayerView
 import java.util.Locale
 
 @Composable
-internal fun WorshipScreen(viewModel: WorshipViewModel, signOut: (() -> Unit)? = null) {
+internal fun WorshipScreen(viewModel: WorshipViewModel) {
     val state by viewModel.state.collectAsState()
     val source = state.source
     if (source != null && state.showController) {
         BackHandler { viewModel.showController(false) }
         WorshipController(source, state.online, viewModel)
     } else {
-        WorshipCatalog(state, viewModel, signOut)
+        WorshipCatalog(state, viewModel)
     }
 }
 
 @Composable
-private fun WorshipCatalog(state: WorshipState, viewModel: WorshipViewModel, signOut: (() -> Unit)?) {
+private fun WorshipCatalog(state: WorshipState, viewModel: WorshipViewModel) {
     var readiness by rememberSaveable { mutableStateOf(false) }
     var removal by rememberSaveable { mutableStateOf<String?>(null) }
     val copies = state.copies.ready.associateBy { it.render.songsetId }
@@ -95,12 +95,7 @@ private fun WorshipCatalog(state: WorshipState, viewModel: WorshipViewModel, sig
             }
             if (!state.online) {
                 Text("Offline Copies are available on this phone.")
-                if (signOut != null) {
-                    Row {
-                        TextButton(onClick = viewModel::reconnect) { Text("Reconnect") }
-                        TextButton(onClick = signOut) { Text("Sign out") }
-                    }
-                }
+                TextButton(onClick = viewModel::reconnect) { Text("Reconnect") }
             } else {
                 TextButton(onClick = { viewModel.loadPage(reset = true) }, enabled = !state.loadingPage) { Text("Refresh") }
             }

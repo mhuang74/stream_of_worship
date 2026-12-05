@@ -18,6 +18,8 @@ lib/
 !delivery/webapp/src/lib/
 !delivery/webapp/src/test/lib/
 !delivery/marketing/src/lib/
+!delivery/android/app/src/main/java/org/streamofworship/android/feature/downloads/
+!delivery/android/app/src/test/java/org/streamofworship/android/feature/downloads/
 lib64/
 parts/
 sdist/

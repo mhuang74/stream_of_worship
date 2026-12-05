@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stream of Worship</string>
+
+    <string name="action_close">關閉</string>
+    <string name="action_cancel">取消</string>
+
+    <string name="tab_worship">敬拜</string>
+    <string name="tab_downloads">下載</string>
+    <string name="tab_settings">設定</string>
+
+    <string name="auth_sign_in_title">登入</string>
+    <string name="auth_sign_in_subtitle">登入 Stream of Worship</string>
+    <string name="auth_email">電子郵件</string>
+    <string name="auth_password">密碼</string>
+    <string name="auth_sign_in">登入</string>
+    <string name="auth_signing_in">登入中…</string>
+    <string name="auth_create_account">建立帳號</string>
+    <string name="auth_register_title">建立帳號</string>
+    <string name="auth_register_subtitle">建立你的敬拜規劃空間</string>
+    <string name="auth_name">名稱</string>
+    <string name="auth_confirm_password">確認密碼</string>
+    <string name="auth_creating_account">建立中…</string>
+    <string name="auth_restoring_session">正在恢復工作階段</string>
+    <string name="auth_restoring_body">正在檢查已儲存的登入狀態。</string>
+    <string name="auth_error_email_required">請輸入電子郵件</string>
+    <string name="auth_error_email_invalid">請輸入有效的電子郵件地址</string>
+    <string name="auth_error_password_required">請輸入密碼</string>
+    <string name="auth_error_password_short">密碼至少需要 8 個字元</string>
+    <string name="auth_error_name_required">請輸入名稱</string>
+    <string name="auth_error_confirm_required">請再輸入一次密碼</string>
+    <string name="auth_error_passwords_mismatch">兩次輸入的密碼不同</string>
+    <string name="auth_error_network">無法連線到 Stream of Worship。</string>
+    <string name="auth_error_server">Stream of Worship 暫時無法使用，請稍後再試。</string>
+    <string name="auth_error_malformed">伺服器回應無法讀取，請再試一次。</string>
+    <string name="auth_error_unauthorized">工作階段已過期，請重新登入。</string>
+    <string name="auth_error_unknown">驗證失敗，請再試一次。</string>
+
+    <string name="downloads_title">下載</string>
+    <string name="downloads_subtitle">這支手機上已驗證的離線副本</string>
+    <string name="downloads_empty_title">還沒有離線副本</string>
+    <string name="downloads_empty_message">到「敬拜」的「所有歌單」下載一個歌單。</string>
+    <string name="downloads_remove">移除</string>
+    <string name="downloads_remove_title">要移除離線副本嗎？</string>
+    <string name="downloads_remove_body">移除後，這個歌單就無法離線播放。</string>
+    <string name="downloads_copy_meta">%1$s GB · 可離線播放</string>
+
+    <string name="settings_title">設定</string>
+    <string name="settings_subtitle">播放與 App 偏好設定</string>
+    <string name="settings_during_playback">播放期間</string>
+    <string name="settings_keep_awake">保持螢幕開啟</string>
+    <string name="settings_keep_awake_note">敬拜時螢幕不會自動關閉</string>
+    <string name="settings_wifi_only">僅透過 Wi-Fi 下載</string>
+    <string name="settings_wifi_only_note">下載離線副本時避免使用行動數據</string>
+    <string name="settings_language">語言</string>
+    <string name="settings_language_note">App 介面顯示的語言</string>
+    <string name="settings_language_system">跟隨系統</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_traditional_chinese">繁體中文</string>
+    <string name="settings_app">App</string>
+    <string name="settings_version">版本</string>
+    <string name="settings_account">帳號</string>
+    <string name="settings_account_offline">離線</string>
+    <string name="settings_sign_out">登出</string>
+</resources>

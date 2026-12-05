@@ -7,7 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Localized dark shell: English and Traditional Chinese resources with an in-app Language setting
+  (`System default` / `English` / `繁體中文`) applied through per-app locales, plus a generated locale
+  config.
+- On-device Settings screen for keep-awake and Wi-Fi-only downloads, persisted in
+  `sow_device_settings`.
+- Single replacement toast host for transient confirmations.
+- Downloads tab listing verified Offline Copies with their on-device size and removal behind a
+  confirmation.
+
 ### Changed
+
+- Navigation is playback-only: `login`, `worship`, `downloads`, `settings`, `render/{songsetId}`. Both
+  online and Offline cold starts land on Worship, with one nav graph instead of an offline branch.
+- App-wide dark design tokens and shared primitives replace the light Material theme, with dark system
+  bars and edge-to-edge layout.
+- Render keeps its form and artifact status but no longer offers Play or Download.
+
+### Removed
+
+- Songsets list/detail screens, the render player, and the share screen, along with their routes
+  (`songsets`, `songsets/{songsetId}`, `songsets/{songsetId}/render`, `player/{jobId}/{artifact}`,
+  `share/{token}`).
+- The server-backed settings screen and its `/api/settings` client.
+
+### Changed (previous)
 
 - `scripts/deploy_debug.sh` now defaults to the production webapp origin
   (`https://app.streamofworship.com`) instead of a local/LAN URL.

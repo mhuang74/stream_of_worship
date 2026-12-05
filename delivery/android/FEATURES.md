@@ -13,17 +13,14 @@ Setup, build, networking, and troubleshooting live in [README.md](README.md).
 | Screen | Route | Entry point |
 | --- | --- | --- |
 | Login | `login` | Registered route; day-to-day sign-in is rendered by the auth gate before the nav graph exists, so it is not a user-reachable destination. |
-| Songsets | `songsets` | Bottom bar; start destination for a signed-in user. |
-| Songset detail | `songsets/{songsetId}` | Tapping a songset row in the list. |
-| Render | `songsets/{songsetId}/render` | The `Render` button on songset detail. |
-| Player | `player/{jobId}/{artifact}` | `Play` on a completed render, or `Review` in the previous-render confirmation. |
-| Share | `share/{token}` | `Download` on a completed render. |
+| Worship | `worship` | Bottom bar; start destination of every cold start, signed-in or Offline. |
+| Downloads | `downloads` | Bottom bar; verified Offline Copies on this phone. |
 | Settings | `settings` | Bottom bar. |
-| Worship | `worship` | Bottom bar. |
+| Render | `render/{songsetId}` | Registered route; no screen links to it yet, so it is not user-reachable in this build. |
 
-The bottom bar has three destinations: Songsets, Worship, and Settings. `Worship` renders full-screen
-while its controller is open, hiding the bottom bar. A signed-in user starts on `songsets`; an Offline
-session starts directly on the Worship screen with the nav graph replaced entirely.
+The bottom bar has three destinations: Worship, Downloads, and Settings. `Worship` renders full-screen
+while its controller is open, hiding the bottom bar. There is a single nav graph: a signed-in session
+and an Offline session both start on `worship`.
 
 ## Accounts and sessions
 
@@ -44,32 +41,18 @@ calls `AuthController.onSessionExpired`.
 account exists, the app enters `AuthState.Offline` and shows the Worship screen's offline copy list with
 `Reconnect` and `Sign out`.
 
-UI language is English only.
+**Language.** The interface ships in English and Traditional Chinese (`values/` and
+`values-zh-rTW/`), applied through per-app locales (`AppCompatDelegate.setApplicationLocales`) from the
+persisted Language setting; `System default` clears the override.
 
-## Songsets
+## Songset authoring
 
-**List** — paginated 20 per page with `Load more`, pull-to-refresh, and a `Refresh` action. Create
-(name + description; a blank name is rejected), duplicate (named `Copy of <name>`), and delete
-(optimistic, rolled back on failure). The render-state chip maps `unrendered → Not rendered`,
-`rendering → Rendering`, `failed → Failed` (showing the server error message), `stale → Stale`, and
-`fresh → Fresh`.
+Songset list, detail, song picker, per-item transition editing, create/duplicate/delete, and semantic
+search have no Android screens in this build; the product is playback-first. The songsets API client
+stays for the Render screen's songset read, and the songs client remains with its repository tests but
+is unused by any screen.
 
-**Detail** — edit and save the description, reorder items with up/down, remove an item, and add songs
-from the catalog. Client-side mirrors of server limits: 5 songs per songset and a 25-minute total
-duration ("Duration exceeds 25 minutes."). Each row shows the song title, effective musical key
-(falling back to the analysis key), BPM, and album/duration metadata.
-
-**Song picker** — browse the catalog, full-text search across title/album/composer/lyrics, and
-semantic search via the `Describe` action (`POST /api/songs/search/semantic`). Only recordings with
-visibility `published` or `review` are listed or added; a song with no visible recording cannot be
-added, and the picker shows "Songset is full." at 5 songs.
-
-**Per-item transition editor** with client validation — gap beats (must be a number), crossfade toggle
-plus duration (must be a number ≥ 0), key shift (−12…+12 semitones), tempo ratio (> 0). Every edit
-marks the songset Stale optimistically and rolls back on server failure.
-
-Arrangement editing, lyric review, Glue/Generated Transitions, and lyric feedback are web-only and are
-not present in the app.
+Arrangement editing, lyric review, Glue/Generated Transitions, and lyric feedback are web-only.
 
 ## Render
 
@@ -90,34 +73,10 @@ Behaviour:
   30 s cap) and a `Retry` status action.
 - A 409 conflict resumes polling the existing job and shows the server message.
 - `Cancel render` while queued or running.
-- A completed job shows phase, MP3/MP4 sizes, and `Play` / `Download`.
-- A songset with a previous completed render requires explicit confirmation — `Review` (opens the
-  completed render's player) or `Start new`.
-- Video renders play in-app; audio-only renders show an `Audio only` chip and offer `Download` only.
-
-## Playback (render player)
-
-In-app video playback of a completed MP4 via an in-process Media3 ExoPlayer
-(`VideoExoPlayerFactory`). Controls: play/pause, ±10 s, previous/next chapter, progress bar, lyrics
-toggle, and fullscreen.
-
-**Lyrics panel** — every chapter is listed, only the current chapter's lines are expanded, the current
-line is highlighted, past lines are dimmed, tapping a chapter or line seeks to it, and the panel
-auto-scrolls on chapter change only.
-
-**Fullscreen** hides the system bars (restored transiently on swipe), and system back exits fullscreen
-before leaving the screen.
-
-Playback pauses when the app goes to the background and holds a partial wake lock while playing.
-Rotation keeps the position and does not auto-resume. Cached artifact playback is preferred when
-present (`Playing cached artifact`); an expired signed URL shows `Playback link expired` with a
-`Retry` that re-mints it; a media3 decoder failure shows a retry/dismiss error panel; a 5-second
-advisory appears when the device falls back to software decoding.
-
-The `player/{jobId}/{artifact}` route accepts `video` or `audio`, but the only navigation into it
-passes `video`: the artifact is chosen by a private `RenderJob.preferredPlaybackArtifact()` in
-`feature/render/RenderScreen.kt`, which returns `PlaybackArtifact.Video` or null. Audio renders are
-never played in-app.
+- A completed job shows phase, MP3/MP4 sizes, and offline artifact status.
+- A songset with a previous completed render requires explicit confirmation with `Start new`.
+- The screen has no Play or Download actions: the Player and Share destinations they led to were
+  deleted with the playback-only route cutover. The remaining Render restyle is tracked separately.
 
 ## Worship playback and Offline Copies
 
@@ -149,28 +108,19 @@ The primary use case, as the flow it is:
 
 Offline Copies belong to a specific render job and stay until replaced or removed.
 
-## Sharing
-
-Create a share link for a completed render (render-scoped), toggle `Allow downloads`, and send the URL
-through the Android chooser with `Send link`. `Prepare downloads` mints signed URLs with `attachment`
-disposition and enqueues them through DownloadManager, tracked in offline metadata — only the artifact
-kinds that exist are requested, with per-kind errors reported together.
-
-The screen is reached from Render → `Download`, and the route parameter is named `token` but carries the
-render job id.
-
 ## Settings
 
-Editable in the app: auto-cache renders toggle, default template, default resolution, default font size,
-and default font family. `Save` validates and shows a `Saved` confirmation; `Sign out` ends the session.
+Playback and app preferences are stored on device in `sow_device_settings`
+(`core/device/DeviceSettings.kt`) and never leave the phone:
 
-All of these are account settings stored by the webapp (`GET`/`PUT /api/settings`), so they are shared
-with the web UI. The app does not itself act on `offlineAutoCache` or on the other account fields.
+- **Keep screen awake** — persisted `keepAwake` flag (default on).
+- **Wi-Fi-only downloads** — persisted `wifiOnlyDownloads` flag (default on).
+- **Language** — `System default`, `English`, or `繁體中文`; stored as a BCP-47 tag and applied through
+  per-app locales. A missing or blank tag means system default.
+- **App** — read-only version name and account label, plus `Sign out`, which ends the session.
 
-The remaining `UserSettings` fields — default gap beats, default key shift semitones, lyrics loop window
-seconds, and timing review font — are read and re-sent unchanged but have no editor in the Android UI.
-Client-side bounds still apply on save: template, resolution, and font must be one of the listed values;
-gap 0-16 beats; key shift −6…+6; loop window 1-30 s; timing font one of `sans`/`mono`/`serif`.
+The former server-backed settings screen (`GET`/`PUT /api/settings`, auto-cache toggles and render
+defaults) is gone; those values are configured in the webapp.
 
 ## Build variants and distribution
 
@@ -194,8 +144,8 @@ and staging suffixes yield `0.2.0-debug` and `0.2.0-staging`.
 | Glue / Generated Transition editing and edge crossfade | No Glue support in the app at all. |
 | Song library admin and catalog scraping | Admin CLI / webapp only. |
 | Account dashboard and favorites | Webapp only. |
-| Locale switch | English UI only. |
-| Share-link listing and revocation | The client can create links but has no screen for listing or revoking them; `ShareRepository.listShares` exists and is unused by any ViewModel. |
+| Songset authoring | List, detail, song picker, and transition editing are webapp-only. |
+| Sharing and share links | The Share screen and its repository were deleted with the playback-only cutover; links are created in the webapp. |
 | Push notifications | Not implemented. |
 | Editing while offline | Offline mode is playback-only. |
-| Audio-only render playback | Download only; the player is video-only. |
+| Audio-only render playback | There is no in-app render player; Worship playback is video-only. |

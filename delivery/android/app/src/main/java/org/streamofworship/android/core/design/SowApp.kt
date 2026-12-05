@@ -1,79 +1,96 @@
 package org.streamofworship.android.core.design
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.lifecycle.viewmodel.compose.viewModel
-import org.streamofworship.android.core.navigation.SowBottomNavDestinations
+import org.streamofworship.android.R
+import org.streamofworship.android.core.device.AppLanguage
+import org.streamofworship.android.core.device.DeviceSettingsStore
 import org.streamofworship.android.core.navigation.SowNavGraph
+import org.streamofworship.android.core.navigation.SowNavigation
 import org.streamofworship.android.core.navigation.SowRoute
 import org.streamofworship.android.core.session.AuthState
 import org.streamofworship.android.feature.auth.AuthenticatedAppGate
 import org.streamofworship.android.feature.auth.rememberAuthController
-import org.streamofworship.android.feature.worship.WorshipScreen
 import org.streamofworship.android.feature.worship.WorshipViewModel
 import org.streamofworship.android.feature.worship.accountId
 
 @Composable
 fun SowApp() {
     SowTheme {
-        val authController = rememberAuthController()
-        val authState by authController.authState.collectAsState()
-        val context = LocalContext.current.applicationContext
-        val worship = viewModel { WorshipViewModel(context, authController) }
-        val worshipState by worship.state.collectAsState()
-        val account = authState.accountId()
-        if (account == null) {
-            AuthenticatedAppGate(authController = authController, restoreOnEntry = false) {}
-        } else {
-            key(account) {
-                val navController = rememberNavController()
-                val backStackEntry by navController.currentBackStackEntryAsState()
-                val offline = authState is AuthState.Offline
-                val startRoute = remember { if (offline) SowRoute.Worship else SowRoute.Songsets }
-                val selected = backStackEntry?.destination?.route ?: startRoute.pattern
-                SowShell(
-                    selectedRoutePattern = selected,
-                    showBottomBar = !offline && !(selected == SowRoute.Worship.pattern && worshipState.showController),
-                    onNavigate = { route ->
-                        navController.navigate(route.pattern) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            val authController = rememberAuthController()
+            val authState by authController.authState.collectAsState()
+            val context = LocalContext.current.applicationContext
+            val worship = viewModel { WorshipViewModel(context, authController) }
+            val worshipState by worship.state.collectAsState()
+            val deviceSettingsStore = remember(context) { DeviceSettingsStore(context) }
+            val settings by deviceSettingsStore.settings.collectAsState()
+            val account = authState.accountId()
+            if (account == null) {
+                AuthenticatedAppGate(authController = authController, restoreOnEntry = false) {}
+            } else {
+                key(account) {
+                    val navController = rememberNavController()
+                    val backStackEntry by navController.currentBackStackEntryAsState()
+                    val selected = backStackEntry?.destination?.route ?: SowNavigation.startDestination.pattern
+                    val accountLabel =
+                        when (val state = authState) {
+                            is AuthState.Authenticated ->
+                                state.session.user.name?.takeIf { it.isNotBlank() } ?: state.session.user.email
+                            is AuthState.Offline -> stringResource(R.string.settings_account_offline)
+                            else -> ""
                         }
-                    },
-                ) {
-                    if (offline) {
-                        WorshipScreen(worship, signOut = authController::signOut)
-                    } else {
-                        SowNavGraph(
-                            navController = navController,
-                            authController = authController,
-                            modifier = Modifier.fillMaxSize(),
-                            startRoute = startRoute,
-                            worshipContent = { WorshipScreen(worship) },
-                        )
+                    SowShell(
+                        selectedRoutePattern = selected,
+                        showBottomBar = SowNavigation.showTabBar(selected, worshipState.showController),
+                        onNavigate = { route ->
+                            navController.navigate(route.pattern) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            SowNavGraph(
+                                worship = worship,
+                                settings = settings,
+                                accountLabel = accountLabel,
+                                onLanguageTag = { tag ->
+                                    deviceSettingsStore.setLanguageTag(tag)
+                                    AppLanguage.apply(tag)
+                                },
+                                onKeepAwake = deviceSettingsStore::setKeepAwake,
+                                onWifiOnlyDownloads = deviceSettingsStore::setWifiOnlyDownloads,
+                                authController = authController,
+                                onSignOut = authController::signOut,
+                                modifier = Modifier.fillMaxSize(),
+                                navController = navController,
+                                startRoute = SowNavigation.startDestination,
+                            )
+                            SowToastHost(modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+                        }
                     }
                 }
             }
@@ -84,29 +101,17 @@ fun SowApp() {
 @Composable
 fun SowShell(
     modifier: Modifier = Modifier,
-    selectedRoutePattern: String = "songsets",
+    selectedRoutePattern: String = SowRoute.Worship.pattern,
     onNavigate: (SowRoute) -> Unit = {},
     showBottomBar: Boolean = true,
-    content: @Composable () -> Unit = { SowNavGraph(Modifier.fillMaxSize()) },
+    content: @Composable () -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.testTag("sow-shell"),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp,
-                ) {
-                    SowBottomNavDestinations.forEach { destination ->
-                        SowNavigationBarItem(
-                            selected = destination.route.pattern == selectedRoutePattern,
-                            label = destination.route.title,
-                            icon = { Icon(destination.icon, contentDescription = null) },
-                            onClick = { onNavigate(destination.route) },
-                        )
-                    }
-                }
+                SowTabBar(selectedRoutePattern = selectedRoutePattern, onNavigate = onNavigate)
             }
         },
     ) { paddingValues ->
@@ -119,19 +124,4 @@ fun SowShell(
             content()
         }
     }
-}
-
-@Composable
-private fun RowScope.SowNavigationBarItem(
-    selected: Boolean,
-    label: String,
-    icon: @Composable () -> Unit,
-    onClick: () -> Unit,
-) {
-    NavigationBarItem(
-        selected = selected,
-        onClick = onClick,
-        icon = icon,
-        label = { Text(label) },
-    )
 }

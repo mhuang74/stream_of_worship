@@ -5,6 +5,9 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.IntentFilter
 import android.os.Build
+import androidx.appcompat.app.AppCompatDelegate
+import org.streamofworship.android.core.device.AppLanguage
+import org.streamofworship.android.core.device.DeviceSettingsStore
 import org.streamofworship.android.core.download.ArtifactDownloadCompletionReceiver
 
 class SowApplication : Application() {
@@ -13,6 +16,7 @@ class SowApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        applyStoredLanguage()
         // Apps targeting Android 14+ (SDK 35) cannot receive ACTION_DOWNLOAD_COMPLETE via a
         // manifest-declared receiver, so register it at runtime instead.
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
@@ -23,6 +27,13 @@ class SowApplication : Application() {
             registerReceiver(downloadReceiver, filter)
         }
         downloadReceiverRegistered = true
+    }
+
+    private fun applyStoredLanguage() {
+        val tag = DeviceSettingsStore(this).settings.value.languageTag
+        if (tag.orEmpty() != AppCompatDelegate.getApplicationLocales().toLanguageTags()) {
+            AppLanguage.apply(tag)
+        }
     }
 
     override fun onTerminate() {

@@ -5,46 +5,34 @@ import org.junit.Test
 
 class SowRouteTest {
     @Test
-    fun `defines expected top level route patterns`() {
+    fun `defines the playback only route set`() {
         val patterns = SowRoute.all.map { it.pattern }
 
         assertEquals(
             listOf(
                 "login",
-                "songsets",
                 "worship",
-                "songsets/{songsetId}",
-                "songsets/{songsetId}/render",
-                "player/{jobId}/{artifact}",
-                "share/{token}",
+                "downloads",
                 "settings",
+                "render/{songsetId}",
             ),
             patterns,
         )
     }
 
     @Test
-    fun `bottom navigation exposes utility workflow destinations`() {
-        val destinationTitles = SowBottomNavDestinations.map { it.route.title }
-
+    fun `bottom navigation exposes worship downloads and settings`() {
         assertEquals(
-            listOf("Songsets", "Worship", "Settings"),
-            destinationTitles,
+            listOf(SowRoute.Worship, SowRoute.Downloads, SowRoute.Settings),
+            SowBottomNavDestinations.map { it.route },
         )
     }
 
     @Test
-    fun `route builders encode path separators`() {
-        assertEquals("songsets/set%2F1", SowRoute.SongsetDetail.createRoute("set/1"))
-        assertEquals("songsets/set%3F1/render", SowRoute.Render.createRoute("set?1"))
-        assertEquals(
-            "player/job%2F9/video",
-            SowRoute.Player.createRoute(jobId = "job/9"),
-        )
-        assertEquals(
-            "player/job%2F9/audio",
-            SowRoute.Player.createRoute(jobId = "job/9", artifact = "audio"),
-        )
-        assertEquals("share/token%252Fraw", SowRoute.Share.createRoute("token%2Fraw"))
+    fun `render route builder encodes path separators`() {
+        assertEquals("render/set%2F1", SowRoute.Render.createRoute("set/1"))
+        assertEquals("render/set%3F1", SowRoute.Render.createRoute("set?1"))
+        assertEquals("render/set%252F1", SowRoute.Render.createRoute("set%2F1"))
+        assertEquals("render/set%231", SowRoute.Render.createRoute("set#1"))
     }
 }

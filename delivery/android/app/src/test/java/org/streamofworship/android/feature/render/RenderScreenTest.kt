@@ -1,7 +1,8 @@
 package org.streamofworship.android.feature.render
 
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -19,7 +20,6 @@ import org.junit.runner.RunWith
 import org.streamofworship.android.core.design.SowTheme
 import org.streamofworship.android.data.offline.FileOfflineCacheRepository
 import org.streamofworship.android.data.render.RenderJobStatus
-import org.streamofworship.android.feature.player.PlaybackArtifact
 
 @RunWith(AndroidJUnit4::class)
 class RenderScreenTest {
@@ -36,7 +36,7 @@ class RenderScreenTest {
 
         composeRule.setContent {
             SowTheme {
-                RenderScreen(viewModel = viewModel, onBack = {}, onPlay = { _, _ -> }, onDownload = {})
+                RenderScreen(viewModel = viewModel, onBack = {})
             }
         }
         composeRule.waitForIdle()
@@ -56,25 +56,22 @@ class RenderScreenTest {
     }
 
     @Test
-    fun `screen surfaces completed artifacts and routes actions`() {
+    fun `completed render surfaces artifacts without playback controls`() {
         val scope = TestScope()
         val render =
             FakeRenderRepository(
                 jobs = mutableListOf(job("job-1", RenderJobStatus.Completed)),
             )
-        val offlineRepository = FileOfflineCacheRepository(temporaryFolder.newFile("artifacts.json").toPath(), ioDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        val offlineRepository =
+            FileOfflineCacheRepository(
+                temporaryFolder.newFile("artifacts.json").toPath(),
+                ioDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(),
+            )
         val viewModel = RenderViewModel("set-1", FakeRenderSongsetsRepository(), render, offlineRepository, scope)
-        var playRoute: Pair<String, PlaybackArtifact>? = null
-        var downloadJob: String? = null
 
         composeRule.setContent {
             SowTheme {
-                RenderScreen(
-                    viewModel = viewModel,
-                    onBack = {},
-                    onPlay = { jobId, artifact -> playRoute = Pair(jobId, artifact) },
-                    onDownload = { downloadJob = it },
-                )
+                RenderScreen(viewModel = viewModel, onBack = {})
             }
         }
         composeRule.waitForIdle()
@@ -83,13 +80,12 @@ class RenderScreenTest {
         scope.testScheduler.advanceUntilIdle()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("render-screen").performScrollToNode(hasText("Play"))
+        composeRule
+            .onNodeWithTag("render-screen")
+            .performScrollToNode(hasTestTag("render-artifact-availability"))
         composeRule.onNodeWithTag("render-artifact-availability").assertIsDisplayed()
         composeRule.onNodeWithTag("render-offline-cache-state").assertIsDisplayed()
-        composeRule.onNodeWithText("Play").performClick()
-        composeRule.onNodeWithText("Download").performClick()
-
-        assertEquals(Pair("job-1", PlaybackArtifact.Video), playRoute)
-        assertEquals("job-1", downloadJob)
+        composeRule.onAllNodesWithText("Play").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Download").assertCountEquals(0)
     }
 }

@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.streamofworship.android.R
 import org.streamofworship.android.core.design.SowTheme
 import org.streamofworship.android.core.network.ApiError
 import org.streamofworship.android.core.network.ApiErrorKind
@@ -61,12 +62,12 @@ class AuthScreensTest {
         composeRule.setContent {
             SowTheme {
                 AuthenticatedAppGate(authController = controller) {
-                    Text("Protected songsets")
+                    Text("Protected sets")
                 }
             }
         }
 
-        composeRule.onNodeWithText("Protected songsets").assertIsDisplayed()
+        composeRule.onNodeWithText("Protected sets").assertIsDisplayed()
         assertEquals(1, controller.restoreCount)
     }
 
@@ -76,7 +77,7 @@ class AuthScreensTest {
         composeRule.setContent {
             SowTheme {
                 AuthenticatedAppGate(authController = controller) {
-                    Text("Protected songsets")
+                    Text("Protected sets")
                 }
             }
         }
@@ -100,13 +101,37 @@ class AuthScreensTest {
         composeRule.setContent {
             SowTheme {
                 AuthenticatedAppGate(authController = controller) {
-                    Text("Protected songsets")
+                    Text("Protected sets")
                 }
             }
         }
 
         composeRule.onNodeWithTag("login-screen").assertIsDisplayed()
         composeRule.onNodeWithText("Stream of Worship is temporarily unavailable.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `auth gate surfaces server validation messages verbatim`() {
+        val controller =
+            FakeAuthController(
+                initialState =
+                    AuthState.Error(
+                        ApiError(
+                            statusCode = 422,
+                            message = "Password is too common.",
+                            kind = ApiErrorKind.Validation,
+                        ),
+                    ),
+            )
+        composeRule.setContent {
+            SowTheme {
+                AuthenticatedAppGate(authController = controller) {
+                    Text("Protected sets")
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Password is too common.").assertIsDisplayed()
     }
 
     private class FakeAuthController(
