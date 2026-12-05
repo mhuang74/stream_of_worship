@@ -270,28 +270,19 @@ internal class WorshipViewModel(
     fun openReadiness(songsetId: String) {
         if (store == null || state.value.source != null) return
         val copies = store ?: return
-        // A set with no Offline Copy still opens the gate: Download, Render now and Retry render are
-        // the fixes for exactly that state, so refusing to open would hide them.
-        val copy = state.value.copies.ready.firstOrNull { it.render.songsetId == songsetId }
-        val title =
-            copy?.render?.title
-                ?: state.value.songsets.firstOrNull { it.id == songsetId }?.name
-                ?: return
+        // The gate opens only for a downloaded set: catalog `Worship` is offered for exactly those,
+        // and a missing Offline Copy is repaired from the row, not from here.
+        val copy = state.value.copies.ready.firstOrNull { it.render.songsetId == songsetId } ?: return
         val serving = Serving.state.value
         val view =
             ReadinessView(
                 songsetId = songsetId,
-                title = title,
+                title = copy.render.title,
                 copy = copy,
                 servingAddressCurrent = serving.address != null && serving.address == lanIpv4(app),
-                inspecting = copy != null,
             )
         state.value = state.value.copy(readiness = view)
         inspect?.cancel()
-        if (copy == null) {
-            syncPreflight()
-            return
-        }
         inspect = viewModelScope.launch {
             try {
                 val inspection = copies.inspect(copy)
