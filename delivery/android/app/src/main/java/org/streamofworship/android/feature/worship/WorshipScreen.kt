@@ -55,6 +55,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.mediarouter.app.MediaRouteButton
@@ -86,6 +89,14 @@ internal fun WorshipScreen(
     onRender: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
+    // Returning to the catalog — after submitting a Render, or from another tab — must not show
+    // stale rows: refresh the page and let the ViewModel restart job polling for active renders.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.loadPage(reset = true)
+        }
+    }
     val source = state.source
     if (source != null && state.showController) {
         BackHandler { viewModel.showController(false) }

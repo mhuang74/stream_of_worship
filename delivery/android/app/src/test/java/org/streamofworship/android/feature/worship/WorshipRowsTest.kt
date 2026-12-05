@@ -2,6 +2,7 @@ package org.streamofworship.android.feature.worship
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,6 +114,10 @@ class WorshipRowsTest {
         assertEquals(RowActionKind.OpenConsole, rowPrimaryAction(active.first()).kind)
         assertEquals(RowActionKind.Worship, rowPrimaryAction(active.last()).kind)
         assertTrue(rowBadges(inactive.first()).none { it.kind == RowBadgeKind.PlayingOnTv })
+        // Another loaded set blocks starting this one: the ViewModel would ignore the tap.
+        assertFalse(rowPrimaryAction(active.last()).enabled)
+        assertTrue(rowPrimaryAction(inactive.last()).enabled)
+        assertTrue(rowPrimaryAction(active.first()).enabled)
         assertTrue(
             rowBadges(worshipRows(state, activeSongsetId = "set-1", playingOnTvSongsetId = "set-1").first())
                 .any { it.kind == RowBadgeKind.PlayingOnTv },

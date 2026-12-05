@@ -23,6 +23,7 @@ internal data class WorshipRow(
     val latestVideoJobId: String?,
     val online: Boolean,
     val activeSource: Boolean,
+    val otherSourceActive: Boolean,
     val playingOnTv: Boolean,
 )
 
@@ -81,6 +82,7 @@ internal fun worshipRows(
                 ?: summary?.lastCompletedRenderJobId?.takeIf { summary.lastCompletedRenderHasVideo },
             online = state.online,
             activeSource = activeSongsetId == id,
+            otherSourceActive = activeSongsetId != null && activeSongsetId != id,
             playingOnTv = playingOnTvSongsetId == id,
         )
     return when (state.filter) {
@@ -124,7 +126,8 @@ internal fun rowBadges(row: WorshipRow): List<RowBadge> = buildList {
 internal fun rowPrimaryAction(row: WorshipRow): RowAction =
     when {
         row.activeSource -> RowAction(RowActionKind.OpenConsole, enabled = true)
-        row.copy != null -> RowAction(RowActionKind.Worship, enabled = true)
+        // Starting another set while one is loaded is a no-op in the ViewModel, so do not offer it.
+        row.copy != null -> RowAction(RowActionKind.Worship, enabled = !row.otherSourceActive)
         row.download?.error != null -> RowAction(RowActionKind.RetryDownload, enabled = row.online)
         row.download != null -> RowAction(RowActionKind.Downloading, enabled = false, percent = row.download.progress)
         row.job?.isActive == true || row.renderState == RenderState.Rendering ->
