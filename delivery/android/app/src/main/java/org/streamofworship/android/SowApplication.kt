@@ -6,11 +6,15 @@ import android.content.Context
 import android.content.IntentFilter
 import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
+import org.streamofworship.android.core.device.AndroidInterruptionPolicy
 import org.streamofworship.android.core.device.AppLanguage
 import org.streamofworship.android.core.device.DeviceSettingsStore
+import org.streamofworship.android.core.device.InterruptionShield
 import org.streamofworship.android.core.download.ArtifactDownloadCompletionReceiver
 
 class SowApplication : Application() {
+    internal val shield: InterruptionShield by lazy { InterruptionShield(AndroidInterruptionPolicy(this)) }
+
     private val downloadReceiver = ArtifactDownloadCompletionReceiver()
     private var downloadReceiverRegistered = false
 

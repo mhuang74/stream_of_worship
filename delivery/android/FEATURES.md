@@ -103,8 +103,9 @@ The primary use case, as the flow it is:
    "Has playback stopped on the TV?" confirmation before `Resume on phone`. Offline mode hides Cast and
    network-dependent actions.
 5. **Readiness check dialog** — count of ready offline copies, Cast TV discovery state (Checking /
-   Available / No devices found / Unavailable on this phone), and a shortcut to Do Not Disturb
-   settings.
+   Available / No devices found / Unavailable on this phone), and the interruption shield state
+   (`Armed` / `Off` / `Needs access`) that opens the same shield sheet as Settings. The controller
+   header carries the same row.
 
 Offline Copies belong to a specific render job and stay until replaced or removed.
 
@@ -119,6 +120,16 @@ Playback and app preferences are stored on device in `sow_device_settings`
   DownloadManager enqueues do not consult it yet.
 - **Language** — `System default`, `English`, or `繁體中文`; stored as a BCP-47 tag and applied through
   per-app locales. A missing or blank tag means system default.
+- **Interruption shield** — a truthful, reversible layer over Android's interruption filter
+  (`core/device/InterruptionShield.kt`), one shared sheet for Settings, the readiness check and the
+  worship controller. It needs notification-policy access (`ACCESS_NOTIFICATION_POLICY`). With access,
+  `Arm shield` sets `INTERRUPTION_FILTER_NONE` only when the filter was `ALL`, and the sheet states
+  exactly what that silences: notification chimes and banners, calls ringing silently where Android
+  permits, alarms/timers/calendar alerts, and all vibration. It also states that emergency alerts,
+  call audio and manufacturer behavior can still bypass the controls. A filter someone else set
+  (`PRIORITY` / `ALARMS` / `NONE`) is reported as armed but never claimed or undone. Disarm, `End set`
+  and sign-out restore `ALL` only for an app-owned `ALL → NONE` change; ownership lives in memory, so
+  after process death the app reports the filter without claiming it.
 - **App** — read-only version name and account label, plus `Sign out`, which ends the session.
 
 The former server-backed settings screen (`GET`/`PUT /api/settings`, auto-cache toggles and render

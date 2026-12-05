@@ -29,18 +29,27 @@ import org.streamofworship.android.core.design.SowRow
 import org.streamofworship.android.core.design.SowSheet
 import org.streamofworship.android.core.device.AppLanguageOption
 import org.streamofworship.android.core.device.DeviceSettings
+import org.streamofworship.android.core.device.ShieldState
+import org.streamofworship.android.feature.worship.ShieldSheet
+import org.streamofworship.android.feature.worship.shieldStateLabel
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     settings: DeviceSettings,
     accountLabel: String,
     onLanguageTag: (String?) -> Unit,
     onKeepAwakeChange: (Boolean) -> Unit,
     onWifiOnlyDownloadsChange: (Boolean) -> Unit,
     onSignOut: () -> Unit,
+    shield: ShieldState = ShieldState(),
+    setActive: Boolean = false,
+    onArmShield: () -> Unit = {},
+    onDisarmShield: () -> Unit = {},
+    onOpenShieldAccess: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showLanguage by rememberSaveable { mutableStateOf(false) }
+    var showShield by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier =
             modifier
@@ -54,6 +63,13 @@ fun SettingsScreen(
         )
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             SowPanel(title = stringResource(R.string.settings_during_playback)) {
+                SowRow(
+                    label = stringResource(R.string.settings_shield),
+                    note = stringResource(R.string.settings_shield_note),
+                    state = shieldStateLabel(shield),
+                    onClick = { showShield = true },
+                    modifier = Modifier.testTag("settings-shield"),
+                )
                 SowRow(
                     label = stringResource(R.string.settings_keep_awake),
                     note = stringResource(R.string.settings_keep_awake_note),
@@ -125,6 +141,16 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+    if (showShield) {
+        ShieldSheet(
+            shield = shield,
+            setActive = setActive,
+            onArm = onArmShield,
+            onDisarm = onDisarmShield,
+            onOpenAccess = onOpenShieldAccess,
+            onDismiss = { showShield = false },
+        )
     }
 }
 

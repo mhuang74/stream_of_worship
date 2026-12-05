@@ -7,6 +7,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -17,11 +19,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import org.streamofworship.android.R
+import org.streamofworship.android.SowApplication
 import org.streamofworship.android.core.device.AppLanguage
 import org.streamofworship.android.core.device.DeviceSettingsStore
 import org.streamofworship.android.core.navigation.SowNavGraph
@@ -44,6 +50,19 @@ fun SowApp() {
             val worshipState by worship.state.collectAsState()
             val deviceSettingsStore = remember(context) { DeviceSettingsStore(context) }
             val settings by deviceSettingsStore.settings.collectAsState()
+            val shield = remember(context) { (context.applicationContext as SowApplication).shield }
+            val shieldState by shield.state.collectAsState()
+            LaunchedEffect(shield) { shield.refresh() }
+            // Returning from the system access screen is the only way policy access can change.
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, shield) {
+                val observer =
+                    LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) shield.refresh()
+                    }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
             val account = authState.accountId()
             if (account == null) {
                 AuthenticatedAppGate(authController = authController, restoreOnEntry = false) {}
@@ -83,8 +102,16 @@ fun SowApp() {
                                 },
                                 onKeepAwake = deviceSettingsStore::setKeepAwake,
                                 onWifiOnlyDownloads = deviceSettingsStore::setWifiOnlyDownloads,
+                                shield = shieldState,
+                                setActive = worshipState.source != null,
+                                onArmShield = { shield.arm() },
+                                onDisarmShield = { shield.restore() },
+                                onOpenShieldAccess = { shield.openAccessSettings(context) },
                                 authController = authController,
-                                onSignOut = authController::signOut,
+                                onSignOut = {
+                                    shield.restore()
+                                    authController.signOut()
+                                },
                                 modifier = Modifier.fillMaxSize(),
                                 navController = navController,
                                 startRoute = SowNavigation.startDestination,
