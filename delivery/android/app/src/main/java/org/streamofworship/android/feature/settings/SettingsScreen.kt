@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,13 +18,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.streamofworship.android.BuildConfig
 import org.streamofworship.android.R
-import org.streamofworship.android.core.design.SowColors
 import org.streamofworship.android.core.design.SowDims
 import org.streamofworship.android.core.design.SowGhostButton
 import org.streamofworship.android.core.design.SowPageHead
 import org.streamofworship.android.core.design.SowPanel
 import org.streamofworship.android.core.design.SowRow
 import org.streamofworship.android.core.design.SowSheet
+import org.streamofworship.android.core.design.SowSwitch
 import org.streamofworship.android.core.device.AppLanguageOption
 import org.streamofworship.android.core.device.DeviceSettings
 import org.streamofworship.android.core.device.ShieldState
@@ -154,24 +152,3 @@ internal fun SettingsScreen(
     }
 }
 
-@Composable
-private fun SowSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        colors =
-            SwitchDefaults.colors(
-                checkedThumbColor = SowColors.CueInk,
-                checkedTrackColor = SowColors.Cue,
-                checkedBorderColor = SowColors.Cue,
-                uncheckedThumbColor = SowColors.Fg3,
-                uncheckedTrackColor = SowColors.Surface3,
-                uncheckedBorderColor = SowColors.Line,
-            ),
-        modifier = modifier,
-    )
-}

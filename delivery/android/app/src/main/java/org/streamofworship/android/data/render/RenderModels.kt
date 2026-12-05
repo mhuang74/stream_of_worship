@@ -5,41 +5,37 @@ import kotlinx.serialization.Serializable
 
 enum class RenderTemplate(
     val value: String,
-    val label: String,
 ) {
-    Midnight("midnight", "Midnight"),
-    Sanctuary("sanctuary", "Sanctuary"),
-    StillWaters("still_waters", "Still Waters"),
-    Daylight("daylight", "Daylight"),
+    Midnight("midnight"),
+    Sanctuary("sanctuary"),
+    StillWaters("still_waters"),
+    Daylight("daylight"),
 }
 
 enum class RenderResolution(
     val value: String,
-    val label: String,
 ) {
-    Hd720("720p", "720p (HD)"),
-    FullHd1080("1080p", "1080p (Full HD)"),
+    Hd720("720p"),
+    FullHd1080("1080p"),
 }
 
 enum class RenderFontFamily(
     val value: String,
-    val label: String,
 ) {
-    Traditional("lxgw_wenkai_tc", "Traditional"),
-    Elegant("chiron_goround_tc", "Elegant"),
-    Modern("chocolate_classical_sans", "Modern"),
-    Classic("noto_serif_tc", "Classic"),
+    Traditional("lxgw_wenkai_tc"),
+    Elegant("chiron_goround_tc"),
+    Modern("chocolate_classical_sans"),
+    Classic("noto_serif_tc"),
 }
 
 enum class RenderFontSize(
     val value: String,
-    val label: String,
     val pixels: Int,
 ) {
-    Small("S", "Small (32px)", 32),
-    Medium("M", "Medium (48px)", 48),
-    Large("L", "Large (64px)", 64),
-    ExtraLarge("XL", "Extra Large (80px)", 80),
+    Small("S", 32),
+    Medium("M", 48),
+    Large("L", 64),
+    ExtraLarge("XL", 80),
 }
 
 val RenderTitleCardDurations = listOf(5, 10, 15)

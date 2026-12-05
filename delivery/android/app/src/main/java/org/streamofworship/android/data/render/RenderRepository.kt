@@ -43,9 +43,7 @@ class HttpRenderRepository(
                     titleCardDurationSeconds =
                         config.titleCardDurationSeconds.takeIf { config.includeTitleCard },
                     titleCardLines =
-                        config.titleCardLines
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
+                        normalizeTitleCardLines(config.titleCardLines)
                             .takeIf { config.includeTitleCard && it.isNotEmpty() },
                 ),
             )
