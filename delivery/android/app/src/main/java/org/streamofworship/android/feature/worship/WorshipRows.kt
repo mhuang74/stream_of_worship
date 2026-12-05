@@ -137,7 +137,7 @@ internal fun rowPrimaryAction(row: WorshipRow): RowAction =
 
 /** A second action next to a downloaded or in-flight set; null when one action is enough. */
 internal fun rowSecondaryAction(row: WorshipRow): RowAction? {
-    if (row.copy == null && row.download == null) return null
+    if (row.copy == null) return null
     return when {
         row.download?.error != null -> RowAction(RowActionKind.RetryDownload, enabled = row.online)
         row.download != null -> RowAction(RowActionKind.Downloading, enabled = false, percent = row.download.progress)

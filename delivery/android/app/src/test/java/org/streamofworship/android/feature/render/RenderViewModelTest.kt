@@ -16,7 +16,6 @@ import org.streamofworship.android.core.model.SongsetDetail
 import org.streamofworship.android.core.model.SongsetItem
 import org.streamofworship.android.core.model.SongsetItemRecording
 import org.streamofworship.android.core.model.SongsetItemSong
-import org.streamofworship.android.core.model.SongsetSummary
 import org.streamofworship.android.core.model.SongsetsPage
 import org.streamofworship.android.data.render.ActiveRenderConflict
 import org.streamofworship.android.data.render.ActiveRenderConflictException

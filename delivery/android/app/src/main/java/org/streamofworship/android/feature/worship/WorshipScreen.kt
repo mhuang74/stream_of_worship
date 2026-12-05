@@ -64,6 +64,7 @@ import org.streamofworship.android.core.config.AppConfig
 import org.streamofworship.android.core.design.BadgeTone
 import org.streamofworship.android.core.design.SowBadge
 import org.streamofworship.android.core.design.SowColors
+import org.streamofworship.android.core.design.SowConfirm
 import org.streamofworship.android.core.design.SowEmptyState
 import org.streamofworship.android.core.design.SowErrorState
 import org.streamofworship.android.core.design.SowFilterChip
@@ -101,6 +102,7 @@ private fun WorshipCatalog(
     onRender: (String) -> Unit,
 ) {
     var readiness by rememberSaveable { mutableStateOf(false) }
+    var removal by rememberSaveable { mutableStateOf<String?>(null) }
     val transport by viewModel.playback.transport.collectAsState()
     val playing =
         freshPlayingSongset(
@@ -217,6 +219,7 @@ private fun WorshipCatalog(
                 viewModel = viewModel,
                 onRender = onRender,
                 onPreview = { preview(row.songsetId) },
+                onRemove = { removal = row.songsetId },
             )
             if (state.filter == WorshipFilter.All &&
                 state.more &&
@@ -229,6 +232,18 @@ private fun WorshipCatalog(
         item { Spacer(Modifier.size(8.dp)) }
     }
     if (readiness) ReadinessCheck(state.copies.ready, viewModel.playback, onClose = { readiness = false })
+    removal?.let { songsetId ->
+        SowConfirm(
+            title = stringResource(R.string.downloads_remove_title),
+            body = stringResource(R.string.downloads_remove_body),
+            confirmLabel = stringResource(R.string.downloads_remove),
+            onConfirm = {
+                removal = null
+                viewModel.remove(songsetId)
+            },
+            onDismiss = { removal = null },
+        )
+    }
 }
 
 @Composable
@@ -237,6 +252,7 @@ private fun WorshipSetRow(
     viewModel: WorshipViewModel,
     onRender: (String) -> Unit,
     onPreview: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val primary = rowPrimaryAction(row)
     val secondary = rowSecondaryAction(row)
@@ -299,6 +315,9 @@ private fun WorshipSetRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
+            if (row.copy != null || row.download != null) {
+                TextButton(onClick = onRemove) { Text(stringResource(R.string.downloads_remove)) }
+            }
             TextButton(onClick = onPreview) { Text(stringResource(R.string.worship_preview)) }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(SowColors.LineSoft))

@@ -231,6 +231,37 @@ class WorshipRowsTest {
     }
 
     @Test
+    fun `secondary action only pairs with a copy row`() {
+        val pending =
+            WorshipDownload(WorshipRender("set-1", "Set set-1", "job-1"), "k", progress = 20)
+        val failed =
+            WorshipDownload(WorshipRender("set-2", "Set set-2", "job-2"), "k", error = "no")
+        val noCopy =
+            WorshipState(
+                online = true,
+                filter = WorshipFilter.All,
+                songsets = listOf(summary("set-1"), summary("set-2")),
+                copies = WorshipCopyIndex(pending = listOf(pending, failed)),
+            )
+        val copyState =
+            WorshipState(
+                online = true,
+                songsets = listOf(summary("set-3", latestCompletedVideoRenderId = "video-3")),
+                copies = WorshipCopyIndex(ready = listOf(copy("set-3")), pending = listOf(failed.copy(render = WorshipRender("set-3", "Set set-3", "video-3")))),
+            )
+
+        val rows = worshipRows(noCopy)
+        assertEquals(RowActionKind.Downloading, rowPrimaryAction(rows.first()).kind)
+        assertNull(rowSecondaryAction(rows.first()))
+        assertEquals(RowActionKind.RetryDownload, rowPrimaryAction(rows.last()).kind)
+        assertNull(rowSecondaryAction(rows.last()))
+
+        val copyRow = worshipRows(copyState).single()
+        assertEquals(RowActionKind.Worship, rowPrimaryAction(copyRow).kind)
+        assertEquals(RowActionKind.RetryDownload, rowSecondaryAction(copyRow)?.kind)
+    }
+
+    @Test
     fun `rows carry an id and the preview url encodes it`() {
         val state =
             WorshipState(
