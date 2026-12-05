@@ -1,6 +1,6 @@
 # Stream of Worship Android — Features and Capabilities
 
-Native Android client for the Stream of Worship delivery workflows, describing app version `0.2.0`.
+Native Android client for the Stream of Worship delivery workflows, describing app version `0.3.0`.
 It talks only to the webapp JSON APIs (Better Auth session cookie plus `/api/...` endpoints) and never
 connects to PostgreSQL, Cloudflare R2, or AWS SQS directly.
 
@@ -135,7 +135,7 @@ defaults) is gone; those values are configured in the webapp.
   `sow-android-debug-apk`, and publishes the `android-debug-latest` prerelease.
 
 `versionName` and `versionCode` live in `app/build.gradle.kts` and are the changelog's anchor. The debug
-and staging suffixes yield `0.2.0-debug` and `0.2.0-staging`.
+and staging suffixes yield `0.3.0-debug` and `0.3.0-staging`.
 
 ## Not in the app (web-only)
 
